@@ -4814,3 +4814,139 @@ then built the measured mechanism through a call-site placement that avoids brea
 4. Every other follow-up this ledger ever named before this entry is closed (item 4 of
    `BUZON-GMAIL-MENSAJE-AISLADO-1`'s own list, above, is fixed by THIS entry), re-verified while building
    this slice, or is cross-repo and listed above.
+
+## BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- a small Gmail attachment embedded in the same fetch is no longer silently dropped (2026-11-28)
+
+### Why
+
+Carlos's overnight direction, relayed through this dispatch (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-11-28-D`,
+under `ORCH-CARLOS-DELEGATES-TIER-1-1`): pick the most valuable OPEN follow-up this repository's own ledger
+and worker reports name, preferring a real defect a user would hit, then build it and merge it. Re-verified
+against the code, this ledger's own most recent entry (`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`, above) was
+correct that the three named follow-ups left (`BUZON-ALERTA-CONSOLE-LINE-1`, the cuenta-ui half,
+`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`) are all cross-repo, which this dispatch's own NOT-ALLOWED list rules
+out (no new outward-facing channel, no live-data mutation, no cross-repo wire change). With the named list
+empty of anything buildable, this slice read every module fresh against this repository's own invariants --
+`auth.py`, `cripto.py`, `credencial_imap.py`, `limites.py`, `proveedor_errores.py`, `adjuntos.py`, `texto.py`,
+`proveedor.py`, `cursor.py`, `historial.py`, `registro.py`, `alerta.py`, `fuentes.py`, `config.py`,
+`reglas.py`, `cli.py`, `sincronizar.py`, `cliente_imap.py`, `graph.py` -- and found a real, previously-
+uncensused gap in `gmail.py`, the one provider module no prior slice's census had covered end to end for
+this specific shape of defect.
+
+### What this slice found, verified against the code and against Gmail's own documented API contract
+
+The Gmail API's own reference for `users.messages.get` (`format=full`) states plainly, for a `MessagePart`'s
+`body`: `attachmentId` is present ONLY when the content must be fetched separately via `users.messages.
+attachments.get`; "when not present, the entire content of the message part body is contained in the data
+field." Gmail decides this by its own size threshold, never this connector's -- a small attachment (common
+for a scanned receipt or a small PDF) comes back with its bytes already embedded in the SAME `format=full`
+fetch `listar_mensajes` already made, carrying no `attachmentId` at all.
+
+Before this slice, `gmail.py`'s own `_particionar_payload` only ever decoded `body.data` for a BODY
+candidate leaf (`es_cuerpo_candidato`), never for an attachment leaf, however `cuerpo.get("data")` was
+populated. `listar_adjuntos_metadata` then reported such an attachment with `id=hoja.id_adjunto or ""` ==
+`""`, and `obtener_mensaje_completo`'s own `if metadato.es_en_linea or not metadato.id: continue` silently
+dropped it -- never fetched (there is no id to fetch with), never counted anywhere (`MensajeCompleto.
+adjuntos_descartados` stays at its default 0 for Gmail), and never logged (invariant 2 forbids it even if it
+were). A real financial attachment small enough for Gmail to embed directly was forwarded to Finanzas
+missing that attachment entirely, with nothing in `estado`'s own line or any count anywhere to show it.
+Confirmed with no test in `tests/test_gmail.py` exercising this shape: `_parte_adjunto`'s own test helper
+always sets `attachmentId`, so this path was never once exercised before this slice.
+
+### What changed
+
+`gmail.py`: `_ParteGmail.datos_cuerpo` is renamed `datos` and now holds this leaf's own decoded `body.data`
+whenever Gmail populated it AT ALL, body candidate or attachment alike (`_particionar_payload` no longer
+guards the decode on `es_cuerpo_candidato`) -- the body-selection path in `obtener_mensaje_completo` is
+unaffected, since `(elegido.datos or b"")` already treated an absent value as empty exactly like the old
+`(elegido.datos_cuerpo or b"")` did. `_mensaje_completo_crudo` gives every attachment leaf that has NO real
+`attachmentId` a synthetic one (`_PREFIJO_ID_EN_LINEA`, suffixed with that leaf's own position in THIS
+message's flat leaf list, so two such attachments in the same message are never conflated) -- a genuine
+attachment Gmail DID give a real id, and every body-candidate leaf, is returned unchanged. `listar_adjuntos_
+metadata` therefore never again reports an empty id for this case. `obtener_mensaje_completo` builds a
+lookup from `id_adjunto` (real or synthetic) to its own leaf and, whenever that leaf already carries decoded
+bytes, uses them directly -- no `attachments.get` call, which would have no id to fetch with -- falling
+through to the existing network fetch only for an attachment Gmail genuinely did not embed. The `id`-based
+matching contract `obtener_mensaje_completo`'s own tests already rely on (hand-built `AdjuntoMetadata`
+lists, not necessarily derived from `listar_adjuntos_metadata`) is unchanged: a real `attachmentId` passed by
+a test is looked up the same way and, finding no leaf with decoded bytes under it, falls through to the same
+network fetch exactly as before this slice.
+
+No change to `listar_mensajes`'s own request shape, to any other provider, or to which messages match a
+rule -- this is entirely inside how one already-matched message's own attachments are assembled.
+
+### Tests, measured
+
+3 new `def test_` (`git diff main~1 main -- tests/ | grep -c '^+def test_'`, confirmed against the actual
+diff), all in `tests/test_gmail.py`: `test_adjunto_sin_attachment_id_se_usa_desde_la_respuesta_embebida`
+(the embedded attachment is forwarded with its own bytes, zero `attachments.get` calls made -- the handler
+raises if one is attempted), `test_dos_adjuntos_sin_attachment_id_en_el_mismo_mensaje_no_se_confunden` (two
+such attachments in the same message keep distinct ids and distinct content), and `test_adjunto_en_linea_
+embebido_sigue_sin_descargarse` (an INLINE attachment that also happens to be embedded is still skipped on
+`es_en_linea` alone, unchanged). A new test helper, `_parte_adjunto_en_linea_api`, builds the embedded-body
+shape Gmail's own API contract describes, alongside the existing `_parte_adjunto` (attachmentId) and
+`_parte_cuerpo` (body) helpers.
+
+Every pre-existing test in `tests/test_gmail.py` continues to pass unchanged, including
+`test_todas_las_llamadas_a_gmail_son_get`, `test_adjunto_se_detecta_y_se_descarga`,
+`test_adjunto_en_linea_no_se_descarga`, `test_cuerpo_html_preferido_sobre_texto_plano`, and
+`test_el_mensaje_completo_se_cachea_y_no_se_vuelve_a_pedir` -- the `attachmentId`-based fetch path, the
+inline-skip path, and the body-selection path are all byte-for-byte the same as before this slice.
+
+### Gate, measured
+
+`.venv/Scripts/python.exe -m pytest -q` on this slice's own final tree (branch
+`feat/buzon-siguiente-seguimiento-2026-11-28-d` at commit `1f933e2f4759c2a1d45e9c155bb284268b8b3629`), run
+once on the slice branch, BEFORE the merge:
+
+    847 tests collected in 1.05s (--collect-only -q)
+    837 passed, 10 skipped in 55.19s
+
+837 + 10 = 847, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`783096c420502bf2fc2156eb629bced3b0374ddc`, 844 collected / 834 passed + 10 skipped per
+`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`'s own recorded figure): 847 - 844 = 3 new collected and 837 - 834 = 3 new
+passed, both matching the 3 new `def test_` lines above exactly -- no drift, 0 new skips, nothing
+pre-existing broke. The 10 pre-existing skips are the same Windows file-mode skips every earlier slice in
+this ledger has recorded. The gate was not re-run for the merge: `git rev-parse HEAD^{tree}` on the merge
+commit (`a14fe0ed910c6dadd11f324f7c75ae13865113c3`) equals the slice branch's own tree
+(`b8417eff1a8f42bc16e996687e63c9c82ab33133`) exactly, proving the tree just measured is the tree the merge
+carries forward.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: nothing
+this slice touches writes a new file or a new field to any file on disk at all. No customer-facing bytes --
+no new field appears in `estado.json`, `estado`'s own stdout, or anywhere else a person reads; the only
+observable difference is that a message Gmail already forwards now carries an attachment it used to silently
+drop, which is a correction to existing output, never a new kind of output, and Carlos is this connector's
+only person either way. No cross-repo contract or DTO change -- nothing here touches the Finanzas wire: an
+entry's own `archivos` multipart field already accepts up to 10 attachments per the existing contract, and
+this slice changes which of a message's OWN attachments are gathered locally before that same POST, never
+the wire shape itself; Gmail's own `listar_mensajes` request shape is untouched, confirmed by every pinned
+test above still passing. All three conditions clear, so this slice merges on green without waiting for
+approval.
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`. With this repository's
+own ledger-named follow-up list exhausted of anything buildable under this dispatch's own NOT-ALLOWED list,
+this slice read every module fresh against the repository's own invariants and Gmail's own documented API
+contract, found a real defect no prior census had named, and verified it against the code (no test ever
+exercised the no-`attachmentId` shape) before building the fix.
+
+### Open follow-ups, ranked
+
+1. **`BUZON-ALERTA-CONSOLE-LINE-1`** (named by `BUZON-ALERTA-AUTH-1`, unchanged): a console line surfacing a
+   source's own alert in the admin UI -- cross-repo, outside this repository's own `touches:`.
+2. **cuenta-ui half (`-3`)** (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): showing
+   `fuente_conectada_id` in Cuenta's own UI -- a separate repository's own work.
+3. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
+   anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
+   contract question, not investigated by this slice either.
+4. Every other follow-up this ledger ever named before this entry is closed, re-verified while building
+   this slice, is fixed by this same entry (the Gmail no-`attachmentId` gap above), or is cross-repo and
+   listed above. This slice's own fresh module-by-module census turned up no OTHER unbuilt, in-scope gap --
+   every other module read (`auth.py`, `cripto.py`, `credencial_imap.py`, `limites.py`,
+   `proveedor_errores.py`, `adjuntos.py`, `texto.py`, `proveedor.py`, `cursor.py`, `historial.py`,
+   `registro.py`, `alerta.py`, `fuentes.py`, `config.py`, `reglas.py`, `cli.py`, `sincronizar.py`,
+   `cliente_imap.py`, `graph.py`) matched its own ledger entries and docstrings exactly.
