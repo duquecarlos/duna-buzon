@@ -506,6 +506,32 @@ class _ProveedorFalsoConCarpetas:
         pass
 
 
+class _ProveedorFalsoConMarcaBuzon:
+    """BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- stands in for `GmailClient`/
+    `GraphClient`: no folder-watermark byproduct of its own (unlike
+    `_ProveedorFalsoConCarpetas`), only a `medir_marca_buzon` method
+    `_ejecutar_una_fuente` must call once per pass, right after
+    `ejecutar_pasada` returns and before `cerrar()`."""
+
+    def __init__(self, marca: dict[str, str], *, falla: bool = False) -> None:
+        self._marca = marca
+        self._falla = falla
+        self.carpetas_uidnext: dict[str, str] = {}
+        self.marca_buzon_fallo = 0
+        self.veces_llamado = 0
+
+    def medir_marca_buzon(self) -> None:
+        self.veces_llamado += 1
+        if self._falla:
+            self.carpetas_uidnext = {}
+            self.marca_buzon_fallo = 1
+        else:
+            self.carpetas_uidnext = self._marca
+
+    def cerrar(self) -> None:
+        pass
+
+
 @pytest.mark.parametrize(
     "resultado_falso_kwargs,motivo_esperado",
     [
@@ -3524,6 +3550,85 @@ def test_pasada_sin_concepto_de_carpetas_nunca_toca_el_actual(
 
     assert cli.comando_sincronizar(config) == 0
     assert modulo_alerta.cargar_carpetas_actual(str(directorio)) == {"INBOX": 36}
+
+
+# ---------------------------------------------------------------------------
+# BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph get the SAME split, fed
+# by their own dedicated `medir_marca_buzon` call rather than a byproduct of
+# `listar_mensajes` the way IMAP's UIDNEXT is.
+# ---------------------------------------------------------------------------
+
+
+def test_medir_marca_buzon_se_llama_una_vez_y_guarda_actual_y_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    proveedor_falso = _ProveedorFalsoConMarcaBuzon({"_buzon": "12345"})
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: proveedor_falso
+    )
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores()))
+
+    assert cli.comando_sincronizar(config) == 0
+    assert proveedor_falso.veces_llamado == 1
+    assert modulo_alerta.cargar_carpetas_actual(str(directorio)) == {"_buzon": "12345"}
+    assert modulo_alerta.cargar_carpetas_base(str(directorio)) == {"_buzon": "12345"}
+
+
+def test_medir_marca_buzon_sin_cambios_pasa_a_silencio_info_en_estado(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The exact same `_proveedor_sin_cambios` comparison IMAP's own UIDNEXT
+    # already feeds -- fed here by Gmail/Graph's own dedicated marker call.
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    desde = datetime.datetime(2026, 11, 19, 8, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_ultimo_visto(str(directorio), desde)
+    modulo_alerta.marcar_carpetas_base(str(directorio), {"_buzon": "12345"})
+    modulo_alerta.marcar_carpetas_actual(str(directorio), {"_buzon": "12345"})
+    monkeypatch.setattr(cli, "_ahora", lambda: desde + datetime.timedelta(hours=25))
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA" not in salida
+    assert "sin correo nuevo en el proveedor" in salida
+
+
+def test_medir_marca_buzon_fallo_no_rompe_la_pasada_y_queda_en_estado(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 item 3 -- the marker call's own
+    # failure never fails the pass, and the forwarding counts it would have
+    # printed anyway are untouched; only a count-only line is added.
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    modulo_alerta.marcar_carpetas_base(str(directorio), {"_buzon": "old"})
+    modulo_alerta.marcar_carpetas_actual(str(directorio), {"_buzon": "old"})
+    proveedor_falso = _ProveedorFalsoConMarcaBuzon({}, falla=True)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: proveedor_falso
+    )
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada",
+        lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=2, reenviados=2)),
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr().out
+    assert "fuente=hotmail-carlos vistos=2 reenviados=2" in salida
+    assert "marca_buzon_fallo=1" in salida
+    # A stale "actual" map from a healthy earlier pass must never sit there
+    # looking like a fresh measurement this pass never made.
+    assert modulo_alerta.cargar_carpetas_actual(str(directorio)) is None
+    assert modulo_alerta.cargar_carpetas_base(str(directorio)) == {"_buzon": "old"}
 
 
 def test_estado_silencio_uidnext_sin_cambios_es_info_nunca_alerta(

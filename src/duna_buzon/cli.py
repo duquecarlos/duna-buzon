@@ -39,7 +39,11 @@ volume mailbox going quiet for a few days is not a fault to chase. The
 ALERTA stays, with its own remedy, whenever the provider DID move (or its
 own folder data could not be measured at all) while Buzon forwarded
 nothing: that is still exactly the "reglas excluding everything" or
-"account stopped receiving mail" case this alert exists to catch.
+"account stopped receiving mail" case this alert exists to catch. Gmail
+and Graph get this SAME split (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1), through
+the SAME comparison, fed by their own dedicated per-pass marker call
+(`medir_marca_buzon`, called above, right after `ejecutar_pasada`) rather
+than a free byproduct of `listar_mensajes` the way IMAP's UIDNEXT is.
 """
 
 from __future__ import annotations
@@ -160,15 +164,16 @@ def _estado_silencio(
 
 
 def _proveedor_sin_cambios(directorio_fuente: str) -> bool:
-    """Whether every folder this source reads has the exact same UIDNEXT
+    """Whether this source's own marker map has the exact same value(s)
     now as it did at the start of the current silence window (BUZON-
     SILENCIO-SIN-CORREO-NUEVO-1) -- `True` only when both maps exist and
-    are equal (same folders, same UIDNEXTs: nothing new has reached the
-    provider at all). `False` whenever either map is missing (no IMAP
-    folder concept for this source, e.g. Microsoft/Graph, or no pass has
-    recorded one yet) or the maps differ (the provider moved, a folder was
-    added or removed, or anything else this comparison cannot vouch for)
-    -- "could not measure" and "the provider moved" both fall back to
+    are equal: same folders, same UIDNEXTs for IMAP; one unchanged sentinel
+    entry for Gmail/Graph (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- either way,
+    nothing new has reached the provider at all. `False` whenever either
+    map is missing (no pass has recorded one yet, or that pass's own
+    marker call failed) or the maps differ (the provider moved, a folder
+    was added or removed, or anything else this comparison cannot vouch
+    for) -- "could not measure" and "the provider moved" both fall back to
     today's ALERTA, never to "nothing to check"."""
     base = modulo_alerta.cargar_carpetas_base(directorio_fuente)
     actual = modulo_alerta.cargar_carpetas_actual(directorio_fuente)
@@ -479,6 +484,17 @@ def _ejecutar_una_fuente(
             cursor_proveedor_inicial=cursor_proveedor_inicial,
             etiqueta_origen=etiqueta_origen,
         )
+        # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph have no folder-
+        # watermark byproduct of their own listing call the way IMAP's
+        # `carpetas_uidnext` already is (read below, generically, via the
+        # SAME `getattr`), so this is their own SEPARATE, dedicated
+        # per-pass measurement: a provider that exposes it (`getattr`, so
+        # IMAP -- which has no such method -- is skipped, never guessed)
+        # gets it called once, while its own `_cliente` is still open,
+        # before `proveedor.cerrar()` below.
+        medir_marca_buzon = getattr(proveedor, "medir_marca_buzon", None)
+        if medir_marca_buzon is not None:
+            medir_marca_buzon()
     finally:
         proveedor.cerrar()
 
@@ -520,11 +536,24 @@ def _ejecutar_una_fuente(
     # SINCE fallback deliberately skipped. Microsoft and Gmail have no such
     # concept, so this reports 0 for them -- never a guess.
     omitidos_fecha_proveedor = getattr(proveedor, "omitidos_por_fecha_proveedor", 0)
-    # `carpetas_uidnext` is `ClienteImap`'s own per-folder map (BUZON-
-    # SILENCIO-SIN-CORREO-NUEVO-1), absent for every other provider (no
-    # IMAP folder concept) -- this reports nothing for them rather than
-    # guessing, so `_proveedor_sin_cambios` always reads their data as
-    # missing and never calls them silently fine.
+    # `marca_buzon_fallo` is Gmail's/Graph's own counter
+    # (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1): 1 when `medir_marca_buzon`'s own
+    # dedicated call failed this pass, 0 otherwise. IMAP has no such
+    # method (its own UIDNEXT is a free byproduct, never a separate call
+    # that can fail on its own), so this reports 0 for it -- never a
+    # guess.
+    marca_buzon_fallo = getattr(proveedor, "marca_buzon_fallo", 0)
+    # `carpetas_uidnext` started as `ClienteImap`'s own per-folder map
+    # (BUZON-SILENCIO-SIN-CORREO-NUEVO-1), a free byproduct of the
+    # `EXAMINE` call `listar_mensajes` already makes. Gmail and Graph now
+    # populate the SAME attribute too (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1),
+    # via their own `medir_marca_buzon` (called above, before `proveedor.
+    # cerrar()`) -- a dedicated call neither has a byproduct of, under one
+    # sentinel key since neither has a folder concept of its own. Absent
+    # (`None`) only for a provider with no such concept AND no such method
+    # at all (none left, today) -- this reports nothing for it rather than
+    # guessing, so `_proveedor_sin_cambios` always reads that data as
+    # missing and never calls it silently fine.
     carpetas_uidnext = getattr(proveedor, "carpetas_uidnext", None)
     if carpetas_uidnext:
         modulo_alerta.marcar_carpetas_actual(directorio, carpetas_uidnext)
@@ -534,16 +563,18 @@ def _ejecutar_una_fuente(
         if resultado.contadores.vistos > 0 or modulo_alerta.cargar_carpetas_base(directorio) is None:
             modulo_alerta.marcar_carpetas_base(directorio, carpetas_uidnext)
     elif carpetas_uidnext is not None:
-        # This IS an IMAP-like source (the attribute exists, unlike
-        # Microsoft/Gmail), yet it came back EMPTY -- every included
-        # folder's own `EXAMINE`/`SEARCH` failed this pass
-        # (BUZON-IMAP-MENSAJE-AISLADO-1), or none is included at all.
-        # Leaving an earlier pass's `carpetas_actual.json` in place would
-        # let `_proveedor_sin_cambios` compare that STALE map against the
-        # frozen baseline and read "nothing new reached the provider" --
-        # a measurement THIS pass never made. Clearing it instead makes
-        # the comparison read as "could not measure", which already falls
-        # back to today's ALERTA, never to a false "nothing to check".
+        # This source's own provider DOES have the concept (the attribute
+        # exists -- every provider, today), yet it came back EMPTY: every
+        # included IMAP folder's own `EXAMINE`/`SEARCH` failed this pass
+        # (BUZON-IMAP-MENSAJE-AISLADO-1), none is included at all, or (for
+        # Gmail/Graph) `medir_marca_buzon`'s own call failed this pass
+        # (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1). Leaving an earlier pass's
+        # `carpetas_actual.json` in place would let `_proveedor_sin_
+        # cambios` compare that STALE map against the frozen baseline and
+        # read "nothing new reached the provider" -- a measurement THIS
+        # pass never made. Clearing it instead makes the comparison read
+        # as "could not measure", which already falls back to today's
+        # ALERTA, never to a false "nothing to check".
         modulo_alerta.borrar_carpetas_actual(directorio)
     momento = _ahora()
     if resultado.contadores.vistos > 0:
@@ -561,6 +592,7 @@ def _ejecutar_una_fuente(
         top=top_usado,
         omitidos_por_error_proveedor=omitidos_proveedor,
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
+        marca_buzon_fallo=marca_buzon_fallo,
     )
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))

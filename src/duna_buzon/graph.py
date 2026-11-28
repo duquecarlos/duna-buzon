@@ -85,6 +85,25 @@ and every later page, is lost with it. THAT part of the same gap is
 isolated exactly like IMAP's and Gmail's own content-level cases: caught,
 skipped and counted (`omitidos_por_error_proveedor`), never a connection-
 or page-level failure, which still propagates and stops the whole pass.
+
+BUZON-SILENCIO-INFO-GMAIL-GRAPH-1: `medir_marca_buzon` is a SEPARATE,
+dedicated per-pass call -- never issued from `listar_mensajes` itself, so
+that generator's own exact request shape (several tests pin it byte for
+byte) is untouched. `cli.py` calls it once per pass, right after
+`ejecutar_pasada` returns, purely to feed its own existing
+`_proveedor_sin_cambios` comparison (BUZON-SILENCIO-SIN-CORREO-NUEVO-1)
+through the SAME `carpetas_uidnext` attribute IMAP's own per-folder
+UIDNEXT already populates -- one `$top=1&$orderby=receivedDateTime desc`
+GET against the WHOLE mailbox (never scoped by `self._carpetas`: a single
+cheap signal, the same one request regardless of how this source is
+configured), under one sentinel key since this provider has no per-folder
+watermark of its own. Its own failure (any status, a malformed body, a
+transport error) never stops the pass: cleared to `{}`, the exact shape
+`cli.py` already reads as "could not measure" when every included IMAP
+folder's own `EXAMINE` failed -- the alert's louder, honest default,
+never a guess that nothing changed -- and counted in `self.marca_buzon_
+fallo`, read by `cli.py` the same way every other optional counter
+already is, for one count-only log line.
 """
 
 from __future__ import annotations
@@ -206,6 +225,12 @@ _ERRORES_DE_FILA_AISLABLES: tuple[type[Exception], ...] = (
     ValueError,
     AttributeError,
 )
+
+# BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- the sentinel key `medir_marca_buzon`
+# stores its one mailbox-wide marker under: this provider has no per-folder
+# watermark of its own (unlike IMAP's real folder names), so there is only
+# ever this one entry in `self.carpetas_uidnext`.
+_CLAVE_MARCA_BUZON = "_buzon"
 
 
 @dataclass(frozen=True)
@@ -337,6 +362,20 @@ class GraphClient:
         # every other row in the same page (BUZON-GMAIL-MENSAJE-AISLADO-1's
         # own census of this client).
         self.omitidos_por_error_proveedor: int = 0
+        # Public, read the same way `ClienteImap.carpetas_uidnext` already
+        # is (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- `medir_marca_buzon`'s
+        # own one-entry snapshot, under `_CLAVE_MARCA_BUZON`, or `{}` when
+        # it could not measure this pass. Empty (never absent) from the
+        # start, exactly like `ClienteImap`'s own default, so a caller that
+        # never calls `medir_marca_buzon` at all (every test of this
+        # client's own listing) reads it as "nothing measured", the same
+        # fallback a provider with no such concept at all already gets.
+        self.carpetas_uidnext: dict[str, str] = {}
+        # Public, the same way -- 1 when `medir_marca_buzon`'s own call
+        # failed this pass (any status, a malformed body, a transport
+        # error), 0 otherwise. A count, never content, for `cli.py`'s own
+        # count-only log line.
+        self.marca_buzon_fallo: int = 0
 
     def cerrar(self) -> None:
         self._cliente.close()
@@ -461,6 +500,53 @@ class GraphClient:
         carpetas = self._carpetas if self._carpetas is not None else (None,)
         for carpeta in carpetas:
             yield from self._listar_mensajes_de(desde, carpeta)
+
+    def medir_marca_buzon(self) -> None:
+        """BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- one extra, dedicated GET,
+        called ONCE per pass by `cli.py` (never from `listar_mensajes`
+        itself, so that generator's own exact request shape, pinned byte
+        for byte by several tests, is untouched): the mailbox's own single
+        newest message (`$top=1&$orderby=receivedDateTime desc`), against
+        the WHOLE mailbox regardless of `self._carpetas` -- the cheapest
+        per-pass "did anything change at all" signal this provider
+        exposes. Snapshotted as `receivedDateTime` plus the message's own
+        `id` (so two messages a second apart never collide), stored under
+        `_CLAVE_MARCA_BUZON` in `self.carpetas_uidnext` -- the SAME
+        attribute, and the SAME `cli.py`/`alerta.py` comparison, IMAP's own
+        per-folder UIDNEXT already feeds (BUZON-SILENCIO-SIN-CORREO-
+        NUEVO-1): unchanged across the whole silence window means nothing
+        new ever reached this mailbox at all. An empty mailbox (no message
+        at all) still gets a stable, empty-string marker rather than no
+        marker -- "nothing has ever arrived" is itself unchanging. Its own
+        failure (any status, a malformed body, a transport error) never
+        stops the pass: cleared to `{}`, read by `_proveedor_sin_cambios`
+        as "could not measure" (the same fallback an included IMAP folder
+        whose own `EXAMINE` failed already gets), never a guess that
+        nothing changed, and counted in `self.marca_buzon_fallo` for one
+        count-only log line."""
+        try:
+            respuesta = self._get(
+                "/me/messages",
+                params={
+                    "$top": "1",
+                    "$orderby": "receivedDateTime desc",
+                    "$select": "id,receivedDateTime",
+                },
+                paso="marca_buzon",
+                reintentos_maximos=0,
+            )
+            self._exigir_ok(respuesta, paso="marca_buzon")
+            filas = respuesta.json().get("value") or []
+            if not filas:
+                self.carpetas_uidnext = {_CLAVE_MARCA_BUZON: ""}
+                return
+            fila = filas[0]
+            self.carpetas_uidnext = {
+                _CLAVE_MARCA_BUZON: f"{fila['receivedDateTime']}|{fila['id']}"
+            }
+        except (GraphError, LookupError, ValueError, TypeError):
+            self.carpetas_uidnext = {}
+            self.marca_buzon_fallo = 1
 
     def listar_carpetas(self) -> list[CarpetaGraph]:
         """Read-only, for the `carpetas-graph` operator command

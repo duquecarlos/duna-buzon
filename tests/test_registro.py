@@ -56,3 +56,34 @@ def test_omitidos_por_fecha_y_por_error_proveedor_conviven_en_ese_orden() -> Non
         "omitidos_por_413_422=0 adjuntos_descartados=0 omitidos_por_error_proveedor=1 "
         "omitidos_por_fecha_proveedor=2"
     )
+
+
+def test_marca_buzon_fallo_ausente_cuando_es_cero() -> None:
+    # Every pass that measured its marker fine, and every pass before
+    # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1, never had anything to report here.
+    linea = linea_resumen(Contadores())
+    assert "marca_buzon_fallo" not in linea
+
+
+def test_marca_buzon_fallo_aparece_cuando_es_1() -> None:
+    linea = linea_resumen(Contadores(), marca_buzon_fallo=1)
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 marca_buzon_fallo=1"
+    )
+
+
+def test_marca_buzon_fallo_convive_con_los_demas_opcionales_en_ese_orden() -> None:
+    linea = linea_resumen(
+        Contadores(),
+        reintentos=3,
+        top=10,
+        omitidos_por_error_proveedor=1,
+        omitidos_por_fecha_proveedor=2,
+        marca_buzon_fallo=1,
+    )
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 omitidos_por_error_proveedor=1 "
+        "omitidos_por_fecha_proveedor=2 marca_buzon_fallo=1 reintentos=3 top=10"
+    )
