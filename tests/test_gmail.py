@@ -350,6 +350,77 @@ def test_el_mensaje_completo_se_cachea_y_no_se_vuelve_a_pedir() -> None:
     assert len(llamadas_mensaje) == 1
 
 
+# ---------------------------------------------------------------------------
+# BUZON-GMAIL-MENSAJE-AISLADO-1: one message's own fetch or content is
+# skipped and counted, never kills the rest of the pass.
+# ---------------------------------------------------------------------------
+
+
+def test_fallo_transitorio_en_un_mensaje_no_bloquea_los_siguientes() -> None:
+    # m2's own `format=full` fetch answers 500 -- a transient problem with
+    # THAT message, while m1 and m3 fetch fine on either side of it.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m2"):
+            return httpx.Response(500, text="boom")
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", asunto="buena"))
+        if request.url.path.endswith("/users/me/messages/m3"):
+            return httpx.Response(200, json=_mensaje_json("m3", asunto="tambien buena"))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}, {"id": "m2"}, {"id": "m3"}]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert {m.id for m in mensajes} == {"m1", "m3"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
+def test_internal_date_invalida_se_omite_y_no_bloquea_el_resto() -> None:
+    # m2's own `internalDate` is not a number this parser can read --
+    # deterministic, never a transport failure -- while m1 fetches fine.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m2"):
+            rota = _mensaje_json("m2", asunto="rota")
+            rota["internalDate"] = "no-es-un-numero"
+            return httpx.Response(200, json=rota)
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", asunto="buena"))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}, {"id": "m2"}]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert {m.id for m in mensajes} == {"m1"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
+def test_401_a_mitad_del_listado_sigue_deteniendo_la_pasada() -> None:
+    # m2's own fetch answers 401 -- never isolated: a dead token kills
+    # every further call this pass would make, not just one message's own
+    # fetch, so this still propagates and stops the whole source.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m2"):
+            return httpx.Response(401, json={"error": "token expired"})
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1"))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}, {"id": "m2"}]})
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(GmailAutenticacionError):
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert cliente.omitidos_por_error_proveedor == 0
+
+
+def test_sin_omisiones_el_contador_queda_en_cero() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"messages": []}))
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert cliente.omitidos_por_error_proveedor == 0
+
+
 def test_token_expirado_a_mitad_de_pasada_lanza_error_de_autenticacion() -> None:
     """A 401 while fetching attachment CONTENT (the pulled Cuenta Duna
     token expired mid-pass) stops the pass the same generic way every

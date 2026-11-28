@@ -2,6 +2,25 @@
 build and post the ones that do, advance the cursor past what was finished.
 Never logs or returns anything about a message's own content -- only
 counts, in `Contadores`.
+
+BUZON-GMAIL-MENSAJE-AISLADO-1: when the provider itself skipped one or more
+messages THIS pass (`omitidos_por_error_proveedor`, read the same way
+`cli.py` already reads it) and the pass otherwise finishes cleanly, the
+datetime cursor this function returns is capped at `cursor_inicial` --
+never advanced at all this pass. A provider with its own per-item resume
+primitive (IMAP's per-folder UID watermark, `cursor_proveedor_final`)
+already retries a skipped item correctly regardless of this cap, so it
+costs that provider nothing but a wider, harmless re-scan; a provider
+with NO such primitive (Microsoft, Gmail) never even learns the skipped
+message's own date -- that is exactly what the failed fetch would have
+told it -- so this datetime cursor is the ONLY thing standing between a
+retried skip and a silently lost one, and advancing it past a message
+whose date is unknown risks pushing the next pass's own overlap window
+past it for good. The three early-return paths below (an unauthorized or
+permanently-rejected Finanzas response, or a transient one) never reach
+this cap because `ResultadoPasada.debe_persistir_cursor` is already
+`False` for all three -- `cli.py` never writes `cursor_final` to disk for
+them regardless of its value.
 """
 
 from __future__ import annotations
@@ -190,6 +209,9 @@ def ejecutar_pasada(
             motivo=str(exc),
         )
 
+    cursor_final_seguro = cursor_inicial if getattr(proveedor, "omitidos_por_error_proveedor", 0) else cursor_final
     return ResultadoPasada(
-        contadores=contadores, cursor_final=cursor_final, cursor_proveedor_final=cursor_proveedor_final
+        contadores=contadores,
+        cursor_final=cursor_final_seguro,
+        cursor_proveedor_final=cursor_proveedor_final,
     )

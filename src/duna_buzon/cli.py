@@ -504,12 +504,16 @@ def _ejecutar_una_fuente(
     # other provider has no such concept, so this omits it for them rather
     # than guessing a number that means nothing there.
     top_usado = getattr(proveedor, "top_lista_usado", None)
-    # `omitidos_por_error_proveedor` is `ClienteImap`'s own counter
-    # (BUZON-IMAP-MENSAJE-AISLADO-1): one folder's own `EXAMINE`, or one
-    # message's own FETCH/parse, that the provider could not make sense of
-    # and skipped rather than let block every other folder or message in
-    # this source's pass. Microsoft and Gmail have no such concept yet, so
-    # this reports 0 for them -- never a guess.
+    # `omitidos_por_error_proveedor` started as `ClienteImap`'s own counter
+    # (BUZON-IMAP-MENSAJE-AISLADO-1: one folder's own `EXAMINE`, or one
+    # message's own FETCH/parse, that the provider could not make sense of)
+    # and now every provider has one (BUZON-GMAIL-MENSAJE-AISLADO-1):
+    # `GmailClient`'s own per-message fetch/parse, and `GraphClient`'s own
+    # per-row parse of a malformed LIST page entry -- each skipped rather
+    # than let block every other folder, message or row in this source's
+    # pass. A provider with no such concept at all would still report 0
+    # here via `getattr`'s own default, never a guess, though none does
+    # today.
     omitidos_proveedor = getattr(proveedor, "omitidos_por_error_proveedor", 0)
     # `omitidos_por_fecha_proveedor` is `ClienteImap`'s own counter
     # (BUZON-IMAP-FECHA-DROP-VISIBLE-1): a message its own date-bounded

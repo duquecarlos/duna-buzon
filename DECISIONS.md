@@ -4457,3 +4457,196 @@ this dispatch's own spec ruled it out, then closed the gap it found instead.
 6. Every other follow-up this ledger ever named before this entry is closed by a later slice, re-verified
    while building this slice, is fixed by this same entry (the stale-cursor-on-crash gap above), or is
    cross-repo and listed above.
+
+## BUZON-GMAIL-MENSAJE-AISLADO-1 -- Gmail per-message isolation, a Graph census that found a sibling gap, and the cursor-safety fix neither provider had before (2026-11-28)
+
+### Why
+
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-11-28-C`'s own open follow-up #5 (above): Gmail's `listar_mensajes`
+fetches each candidate message individually (`_mensaje_completo_crudo`), the identical per-item shape
+IMAP had before `BUZON-IMAP-MENSAJE-AISLADO-1`, and one message's own transient
+`GmailErrorTransitorio` propagated uncaught, stopping the whole pass at that message. That prior slice
+read it, named it, and set it aside only because ITS OWN dispatch forbade any new outward-facing
+behaviour -- this dispatch (`ORCH-CARLOS-DELEGATES-TIER-1-1`) carries no such constraint and asks for
+exactly this, plus a census of Graph for the same shape, plus a measurement of whether
+`"silencio_info"` (follow-up #4, above) can be extended to either provider now.
+
+### What this slice verified before changing anything
+
+Read `cliente_imap.py`'s own fix (commit `e04380a`) and its ledger entry (`BUZON-IMAP-MENSAJE-AISLADO-1`,
+above) first, per this dispatch's own instruction. Confirmed in `gmail.py` (:221-232, :234-256) that
+`listar_mensajes`'s own `for fila in cuerpo.get("messages") or []:` loop calls `self.
+_mensaje_completo_crudo(fila["id"])` then `_mensaje_resumen_desde_json(...)` with NOTHING catching
+either -- a `GmailErrorTransitorio` (a transient fetch failure) or a `ValueError`/`KeyError` (a bad
+`internalDate`, a header this module's own decoder cannot read) raised straight out of the generator,
+exactly the shape `cliente_imap.py` had.
+
+Censused `graph.py` for the identical shape and found it structurally different: `_listar_mensajes_de`
+(:369-389) builds every `MensajeResumen` straight off the SAME page's own JSON body
+(`_mensaje_resumen_desde_json(fila)`, reading `fila` directly) -- there is NO separate per-message
+network call during listing at all, unlike IMAP's `_fetch_uno` or Gmail's `_mensaje_completo_crudo`. A
+page either parses as a whole or it does not, and that already stops the pass today, unchanged -- so the
+TRANSIENT-fetch half of the gap this dispatch named does not exist in Graph's listing path to isolate.
+What the census DID find: `_mensaje_resumen_desde_json` (graph.py :253-262) reads `fila["id"]` and
+`fila["receivedDateTime"]` with no fallback, so one malformed row raises the same way, uncaught, out of
+the SAME generator -- a real, deterministic sibling of IMAP's own content-parse half of the gap
+(`ValueError, IndexError, LookupError, UnicodeError, email.errors.MessageError` in `cliente_imap.py`'s own
+`_ERRORES_DE_CONTENIDO_AISLABLES`), not the transient half this dispatch's own wording led with.
+
+Also verified, before writing the cursor fix: neither provider has IMAP's own per-folder UID watermark
+(`cursor_proveedor`, `graph.py` :177-182 and `cursor.py`'s own `borrar_cursor_proveedor` docstring both
+confirm Microsoft and Gmail never set one). `sincronizar.ejecutar_pasada`'s own `_avanzar` (:89-93) is the
+ONLY thing that ever moves the persisted cursor for them, and it does so by `max(cursor_final, mensaje.
+recibido_en)` over every message THIS pass actually yielded -- a skipped message's own `recibido_en` is
+never learned (fetching it is exactly what failed), so a LATER, chronologically newer message this same
+pass could still push that cursor past where the skipped one falls, taking it outside even the next
+pass's own 10-minute overlap (`cursor.SOLAPE`) and losing it for good. Also verified that this ONLY
+matters at `ejecutar_pasada`'s final, clean-exit `return` (:193-195 before this slice): every early
+return (`unauthorized`/`rechazo_permanente`/a transient Finanzas response, or `ProveedorAutenticacionError`/
+`ProveedorErrorTransitorio` from the provider itself) already has `ResultadoPasada.debe_persistir_cursor ==
+False`, and `cli.py`'s own `_ejecutar_una_fuente` (:494-495) never writes `cursor_final` to disk when that
+is `False` -- so capping it on those paths would be a no-op; only the final return needed the fix.
+
+### What changed
+
+`gmail.py`: `_ERRORES_DE_CONTENIDO_AISLABLES` (mirroring `cliente_imap.py`'s own tuple exactly:
+`GmailErrorTransitorio, ValueError, IndexError, LookupError, UnicodeError, email.errors.MessageError`) and
+a new `self.omitidos_por_error_proveedor: int = 0` counter on `GmailClient`. `listar_mensajes`'s own
+per-row fetch+parse is now wrapped in `try`/`except` on that tuple: caught, counted, `continue` -- the
+page's OTHER rows and every later page still get listed and forwarded in the same pass.
+`GmailAutenticacionError` (401) is NOT in the tuple -- still propagates and stops the whole source, since a
+dead token invalidates every further call this pass would make, not just one message's own fetch.
+
+`graph.py`: `_ERRORES_DE_FILA_AISLABLES = (LookupError, ValueError, AttributeError)` and the same new
+`self.omitidos_por_error_proveedor: int = 0` counter on `GraphClient`. `_listar_mensajes_de`'s own
+`_mensaje_resumen_desde_json(fila)` call is now wrapped the same way -- caught, counted, `continue` to the
+next row in the SAME page. A page-level failure (401, a 5xx that outlasts the retry/degrade budget) is
+untouched, still propagates from `_listar_pagina`/`_exigir_ok`, before this loop is ever reached.
+
+`cli.py`: only its own comment above `omitidos_proveedor = getattr(proveedor, "omitidos_por_error_
+proveedor", 0)` (:507-512 before this slice) updated -- it used to say "Microsoft and Gmail have no such
+concept yet"; now both do, so that line in `estado`'s own output and in `historial.jsonl`'s `omitidos`
+total (already generic, unchanged code) now carries a real, nonzero number for them too, exactly the same
+way it already did for IMAP.
+
+`sincronizar.py`: `ejecutar_pasada`'s final return now computes `cursor_final_seguro = cursor_inicial if
+getattr(proveedor, "omitidos_por_error_proveedor", 0) else cursor_final` and returns that instead of the
+unconditional `cursor_final` -- when the provider skipped anything at all this pass, the persisted
+datetime cursor does not move AT ALL this pass, guaranteeing the next pass's own window (with its 10-
+minute overlap) still reaches the skipped item, whatever its real date turns out to be. Costs IMAP
+nothing beyond a wider, harmless re-scan on a pass that already has its own UID watermark governing the
+real resume; for Gmail/Graph, which have no such watermark, this is the only bound this pass can prove
+safe. The three early-return paths are untouched -- `debe_persistir_cursor` is already `False` for all of
+them, so their own `cursor_final` value was never written regardless.
+
+`README.md`: `estado`'s own bullet widened from "an IMAP source" to every provider for `omitidos_por_
+error_proveedor`; a new "Gmail and Graph get the same isolation..." section documents the isolation, the
+Graph census result, the cursor-safety fix, and the `"silencio_info"` measurement below, by name.
+
+### `"silencio_info"` for Gmail/Graph -- measured, not implemented, and why
+
+This dispatch asked to measure whether either provider exposes a cheap "has new mail arrived since X"
+signal, and use it if one exists. Both do: Gmail's `users.getProfile` returns `historyId`, a value that
+moves on ANY mailbox change (new mail included) -- the exact same "unchanged across the whole silence
+window proves nothing new ever arrived" guarantee IMAP's own per-folder UIDNEXT already gives `cli.py`'s
+`_proveedor_sin_cambios`. Graph's `/me/messages?$top=1&$orderby=receivedDateTime desc&$select=
+receivedDateTime` (or the same against `/me/mailFolders/{carpeta}/messages` per included folder) returns
+the mailbox's (or folder's) own single newest message, an equally valid snapshot for the identical
+comparison. Both fit `cli.py`'s existing `carpetas_uidnext`/`_proveedor_sin_cambios` machinery (:519-543,
+`alerta.py`'s `marcar_carpetas_actual`/`marcar_carpetas_base`) UNCHANGED, as a `dict[str, int]` keyed by
+folder name (IMAP, Graph with `carpetas` set) or a single sentinel key (Gmail; Graph with no `carpetas`).
+
+NOT implemented this slice, measured: wiring either call into `listar_mensajes` means ONE EXTRA, MANDATORY
+network call on EVERY pass, for every source, forever -- IMAP's own UIDNEXT is a free byproduct of the
+`EXAMINE` call that pass already makes; Gmail/Graph have no such byproduct, this would be a dedicated new
+call. Checked what that call would break: `tests/test_graph.py::test_carpetas_no_configuradas_mantiene_
+la_peticion_de_hoy_byte_a_byte` asserts `len(capturadas) == 1` for a single `list(cliente.
+listar_mensajes(...))` call -- a deliberate byte-for-byte pin on today's EXACT request, which a
+mandatory second call breaks outright, and `test_listar_mensajes_sigue_el_nextlink`,
+`test_el_filtro_usa_la_fecha_desde_en_utc`, `test_graph_401_lanza_error_de_autenticacion`,
+`test_graph_500_lanza_error_transitorio` (graph.py) and `test_la_busqueda_usa_after_con_un_dia_de_holgura`,
+`test_listar_401_lanza_error_de_autenticacion`, `test_listar_500_lanza_error_transitorio` (gmail.py) all
+pin either an exact call count or a single-purpose handler the same way -- confirmed by reading each one,
+not inferred. Making this safe (never letting the diagnostic call's OWN failure stop a pass that would
+otherwise succeed, as `estado`/`alertas` must stay a pure disk read with no network call of their own) and
+updating every test that pin breaks is a properly-sized slice on its own, not a byproduct of isolating one
+message's own failure. `tipo=silencio_info` therefore stays IMAP-only; every Gmail/Graph silence still
+reads `tipo=silencio`, exactly as before this slice -- recorded here, with both concrete mechanisms named,
+so whoever picks this up next does not have to re-derive them.
+
+### Tests, measured
+
+11 new `def test_` (`git diff main -- tests/ | grep -c '^+def test_'`, confirmed against the actual
+diff): 4 in `tests/test_gmail.py` (`test_fallo_transitorio_en_un_mensaje_no_bloquea_los_siguientes`,
+`test_internal_date_invalida_se_omite_y_no_bloquea_el_resto`,
+`test_401_a_mitad_del_listado_sigue_deteniendo_la_pasada`,
+`test_sin_omisiones_el_contador_queda_en_cero`); 5 in `tests/test_graph.py`
+(`test_fila_sin_received_date_time_se_omite_y_no_bloquea_el_resto`,
+`test_fila_con_fecha_invalida_se_omite_y_no_bloquea_el_resto`,
+`test_fila_sin_id_se_omite_y_no_bloquea_el_resto`, `test_sin_omisiones_el_contador_queda_en_cero`,
+`test_401_de_pagina_sigue_deteniendo_la_pasada_sin_contar_omision`); 2 in `tests/test_sincronizar.py`
+(`test_omision_de_proveedor_sin_cursor_propio_no_avanza_el_cursor_de_fecha`,
+`test_sin_omision_de_proveedor_el_cursor_avanza_normalmente`, against a new minimal fake `Proveedor`,
+`_ProveedorFalsoConOmision`, since this file's other tests all drive a real `GraphClient`, which never
+skips anything on its own).
+
+Every pre-existing test in `tests/test_gmail.py`, `tests/test_graph.py`, `tests/test_sincronizar.py`,
+`tests/test_cli.py` and `tests/test_cliente_imap.py` continues to pass unchanged -- in particular every
+test named in the `"silencio_info"` section above, confirming this slice's own new per-row/per-message
+`try`/`except` adds no new network call and changes no existing request's shape.
+
+### Gate, measured
+
+`.venv/Scripts/python.exe -m pytest -q` on this slice's own final tree (commit pending below, written
+once the slice branch commit is known):
+
+    821 tests collected in 0.70s (--collect-only -q)
+    811 passed, 10 skipped in 44.69s
+
+811 + 10 = 821, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`c521739cd3405403394c263c124f70da559d0cc9`, 810 collected / 800 passed + 10 skipped per
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-11-28-C`'s own recorded figure): 821 - 810 = 11 new collected and 811 -
+800 = 11 new passed, both matching the 11 new `def test_` lines above exactly -- no drift, 0 new skips,
+nothing pre-existing broke. The 10 pre-existing skips are the same Windows file-mode skips every earlier
+slice in this ledger has recorded.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed:
+`cursor.json` still carries the exact same JSON it always did (only WHEN it advances changed, never its
+shape), and no new file appears. No customer-facing bytes -- `estado`'s own `omitidos_por_error_
+proveedor=<n>` line already existed (IMAP); this slice only makes it possible for the SAME existing field
+to carry a nonzero value for two more providers, never a new field, new line shape, or new text anywhere
+a person reads (the `README.md` prose is documentation, not output). No cross-repo contract or DTO
+change -- nothing here touches the Finanzas or Cuenta Duna wire; Gmail's and Graph's own REQUEST shapes
+(`$filter`/`$select`/`$orderby`/`q=after:`) are byte-for-byte unchanged, confirmed by every pinned test
+above still passing. All three conditions clear, so this slice merges on green without waiting for
+approval.
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, naming this
+repository's own prior ledger entry's open follow-up by its own ID. This slice read
+`BUZON-IMAP-MENSAJE-AISLADO-1`'s own code and ledger entry first, verified every claim it made about
+`gmail.py`/`graph.py`/`sincronizar.py`/`cli.py` against the current code before changing anything,
+discovered the cursor-safety gap neither provider's own ledger entry had named, and measured (rather than
+assumed) both the `"silencio_info"` mechanism AND the concrete reason it is not safe to wire in this same
+slice.
+
+### Open follow-ups, ranked
+
+1. **`BUZON-ALERTA-CONSOLE-LINE-1`** (named by `BUZON-ALERTA-AUTH-1`, unchanged): a console line surfacing
+   a source's own alert in the admin UI -- cross-repo, outside this repository's own `touches:`.
+2. **cuenta-ui half (`-3`)** (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): showing
+   `fuente_conectada_id` in Cuenta's own UI -- a separate repository's own work.
+3. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
+   anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
+   contract question, not investigated by this slice either.
+4. **NEW -- wire `historyId`/`$top=1` into `"silencio_info"` for Gmail/Graph** (measured by this slice,
+   above, replacing the prior entry's vaguer "needs its own measurement" version of the same item):
+   concrete mechanism named for both providers; needs the diagnostic call's own failure isolated from the
+   real pass, and every test this slice confirmed it would break (named above) redesigned around the new
+   call. A properly-sized slice of its own.
+5. Every other follow-up this ledger ever named before this entry is closed by a later slice (Gmail
+   per-message isolation, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-11-28-C`'s own follow-up #5, is fixed by THIS
+   entry), re-verified while building this slice, or is cross-repo and listed above.

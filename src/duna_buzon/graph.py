@@ -60,6 +60,31 @@ operator helper (`cli.py`'s `carpetas-graph <id>`) -- every top-level mail
 folder's display name, id, and well-known name where one applies -- so an
 operator can pick the right `carpetas` entry above without guessing. Never
 called from `listar_mensajes`'s own sync path.
+
+BUZON-GMAIL-MENSAJE-AISLADO-1 censused this client for the same per-message
+isolation gap IMAP (BUZON-IMAP-MENSAJE-AISLADO-1) and Gmail
+(BUZON-GMAIL-MENSAJE-AISLADO-1) both had. This client's own listing
+(`_listar_mensajes_de`) makes NO separate network call per message at all
+-- every summary field comes straight off the SAME page's own JSON body
+(`_mensaje_resumen_desde_json`), unlike IMAP's `_fetch_uno` or Gmail's
+`_mensaje_completo_crudo`, each a dedicated per-message call this client
+has no equivalent of. So there is no "one message's own TRANSIENT fetch
+fails while its neighbours succeed" gap here to isolate: a LIST page
+either parses as a whole or it does not, and that already stops the pass
+today, unchanged -- isolating within a single successfully-parsed page
+would mean catching a failure that cannot occur.
+
+What this census DID find: `_mensaje_resumen_desde_json` reads several
+required fields (`fila["id"]`, `fila["receivedDateTime"]`) straight off
+one row with no fallback, so a single malformed row -- the SAME shape of
+content-level gap IMAP's BODYSTRUCTURE/INTERNALDATE parse already had --
+would raise straight out of this generator, uncaught, and (since this
+provider has no per-item resume cursor any more than Gmail does) repeat
+identically on every future pass while every OTHER row in the same page,
+and every later page, is lost with it. THAT part of the same gap is
+isolated exactly like IMAP's and Gmail's own content-level cases: caught,
+skipped and counted (`omitidos_por_error_proveedor`), never a connection-
+or page-level failure, which still propagates and stops the whole pass.
 """
 
 from __future__ import annotations
@@ -164,6 +189,23 @@ class GraphErrorTransitorio(GraphError, ProveedorErrorTransitorio):
     """Any other failed Graph call: a non-200/401 status, or a connection
     failure. Treated as transient -- the pass stops, the cursor does not
     advance past it, the next timer run tries again."""
+
+
+# Raised by `_mensaje_resumen_desde_json` against one row this client
+# cannot make sense of -- a required field missing (`KeyError`, a
+# `LookupError`), or present but not in the shape expected (`ValueError`
+# from `_parsear_fecha`, `AttributeError` if `from`/`emailAddress` is not
+# the object this client assumes). Never a connection- or page-level
+# failure (those raise `GraphError`, not caught here, so still propagate
+# and stop the whole pass exactly as before this slice). `_listar_mensajes_
+# de` catches exactly this tuple to skip ONE row rather than let it kill
+# every other row in the same page and every later page
+# (BUZON-GMAIL-MENSAJE-AISLADO-1's own census of this client).
+_ERRORES_DE_FILA_AISLABLES: tuple[type[Exception], ...] = (
+    LookupError,
+    ValueError,
+    AttributeError,
+)
 
 
 @dataclass(frozen=True)
@@ -288,6 +330,13 @@ class GraphClient:
         # for `estado.json` the same way (`getattr(..., None)`, omitted for
         # a provider with no such concept).
         self.top_lista_usado = _TOP_INICIAL
+        # Public, read the same way `ClienteImap.omitidos_por_error_
+        # proveedor`/`GmailClient.omitidos_por_error_proveedor` already
+        # are (`cli.py`'s own `getattr(proveedor, ..., 0)`): one row this
+        # client could not make sense of and skipped rather than let block
+        # every other row in the same page (BUZON-GMAIL-MENSAJE-AISLADO-1's
+        # own census of this client).
+        self.omitidos_por_error_proveedor: int = 0
 
     def cerrar(self) -> None:
         self._cliente.close()
@@ -381,7 +430,21 @@ class GraphClient:
             self._exigir_ok(respuesta, paso="listar")
             cuerpo = respuesta.json()
             for fila in cuerpo.get("value", []):
-                yield _mensaje_resumen_desde_json(fila)
+                try:
+                    resumen = _mensaje_resumen_desde_json(fila)
+                except _ERRORES_DE_FILA_AISLABLES:
+                    # This ONE row could not be made sense of -- skipped
+                    # and counted instead of killing every other row in
+                    # this page and every later page
+                    # (BUZON-GMAIL-MENSAJE-AISLADO-1's own census of this
+                    # client): the next pass's own `$filter` still names
+                    # the same `receivedDateTime` lower bound (the
+                    # datetime cursor is never advanced past an unlearned
+                    # date -- see `sincronizar.py`), so it is retried, and
+                    # re-skipped if still malformed, harmlessly.
+                    self.omitidos_por_error_proveedor += 1
+                    continue
+                yield resumen
             siguiente = cuerpo.get("@odata.nextLink")
             if not siguiente:
                 return

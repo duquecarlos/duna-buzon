@@ -30,6 +30,26 @@ no cheap "resume from the last one" primitive to build one from -- this
 provider, like the Microsoft one, relies entirely on the existing datetime
 cursor plus Finanzas' own idempotency on `id_externo` to absorb a
 re-scanned overlap window.
+
+BUZON-GMAIL-MENSAJE-AISLADO-1: one message's own `format=full` fetch, or
+this module's own parse of what came back (`_mensaje_resumen_desde_json`,
+`_particionar_payload`), no longer kills `listar_mensajes` outright --
+mirroring `cliente_imap.py`'s identical fix for the same shape of gap
+(BUZON-IMAP-MENSAJE-AISLADO-1). Before this slice, EITHER raised straight
+out of this generator, UNCAUGHT, which `sincronizar.py`'s own single
+try/except turns into a whole-pass stop -- and since this provider has NO
+per-item resume primitive of its own (unlike IMAP's UID: a Gmail message id
+is not an incrementing integer), the datetime cursor is the ONLY thing a
+future pass can resume from, and that message's own date is never even
+learned (the failed fetch is exactly what would have told us). Now each is
+caught, skipped and counted (`omitidos_por_error_proveedor`, read by
+`cli.py` the same way `GraphClient.reintentos_usados`/`ClienteImap.
+omitidos_por_error_proveedor` already are) -- every OTHER message in the
+SAME page, and every later page, still gets listed and forwarded in the
+SAME pass. Never `GmailAutenticacionError` (401): that still propagates and
+stops the whole source exactly as before this slice, since a dead token
+invalidates every further call this pass would make, not just one message's
+own fetch.
 """
 
 from __future__ import annotations
@@ -37,6 +57,7 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime
+import email.errors
 import email.header
 import email.utils
 from collections.abc import Iterator, Sequence
@@ -86,6 +107,26 @@ class GmailErrorTransitorio(GmailError, ProveedorErrorTransitorio):
     """Any other failed Gmail call: a non-200/401 status, or a connection
     failure. Treated as transient -- the pass stops, the next scheduled run
     retries."""
+
+
+# Raised by one message's own `format=full` fetch (`GmailErrorTransitorio`,
+# never `GmailAutenticacionError`: a 401 means the token is dead for every
+# further call this pass, not a problem with that one message) or by this
+# module's own parse of what came back (`_mensaje_resumen_desde_json`,
+# `_particionar_payload`) or the stdlib `email` header decoder
+# (`_decodificar_asunto`). `listar_mensajes` catches exactly this tuple to
+# skip ONE message rather than let it kill every other one in the same page
+# and every later page (BUZON-GMAIL-MENSAJE-AISLADO-1) -- the same
+# isolation `cliente_imap.py`'s own `_ERRORES_DE_CONTENIDO_AISLABLES`
+# already gives IMAP (BUZON-IMAP-MENSAJE-AISLADO-1).
+_ERRORES_DE_CONTENIDO_AISLABLES: tuple[type[Exception], ...] = (
+    GmailErrorTransitorio,
+    ValueError,
+    IndexError,
+    LookupError,
+    UnicodeError,
+    email.errors.MessageError,
+)
 
 
 def _decodificar_base64url(valor: str | None) -> bytes:
@@ -198,6 +239,12 @@ class GmailClient:
             timeout=temporizadores.TIMEOUT_HTTPX,
         )
         self._cache: dict[str, tuple[dict, list[_ParteGmail]]] = {}
+        # Public, read the same way `ClienteImap.omitidos_por_error_
+        # proveedor` already is (`cli.py`'s own `getattr(proveedor, ...,
+        # 0)`): one message this client could not fetch or make sense of
+        # and skipped rather than let block every other message this pass
+        # (BUZON-GMAIL-MENSAJE-AISLADO-1).
+        self.omitidos_por_error_proveedor: int = 0
 
     def cerrar(self) -> None:
         self._cliente.close()
@@ -242,8 +289,26 @@ class GmailClient:
             self._exigir_ok(respuesta, paso="listar")
             cuerpo = respuesta.json()
             for fila in cuerpo.get("messages") or []:
-                mensaje_json, hojas = self._mensaje_completo_crudo(fila["id"])
-                resumen = _mensaje_resumen_desde_json(mensaje_json, hojas)
+                try:
+                    mensaje_json, hojas = self._mensaje_completo_crudo(fila["id"])
+                    resumen = _mensaje_resumen_desde_json(mensaje_json, hojas)
+                except _ERRORES_DE_CONTENIDO_AISLABLES:
+                    # This ONE message's own fetch, or its own content,
+                    # could not be made sense of -- deterministic (a bad
+                    # header, a date field this parser cannot read) or
+                    # transient (a dropped connection on just this call),
+                    # and would otherwise repeat forever on every future
+                    # pass since there is no per-item resume cursor for
+                    # this provider to skip past it with. Skipped and
+                    # counted instead of killing every other message in
+                    # this page and every later page
+                    # (BUZON-GMAIL-MENSAJE-AISLADO-1): the next pass's own
+                    # `after:` search still names this same day again
+                    # (the datetime cursor is never advanced past an
+                    # unlearned date -- see `sincronizar.py`), so it is
+                    # retried, and re-skipped if still broken, harmlessly.
+                    self.omitidos_por_error_proveedor += 1
+                    continue
                 if resumen.recibido_en < desde_utc:
                     # Only the day-granularity `after:` fallback can ever
                     # return something earlier than `desde` -- filtered out
