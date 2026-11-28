@@ -447,6 +447,21 @@ the same way every other optional per-provider counter already is -- never an ad
 empty mailbox (no message at all) still gets a stable, empty-string marker rather than no marker at all, so
 "nothing has ever arrived" reads as unchanging too, not as "could not measure".
 
+### A small Gmail attachment embedded in the same fetch is no longer silently dropped (BUZON-GMAIL-ADJUNTO-SIN-ID-1)
+
+The Gmail API's own contract for `users.messages.get` (`format=full`) is explicit: an attachment's own
+`attachmentId` is present only when its content must be fetched separately; when it is NOT present, the
+attachment's bytes are already embedded in the same response, under `body.data` -- Gmail's own threshold
+for "small enough", not this connector's. Before this slice, `obtener_mensaje_completo` only ever knew how
+to fetch an attachment by `attachmentId`: one with none at all was reported with an empty id and silently
+skipped, never counted anywhere -- a real financial attachment small enough to be embedded was forwarded
+missing, with no error and no sign in any log that anything was dropped.
+
+Every such attachment is now included using the bytes Gmail already sent, with no extra network call (there
+is no id to fetch with, and trying one would just 404). Two such attachments in the same message are kept
+distinct internally so neither one's content overwrites the other's. An attachment Gmail genuinely did not
+embed (the normal, larger case) is still fetched via `attachments.get` exactly as before.
+
 ### A UID past the watermark is new, whatever its date says (BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1)
 
 An IMAP folder's own stored watermark (`(UIDVALIDITY, UID)`) is the truth about "new in this folder": a
