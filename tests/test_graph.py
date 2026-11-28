@@ -108,6 +108,73 @@ def test_listar_mensajes_sigue_el_nextlink() -> None:
     assert "skip=1" in str(llamadas[1].url)
 
 
+# ---------------------------------------------------------------------------
+# BUZON-GMAIL-MENSAJE-AISLADO-1's own census of this client: one malformed
+# LIST row is skipped and counted, never kills the rest of the page.
+# ---------------------------------------------------------------------------
+
+
+def test_fila_sin_received_date_time_se_omite_y_no_bloquea_el_resto() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        rota = _mensaje_json("m2")
+        del rota["receivedDateTime"]
+        return httpx.Response(200, json={"value": [_mensaje_json("m1"), rota, _mensaje_json("m3")]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert {m.id for m in mensajes} == {"m1", "m3"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
+def test_fila_con_fecha_invalida_se_omite_y_no_bloquea_el_resto() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        rota = _mensaje_json("m2", recibido="no-es-una-fecha")
+        return httpx.Response(200, json={"value": [_mensaje_json("m1"), rota, _mensaje_json("m3")]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert {m.id for m in mensajes} == {"m1", "m3"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
+def test_fila_sin_id_se_omite_y_no_bloquea_el_resto() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        rota = _mensaje_json("m2")
+        del rota["id"]
+        return httpx.Response(200, json={"value": [_mensaje_json("m1"), rota, _mensaje_json("m3")]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert {m.id for m in mensajes} == {"m1", "m3"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
+def test_sin_omisiones_el_contador_queda_en_cero() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"value": [_mensaje_json("m1")]}))
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert cliente.omitidos_por_error_proveedor == 0
+
+
+def test_401_de_pagina_sigue_deteniendo_la_pasada_sin_contar_omision() -> None:
+    # A page-level failure is never a per-row content problem -- it still
+    # propagates and stops the whole pass, uncounted.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(GraphAutenticacionError):
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert cliente.omitidos_por_error_proveedor == 0
+
+
 def test_el_filtro_usa_la_fecha_desde_en_utc() -> None:
     capturada: dict[str, str] = {}
 

@@ -11,7 +11,7 @@ import pytest
 
 from duna_buzon.config import Config
 from duna_buzon.finanzas import FinanzasClient
-from duna_buzon.graph import GraphClient
+from duna_buzon.graph import GraphClient, MensajeCompleto, MensajeResumen
 from duna_buzon.limites import LIMITE_ASUNTO, LIMITE_ID_EXTERNO, LIMITE_REMITENTE
 from duna_buzon.reglas import Reglas
 from duna_buzon.sincronizar import ejecutar_pasada
@@ -863,3 +863,86 @@ def test_asunto_multibyte_sobre_el_tope_se_trunca_sin_romper_caracteres(tmp_path
     assert len(asunto_enviado) == LIMITE_ASUNTO
     assert asunto_enviado == "é" * (LIMITE_ASUNTO - 1) + "🙂"
     asunto_enviado.encode("utf-8")  # no character was split
+
+
+# ---------------------------------------------------------------------------
+# BUZON-GMAIL-MENSAJE-AISLADO-1: a provider with no per-item resume cursor
+# of its own (Microsoft, Gmail) that skipped a message this pass must not
+# let the purely date-based cursor advance past it.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _ProveedorFalsoConOmision:
+    """A minimal `Proveedor` whose own `omitidos_por_error_proveedor` is
+    set directly by the test, standing in for `GmailClient`/`GraphClient`
+    after they skipped a message this pass -- this file's other tests all
+    drive a real `GraphClient`, which never skips anything today, so there
+    is no way to exercise this path against it without faking the skip."""
+
+    mensajes: list[MensajeResumen]
+    omitidos_por_error_proveedor: int = 0
+
+    def listar_mensajes(self, desde: datetime.datetime):
+        yield from self.mensajes
+
+    def listar_adjuntos_metadata(self, id_mensaje: str) -> list:
+        return []
+
+    def obtener_mensaje_completo(self, id_mensaje: str, metadatos_adjuntos) -> MensajeCompleto:
+        return MensajeCompleto(cuerpo_html="", adjuntos=())
+
+    def cerrar(self) -> None:
+        pass
+
+
+def test_omision_de_proveedor_sin_cursor_propio_no_avanza_el_cursor_de_fecha(tmp_path) -> None:
+    mensaje = MensajeResumen(
+        id="m1",
+        internet_message_id="<m1@mail.example>",
+        remitente="notificaciones@banco-ejemplo.com",
+        asunto="factura",
+        recibido_en=datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+        tiene_adjuntos=False,
+    )
+    proveedor = _ProveedorFalsoConOmision(mensajes=[mensaje], omitidos_por_error_proveedor=1)
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    # The one message THIS pass actually saw was forwarded fine -- without
+    # the cap, the cursor would advance to its own `recibido_en`
+    # (2026-03-01T10:00), past whatever date the OTHER, skipped message
+    # (never learned -- that is exactly what its own failed fetch would
+    # have told this provider) might fall on.
+    assert resultado.contadores.reenviados == 1
+    assert resultado.cursor_final == _CURSOR_INICIAL
+    assert resultado.debe_persistir_cursor
+
+
+def test_sin_omision_de_proveedor_el_cursor_avanza_normalmente(tmp_path) -> None:
+    mensaje = MensajeResumen(
+        id="m1",
+        internet_message_id="<m1@mail.example>",
+        remitente="notificaciones@banco-ejemplo.com",
+        asunto="factura",
+        recibido_en=datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+        tiene_adjuntos=False,
+    )
+    proveedor = _ProveedorFalsoConOmision(mensajes=[mensaje], omitidos_por_error_proveedor=0)
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)

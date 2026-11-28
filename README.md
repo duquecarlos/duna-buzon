@@ -165,12 +165,15 @@ The commands:
   `$top=1`, before finally giving up -- the same messages, in the same order, just fewer per page; see "When Graph
   can't list the whole mailbox" below.
 - `estado [--pasadas <n>]` -- prints every source's own cursor and last-pass counts, when that pass finished,
-  how many Graph retries it used, and -- for a Microsoft source -- the `$top` it was last using. For an IMAP
-  source, `omitidos_por_error_proveedor` and `omitidos_por_fecha_proveedor` also appear, but only when not
-  zero: how many folders or messages this pass's own provider skipped because it could not make sense of
-  them (`BUZON-IMAP-MENSAJE-AISLADO-1`, see "One broken folder or message never blocks the rest" below), and
-  how many messages its own date-bounded fallback deliberately skipped (`BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1`,
-  see "A UID past the watermark is new, whatever its date says" below). Nothing personal. Below that, a
+  how many Graph retries it used, and -- for a Microsoft source -- the `$top` it was last using.
+  `omitidos_por_error_proveedor` also appears, but only when not zero: how many folders, messages or LIST
+  rows this pass's own provider skipped because it could not make sense of them -- an IMAP source's own
+  broken folder or unparseable message (`BUZON-IMAP-MENSAJE-AISLADO-1`), a Gmail message this client could
+  not fetch or parse, or a malformed Graph LIST row (both `BUZON-GMAIL-MENSAJE-AISLADO-1`; see "One broken
+  folder or message never blocks the rest" below). For an IMAP source, `omitidos_por_fecha_proveedor` also
+  appears the same way: how many messages its own date-bounded fallback deliberately skipped
+  (`BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1`, see "A UID past the watermark is new, whatever its date says"
+  below). Nothing personal. Below that, a
   compact table of up to 5 PREVIOUS passes (`finalizado_en`, `vistos`, `reenviados`,
   `duplicados`, `omitidos`, `errors`), most recent first, read from that source's own `historial.jsonl`
   (`BUZON-ESTADO-HISTORIAL-PASADAS-1`) -- so a pass that forwarded nothing, or failed, no longer hides what
@@ -388,6 +391,45 @@ processed and forwarded in the SAME pass. The count surfaces as `omitidos_por_er
 `estado`'s own line (only when it is not zero) and is folded into `historial.jsonl`'s own `omitidos`
 total. The one broken folder or message is retried, and re-skipped, on every future pass too -- harmless,
 since it never blocks a genuinely newer message or folder.
+
+### Gmail and Graph get the same isolation, and a cursor-safety fix neither needed before (BUZON-GMAIL-MENSAJE-AISLADO-1)
+
+Gmail's own `listar_mensajes` had the identical gap: one message's own `format=full` fetch, or this
+client's own parse of what came back, raised straight out of the generator and stopped the whole pass for
+every OTHER message too. Censusing Graph for the same shape found it structurally different -- its
+listing never makes a separate per-message call at all, every summary field comes straight off the SAME
+LIST page's own JSON, so there is no "one message's own TRANSIENT fetch fails while its neighbours
+succeed" case to isolate there -- but it DID turn up a real sibling gap: a single malformed LIST row (a
+missing or unreadable `id`/`receivedDateTime`) raised the same way, out of the same page. Both are now
+caught, skipped and counted the same way IMAP's already are (`omitidos_por_error_proveedor`, now exposed
+by every provider) -- never `GmailAutenticacionError`/`GraphAutenticacionError` (401): a dead token still
+stops the whole source, unchanged.
+
+Neither Gmail nor Graph has IMAP's own per-folder UID watermark to resume from -- their only cursor is the
+plain datetime one, built as the newest `recibido_en` seen across every message THIS pass actually
+processed. A skipped message's own date is never learned (that is exactly what the failed fetch or
+malformed row would have told it), so if a LATER, chronologically newer message this pass pushed that
+datetime cursor forward, the skipped one could fall outside even the next pass's own 10-minute overlap
+window -- lost for good, never retried. `sincronizar.ejecutar_pasada` now caps the persisted cursor at
+`cursor_inicial` (never advancing it at all this pass) whenever the provider reports any skip at all --
+for IMAP this costs nothing beyond a wider, harmless re-scan (its own UID watermark already governs the
+real resume), and for Gmail/Graph it is the only bound this pass can prove safe.
+
+Measured and NOT implemented this slice: `estado`/`alertas`'s own `"silencio_info"` vs `"silencio"` split
+(BUZON-SILENCIO-SIN-CORREO-NUEVO-1) relies on a per-pass snapshot ONLY IMAP has today
+(`ClienteImap.carpetas_uidnext`, its own per-folder UIDNEXT) to tell "the provider itself has nothing new"
+apart from "something arrived and Buzon's own scan did not surface it." Gmail's `users.getProfile` (its
+own `historyId`, which moves on ANY mailbox change) and Graph's `$top=1&$orderby=receivedDateTime desc`
+(the mailbox's or folder's own single newest message) are both cheap, real signals that would let this
+same comparison work for them too -- but either means ONE EXTRA, mandatory network call on every single
+`listar_mensajes` pass, for every source, forever, and `tests/test_graph.py::
+test_carpetas_no_configuradas_mantiene_la_peticion_de_hoy_byte_a_byte` alone pins the EXACT byte-for-byte
+request this provider sends today at `len(capturadas) == 1`; several more Graph and Gmail tests pin an
+exact call count or an exact single-response handler the same way. Adding that call safely needs those
+tests (and others like them) redesigned around it, which is a properly-sized slice of its own, not a
+byproduct of isolating one message's own failure -- recorded here, with the concrete mechanism named, for
+whoever picks it up; `"silencio_info"` stays IMAP-only for now, every Gmail/Graph silence still reads
+`"silencio"`, exactly as before this slice.
 
 ### A UID past the watermark is new, whatever its date says (BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1)
 
