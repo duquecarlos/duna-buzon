@@ -4655,3 +4655,162 @@ slice.
 5. Every other follow-up this ledger ever named before this entry is closed by a later slice (Gmail
    per-message isolation, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-11-28-C`'s own follow-up #5, is fixed by THIS
    entry), re-verified while building this slice, or is cross-repo and listed above.
+
+## BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail and Graph get `"silencio_info"`, from their own dedicated per-pass marker call, never from inside `listar_mensajes` (2026-11-28)
+
+### Why
+
+`BUZON-GMAIL-MENSAJE-AISLADO-1` (above) measured the mechanism for extending `"silencio_info"`
+(`BUZON-SILENCIO-SIN-CORREO-NUEVO-1`) to Gmail and Graph -- Gmail's `users.getProfile` `historyId`, Graph's
+`$top=1&$orderby=receivedDateTime desc` newest message -- but did not build it, and named the concrete
+reason: wiring either call into `listar_mensajes` is ONE EXTRA, MANDATORY network call on every pass, and
+several Graph/Gmail tests pin that generator's own exact request shape or call count byte for byte. This
+dispatch (`ORCH-CARLOS-DELEGATES-TIER-1-1`) asks for exactly this follow-up, naming the same two provider
+signals, scoped to alert loudness only, following the IMAP precedent.
+
+### What this slice verified before changing anything
+
+Re-read `BUZON-GMAIL-MENSAJE-AISLADO-1`'s own "Measured and NOT implemented" section (above) and confirmed
+its own claim against the current code: `tests/test_graph.py::
+test_carpetas_no_configuradas_mantiene_la_peticion_de_hoy_byte_a_byte` still asserts `len(capturadas) == 1`
+for a single `list(cliente.listar_mensajes(...))` call, and `test_el_filtro_usa_la_fecha_desde_en_utc`,
+`test_graph_401_lanza_error_de_autenticacion`, `test_graph_500_lanza_error_transitorio` (graph.py) and
+`test_la_busqueda_usa_after_con_un_dia_de_holgura`, `test_listar_401_lanza_error_de_autenticacion`,
+`test_listar_500_lanza_error_transitorio` (gmail.py) all still pin an exact call count or a single-purpose
+handler the same way. Confirmed `cli.py`'s own `carpetas_uidnext`/`_proveedor_sin_cambios` machinery
+(`_ejecutar_una_fuente` :539-566 before this slice, `alerta.py`'s `marcar_carpetas_actual`/
+`marcar_carpetas_base`/`cargar_carpetas_actual`/`cargar_carpetas_base`) reads `carpetas_uidnext` generically,
+via `getattr(proveedor, "carpetas_uidnext", None)`, with no type check on its values beyond "is a dict" --
+so a `dict[str, str]` from Gmail/Graph round-trips through `json.dumps`/`json.loads` and the `base == actual`
+equality check exactly like IMAP's own `dict[str, int]` does, with zero changes needed to that machinery.
+
+### What changed
+
+The call is NEVER issued from `listar_mensajes` -- it is a SEPARATE, dedicated method
+(`GmailClient.medir_marca_buzon`/`GraphClient.medir_marca_buzon`), called once per pass by `cli.py`'s own
+`_ejecutar_una_fuente`, right after `ejecutar_pasada` returns and before `proveedor.cerrar()` (so the
+client's own HTTP connection is still open), the same way `cli.py` already reads `reintentos_usados`/
+`top_lista_usado`/`omitidos_por_error_proveedor` from the provider via `getattr` after the pass. This is a
+deliberate departure from the prior entry's framing (which spoke of wiring the call "into
+`listar_mensajes`"): calling it from `cli.py` instead means every test the prior entry named as needing
+redesign is untouched, confirmed by running the full targeted suite unchanged before writing a single new
+test. `sincronizar.py` needed NO changes at all -- the call never touches the forwarding/cursor path.
+
+`gmail.py`: `GmailClient.medir_marca_buzon` -- one `GET /users/me/profile`, reading `historyId`, stored as
+`self.carpetas_uidnext = {"_buzon": str(history_id)}` on success. `graph.py`: `GraphClient.medir_marca_buzon`
+-- one `GET /me/messages` with `$top=1&$orderby=receivedDateTime desc&$select=id,receivedDateTime`, against
+the WHOLE mailbox regardless of `self._carpetas` (the dispatch named "one `$top=1` request", singular, not
+one per configured folder), stored as `self.carpetas_uidnext = {"_buzon": f"{receivedDateTime}|{id}"}` --
+the id included so two messages a second apart never collide. An empty mailbox (no message at all) stores
+`{"_buzon": ""}` rather than nothing, so "nothing has ever arrived" still reads as an unchanging marker, not
+as "could not measure". `reintentos_maximos=0` on Graph's own call -- a diagnostic signal whose own failure
+is harmless never burns this pass's retry/backoff budget.
+
+Both methods catch broadly -- `(GmailError, LookupError, ValueError, TypeError)` / `(GraphError, LookupError,
+ValueError, TypeError)`, covering a bad HTTP status (`401` included: per the dispatch, "If the marker
+request fails, it never fails the pass", with no exception named for a dead token, since this diagnostic
+signal's own failure must never be mistaken for the real listing's), a malformed JSON body, and a missing or
+unparseable field -- and on ANY failure set `self.carpetas_uidnext = {}` (the exact shape `cli.py` already
+reads as "could not measure" when every included IMAP folder's own `EXAMINE` fails) plus a new
+`self.marca_buzon_fallo = 1` counter (0 otherwise), both set on `__init__` alongside the existing
+`omitidos_por_error_proveedor`.
+
+`cli.py`: one new call, `getattr(proveedor, "medir_marca_buzon", None)`, invoked if present, inside the
+`try` block right after `ejecutar_pasada`. One new `getattr(proveedor, "marca_buzon_fallo", 0)` read,
+passed into `registro.linea_resumen`. The existing `carpetas_uidnext`/`_proveedor_sin_cambios` code is
+UNCHANGED -- it already treated the attribute generically; only its comments (and `alerta.py`'s module
+docstring, and `_proveedor_sin_cambios`'s own docstring) are updated to stop saying Gmail/Graph have no such
+concept, which is no longer true.
+
+`registro.py`: one new optional `marca_buzon_fallo: int = 0` parameter, appended to the line only when it is
+`1`, in the same position as the other optional per-provider counters, right after
+`omitidos_por_fecha_proveedor`.
+
+`README.md`: the "Telling 'nothing to check' apart..." section widened from "per IMAP source" to all three
+providers; the prior entry's "Measured and NOT implemented this slice" section replaced with what this
+slice actually built, under this slice's own heading; `estado`'s own command description gets a
+`marca_buzon_fallo` bullet.
+
+### Tests, measured
+
+23 new `def test_` (`git diff main -- tests/ | grep -c '^+def test_'`, confirmed against the actual diff):
+10 in `tests/test_graph.py` (`medir_marca_buzon`'s own request shape, an unchanged marker across two calls,
+a changed marker, an empty mailbox's stable marker, a 401/500/connection-error/malformed-row failure each
+clearing to `{}` without raising, and a proof that `listar_mensajes` itself never touches this attribute);
+9 in `tests/test_gmail.py` (the same shape: the profile request, unchanged/changed `historyId`,
+401/500/connection-error/missing-`historyId` failures, and the same `listar_mensajes`-never-touches-it
+proof); 3 in `tests/test_registro.py` (`marca_buzon_fallo` absent at 0, present at 1, coexisting with every
+other optional field in order); 3 in `tests/test_cli.py`, via a new `_ProveedorFalsoConMarcaBuzon` fake
+(mirroring the existing `_ProveedorFalsoConCarpetas`): `medir_marca_buzon` called exactly once per pass and
+`carpetas_actual.json`/`carpetas_base.json` both written on the first pass; an unchanged marker reads as
+`"silencio_info"` in `estado` (reusing the existing, untouched `_proveedor_sin_cambios`); a failed marker
+call never fails the pass (`vistos=2 reenviados=2` from the fake `ResultadoPasada` still prints exactly),
+surfaces `marca_buzon_fallo=1` in `estado`'s own line, and clears a stale `carpetas_actual.json` rather than
+leaving it looking like a fresh measurement.
+
+Every pre-existing test in `tests/test_graph.py`, `tests/test_gmail.py`, `tests/test_cli.py`,
+`tests/test_registro.py` and every other test file continues to pass UNCHANGED -- in particular every test
+the prior entry named as pinning `listar_mensajes`'s own exact request shape or call count, confirmed by
+running the targeted suite green before writing any new test, then again after.
+
+### Gate, measured
+
+`.venv/Scripts/python.exe -m pytest -q` on this slice's own final tree (commit `90ce99a`, tree
+`430b0a6b297c3aa83f9496ec9c876181e2a70516`), run once on the slice branch, BEFORE the merge:
+
+    844 tests collected in 0.70s (--collect-only -q)
+    834 passed, 10 skipped in 41.63s
+
+834 + 10 = 844, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`6c3924a0ead144de1c49b4394f697c40b6abebcc`, 821 collected / 811 passed + 10 skipped per
+`BUZON-GMAIL-MENSAJE-AISLADO-1`'s own recorded figure): 844 - 821 = 23 new collected and 834 - 811 = 23 new
+passed, both matching the 23 new `def test_` lines above exactly -- no drift, 0 new skips, nothing
+pre-existing broke. The 10 pre-existing skips are the same Windows file-mode skips every earlier slice in
+this ledger has recorded.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed:
+`carpetas_actual.json`/`carpetas_base.json` already held an arbitrary `{str: value}` map; Gmail/Graph now
+populate it with a sentinel key and a string value instead of leaving it absent, never a new field or a new
+file. No customer-facing bytes -- the new `marca_buzon_fallo` field is operator-facing text (`estado.json`,
+`estado`'s own stdout), read only by Carlos acting as this system's own administrator, the SAME reasoning
+`BUZON-GRAPH-TIMEOUT-1`'s own classification already recorded for its own new `reintentos` field, above --
+no end customer, operator-ui, owner-ui or admin-ui screen in any OTHER repository reads this repository's own
+stdout. No cross-repo contract or DTO change -- nothing here touches the Finanzas or Cuenta Duna wire;
+Gmail's and Graph's own real listing REQUEST shapes are byte-for-byte unchanged, confirmed by every pinned
+test above still passing; `medir_marca_buzon`'s own new requests are this repository's own internal
+diagnostic traffic, never a contract another repository mirrors. All three conditions clear, so this slice
+merges on green without waiting for approval.
+
+### Deviation from the dispatch's own wording
+
+The dispatch's own instructions spoke of recording the marker "per pass" and feeding it into
+`_proveedor_sin_cambios` -- both done exactly -- but also implied (following the prior ledger entry's own
+framing) that the call would sit inside the per-source listing path. This slice calls it from `cli.py`
+instead, as a separate method `getattr`-dispatched after `ejecutar_pasada` returns, specifically BECAUSE the
+prior entry's own measurement (confirmed again here) showed that wiring it into `listar_mensajes` breaks
+several byte-for-byte pinned tests. The dispatch's own binding requirements -- one marker per pass, same
+comparison, failure never fails the pass, count-only log line -- are all met either way; this placement
+meets them with zero changes to `listar_mensajes`'s own tested request shape, which is a materially smaller,
+safer diff for a Tier 1 surface than editing that generator directly would have been.
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, naming
+`BUZON-GMAIL-MENSAJE-AISLADO-1`'s own open follow-up by its concrete mechanism (Gmail's `historyId`, Graph's
+`$top=1`). This slice re-verified that entry's own claims about the pinned tests before changing anything,
+then built the measured mechanism through a call-site placement that avoids breaking any of them.
+
+### Open follow-ups, ranked
+
+1. **`BUZON-ALERTA-CONSOLE-LINE-1`** (named by `BUZON-ALERTA-AUTH-1`, unchanged): a console line surfacing a
+   source's own alert in the admin UI -- cross-repo, outside this repository's own `touches:`.
+2. **cuenta-ui half (`-3`)** (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): showing
+   `fuente_conectada_id` in Cuenta's own UI -- a separate repository's own work.
+3. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
+   anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
+   contract question, not investigated by this slice either.
+4. Every other follow-up this ledger ever named before this entry is closed (item 4 of
+   `BUZON-GMAIL-MENSAJE-AISLADO-1`'s own list, above, is fixed by THIS entry), re-verified while building
+   this slice, or is cross-repo and listed above.
