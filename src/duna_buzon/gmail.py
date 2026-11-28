@@ -62,6 +62,32 @@ per-folder UIDNEXT already populates: `users.getProfile`'s own
 since this provider has no folder concept at all. Its own failure never
 stops the pass, counted in `self.marca_buzon_fallo` for one count-only
 log line.
+
+BUZON-GMAIL-ADJUNTO-SIN-ID-1: the Gmail API's own `MessagePartBody`
+contract (`users.messages.get`, `format=full`) states it plainly --
+`attachmentId` is present ONLY when the content must be fetched
+separately; "when not present, the entire content ... is contained in
+the `data` field" -- so a SMALL attachment (Gmail's own threshold, not
+this client's) comes back with its bytes already embedded in the SAME
+`format=full` fetch `listar_mensajes` already made, no `attachmentId` at
+all. Before this slice, `obtener_mensaje_completo` only ever tried the
+`attachmentId` path (`if metadato.es_en_linea or not metadato.id:
+continue` silently dropped any non-inline attachment with no id, which
+`listar_adjuntos_metadata` reported as `id=""`) -- a real financial
+attachment small enough to be embedded was silently lost, forwarded as a
+message with one fewer attachment than it actually carried, with no
+error and no count anywhere this connector's own invariant 2 permits
+logging. `_particionar_payload` now decodes `body.data` for EVERY leaf
+that carries it, body or attachment alike (`_ParteGmail.datos`, renamed
+from the body-only `datos_cuerpo`); `_mensaje_completo_crudo` gives every
+attachment leaf that has NO real `attachmentId` a synthetic one
+(`_prefijo_id_en_linea`, keyed by its own position in that one message's
+leaf list, so two such attachments in the same message never collide) so
+`listar_adjuntos_metadata` never again reports an empty id for it.
+`obtener_mensaje_completo` then uses whichever bytes it already has in
+hand (`hoja.datos`) instead of an `attachments.get` call that would 404
+anyway -- there is no id to fetch with -- and only reaches the network
+for an attachment Gmail genuinely did not embed.
 """
 
 from __future__ import annotations
@@ -145,6 +171,15 @@ _ERRORES_DE_CONTENIDO_AISLABLES: tuple[type[Exception], ...] = (
 # its own, so there is only ever this one entry in `self.carpetas_uidnext`.
 _CLAVE_MARCA_BUZON = "_buzon"
 
+# BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- the synthetic `id_adjunto` given to an
+# attachment leaf whose own `body` carries no `attachmentId` at all (Gmail
+# embedded its bytes directly in `data` instead, per the API's own
+# contract -- see this module's own docstring). Never a real Gmail
+# `attachmentId`'s own shape, so it can never collide with one; distinct
+# per leaf by its own position in that message's flat leaf list, so two
+# such attachments in the same message are never conflated.
+_PREFIJO_ID_EN_LINEA = "gmail-adjunto-en-linea:"
+
 
 def _decodificar_base64url(valor: str | None) -> bytes:
     if not valor:
@@ -195,7 +230,13 @@ class _ParteGmail:
     tamano: int
     es_en_linea: bool
     es_cuerpo_candidato: bool
-    datos_cuerpo: bytes | None
+    # This leaf's own `body.data`, decoded, whenever Gmail embedded it
+    # directly -- true for every body candidate, and (BUZON-GMAIL-ADJUNTO-
+    # SIN-ID-1) for an attachment small enough that Gmail skipped
+    # `attachmentId` entirely. `None` for an attachment Gmail did NOT
+    # embed (the normal, larger case -- fetched separately via its own
+    # `attachmentId`).
+    datos: bytes | None
 
 
 def _particionar_payload(payload: dict) -> list[_ParteGmail]:
@@ -215,6 +256,7 @@ def _particionar_payload(payload: dict) -> list[_ParteGmail]:
     tamano = int(cuerpo.get("size") or 0)
     es_adjunto = bool(nombre)
     es_cuerpo_candidato = not es_adjunto and tipo_mime in _TIPOS_CUERPO
+    datos_base64 = cuerpo.get("data")
 
     return [
         _ParteGmail(
@@ -224,7 +266,7 @@ def _particionar_payload(payload: dict) -> list[_ParteGmail]:
             tamano=tamano,
             es_en_linea=_es_en_linea(payload.get("headers")),
             es_cuerpo_candidato=es_cuerpo_candidato,
-            datos_cuerpo=_decodificar_base64url(cuerpo.get("data")) if es_cuerpo_candidato else None,
+            datos=_decodificar_base64url(datos_base64) if datos_base64 else None,
         )
     ]
 
@@ -304,7 +346,31 @@ class GmailClient:
         )
         self._exigir_ok(respuesta, paso="mensaje")
         mensaje_json = respuesta.json()
-        hojas = _particionar_payload(mensaje_json.get("payload") or {})
+        hojas_crudas = _particionar_payload(mensaje_json.get("payload") or {})
+        # BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- an attachment leaf with no real
+        # `attachmentId` (Gmail embedded its bytes in `data` instead, per
+        # the API's own contract) gets a synthetic one here, keyed by its
+        # own position in THIS message's leaf list, so `listar_adjuntos_
+        # metadata` never reports it as `id=""` (which `obtener_mensaje_
+        # completo` would otherwise silently drop) and `obtener_mensaje_
+        # completo` can find the SAME leaf again to reuse its bytes rather
+        # than issue an `attachments.get` call that has no id to fetch
+        # with. A body-candidate leaf, or a genuine attachment Gmail DID
+        # give a real `attachmentId`, is returned unchanged.
+        hojas = [
+            hoja
+            if not hoja.nombre or hoja.id_adjunto
+            else _ParteGmail(
+                id_adjunto=f"{_PREFIJO_ID_EN_LINEA}{i}",
+                nombre=hoja.nombre,
+                tipo_mime=hoja.tipo_mime,
+                tamano=hoja.tamano,
+                es_en_linea=hoja.es_en_linea,
+                es_cuerpo_candidato=hoja.es_cuerpo_candidato,
+                datos=hoja.datos,
+            )
+            for i, hoja in enumerate(hojas_crudas)
+        ]
         resultado = (mensaje_json, hojas)
         self._cache[id_mensaje] = resultado
         return resultado
@@ -405,11 +471,26 @@ class GmailClient:
         elegido = next((h for h in candidatos_cuerpo if h.tipo_mime == "text/html"), None) or (
             candidatos_cuerpo[0] if candidatos_cuerpo else None
         )
-        cuerpo_html = (elegido.datos_cuerpo or b"").decode("utf-8", errors="replace") if elegido else ""
+        cuerpo_html = (elegido.datos or b"").decode("utf-8", errors="replace") if elegido else ""
+
+        # BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- keyed by `id_adjunto`, real or
+        # the synthetic one `_mensaje_completo_crudo` already gave an
+        # attachment Gmail embedded directly, so either kind resolves back
+        # to the SAME leaf `listar_adjuntos_metadata` built `metadato.id`
+        # from.
+        hojas_por_id = {hoja.id_adjunto: hoja for hoja in hojas if hoja.nombre and hoja.id_adjunto}
 
         adjuntos: list[AdjuntoDescargado] = []
         for metadato in metadatos_adjuntos:
             if metadato.es_en_linea or not metadato.id:
+                continue
+            hoja = hojas_por_id.get(metadato.id)
+            if hoja is not None and hoja.datos is not None:
+                # Already in hand from the SAME `format=full` fetch that
+                # built this metadata -- Gmail never gave this attachment
+                # a real `attachmentId` to fetch with (a 404 waiting to
+                # happen), it embedded the bytes directly instead.
+                adjuntos.append(AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=hoja.datos))
                 continue
             respuesta = self._get(
                 f"/users/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"

@@ -61,6 +61,22 @@ def _parte_cuerpo(tipo: str, texto: bytes) -> dict:
     return {"mimeType": tipo, "headers": [], "body": {"size": len(texto), "data": _b64url(texto)}}
 
 
+def _parte_adjunto_en_linea_api(
+    *, nombre: str = "factura.pdf", contenido: bytes = b"%PDF-chico", en_linea: bool = False
+) -> dict:
+    """BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- an attachment small enough that
+    Gmail's own `format=full` response embeds its bytes directly in
+    `body.data`, carrying NO `attachmentId` at all (the Gmail API's own
+    documented alternative to `_parte_adjunto`'s shape, never both)."""
+    headers = [{"name": "Content-Disposition", "value": "inline" if en_linea else "attachment"}]
+    return {
+        "mimeType": "application/pdf",
+        "filename": nombre,
+        "headers": headers,
+        "body": {"size": len(contenido), "data": _b64url(contenido)},
+    }
+
+
 def _cliente_con(handler) -> GmailClient:
     return GmailClient("token-falso", transport=httpx.MockTransport(handler))
 
@@ -304,6 +320,106 @@ def test_adjunto_en_linea_no_se_descarga() -> None:
     assert not llamadas_adjunto
     assert completo.adjuntos == ()
     assert completo.cuerpo_html == "<p>hola</p>"
+
+
+def test_adjunto_sin_attachment_id_se_usa_desde_la_respuesta_embebida() -> None:
+    """BUZON-GMAIL-ADJUNTO-SIN-ID-1: Gmail embedded this attachment's own
+    bytes directly in the SAME `format=full` fetch (no `attachmentId` at
+    all) -- this must be forwarded using those bytes, with no separate
+    `attachments.get` call (there is no id to fetch with; one would 404)."""
+    contenido = b"%PDF-chico"
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_cuerpo("text/plain", b"cuerpo"),
+            _parte_adjunto_en_linea_api(nombre="recibo.pdf", contenido=contenido),
+        ],
+    }
+    llamadas_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/attachments/" in request.url.path:
+            llamadas_adjunto.append(request)
+            raise AssertionError("no attachment call expected: the bytes are already embedded")
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    assert mensajes[0].tiene_adjuntos is True
+
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    assert len(metadatos) == 1
+    # Never empty -- an empty id is exactly what `obtener_mensaje_completo`
+    # used to read as "nothing to forward" and silently drop.
+    assert metadatos[0].id != ""
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert not llamadas_adjunto
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "recibo.pdf"
+    assert completo.adjuntos[0].contenido == contenido
+
+
+def test_dos_adjuntos_sin_attachment_id_en_el_mismo_mensaje_no_se_confunden() -> None:
+    """Two embedded attachments in the SAME message each get their own
+    synthetic id -- neither one's bytes overwrite the other's."""
+    contenido_1 = b"%PDF-uno"
+    contenido_2 = b"%PDF-dos"
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_adjunto_en_linea_api(nombre="uno.pdf", contenido=contenido_1),
+            _parte_adjunto_en_linea_api(nombre="dos.pdf", contenido=contenido_2),
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/attachments/" in request.url.path:
+            raise AssertionError("no attachment call expected")
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    assert len({m.id for m in metadatos}) == 2
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    por_nombre = {a.nombre: a.contenido for a in completo.adjuntos}
+    assert por_nombre == {"uno.pdf": contenido_1, "dos.pdf": contenido_2}
+
+
+def test_adjunto_en_linea_embebido_sigue_sin_descargarse() -> None:
+    """An INLINE attachment (e.g. a signature image) that Gmail also
+    happened to embed directly is still skipped on `es_en_linea` alone,
+    exactly like the `attachmentId`-fetched inline case already is."""
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [_parte_adjunto_en_linea_api(nombre="firma.png", en_linea=True)],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/attachments/" in request.url.path:
+            raise AssertionError("no attachment call expected")
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    assert metadatos[0].es_en_linea is True
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+    assert completo.adjuntos == ()
 
 
 def test_cuerpo_html_preferido_sobre_texto_plano() -> None:
