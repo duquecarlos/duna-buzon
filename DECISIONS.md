@@ -4597,8 +4597,8 @@ test named in the `"silencio_info"` section above, confirming this slice's own n
 
 ### Gate, measured
 
-`.venv/Scripts/python.exe -m pytest -q` on this slice's own final tree (commit pending below, written
-once the slice branch commit is known):
+`.venv/Scripts/python.exe -m pytest -q` on this slice's own final tree (slice commit `f505b6e`, tree
+`cc513ce0992e4356f142078117611b5197d817e8`), run once on the slice branch, BEFORE the merge:
 
     821 tests collected in 0.70s (--collect-only -q)
     811 passed, 10 skipped in 44.69s
@@ -4609,6 +4609,11 @@ once the slice branch commit is known):
 800 = 11 new passed, both matching the 11 new `def test_` lines above exactly -- no drift, 0 new skips,
 nothing pre-existing broke. The 10 pre-existing skips are the same Windows file-mode skips every earlier
 slice in this ledger has recorded.
+
+Tree identity proven before writing this entry, so the gate above was not re-run for the merge: merge
+commit `3c65e6c` has tree `cc513ce0992e4356f142078117611b5197d817e8`, IDENTICAL to the slice branch's own
+tree at commit `f505b6e`, and `git diff HEAD feat/buzon-gmail-mensaje-aislado-1 --stat` against the merge
+commit was empty.
 
 ### Merge-policy-A classification, made by this slice
 
