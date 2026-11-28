@@ -421,6 +421,18 @@ def test_sin_omisiones_el_contador_queda_en_cero() -> None:
     assert cliente.omitidos_por_error_proveedor == 0
 
 
+def test_medir_marca_buzon_no_se_llama_desde_listar_mensajes() -> None:
+    """The one call every other test in this file never sees: `listar_
+    mensajes` itself issues none of this -- `carpetas_uidnext` and
+    `marca_buzon_fallo` both stay at their untouched defaults."""
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"messages": []}))
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 0
+
+
 def test_token_expirado_a_mitad_de_pasada_lanza_error_de_autenticacion() -> None:
     """A 401 while fetching attachment CONTENT (the pulled Cuenta Duna
     token expired mid-pass) stops the pass the same generic way every
@@ -441,3 +453,97 @@ def test_token_expirado_a_mitad_de_pasada_lanza_error_de_autenticacion() -> None
         cliente.obtener_mensaje_completo("m1", metadatos)
     cliente.cerrar()
     assert excinfo.value.motivo == "gmail adjunto http=401"
+
+
+# ---------------------------------------------------------------------------
+# `medir_marca_buzon` (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- a separate,
+# dedicated per-pass call, never issued from `listar_mensajes` itself.
+# ---------------------------------------------------------------------------
+
+
+def test_medir_marca_buzon_pide_el_perfil() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(
+            200,
+            json={"emailAddress": "carlos@gmail.com", "historyId": "12345", "messagesTotal": 1},
+        )
+
+    cliente = _cliente_con(handler)
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert len(capturadas) == 1
+    assert capturadas[0].url.path.endswith("/users/me/profile")
+    assert cliente.carpetas_uidnext == {"_buzon": "12345"}
+    assert cliente.marca_buzon_fallo == 0
+
+
+def test_medir_marca_buzon_no_cambia_si_el_historyid_es_el_mismo() -> None:
+    cliente = _cliente_con(
+        lambda request: httpx.Response(200, json={"historyId": "12345"})
+    )
+    cliente.medir_marca_buzon()
+    primera = cliente.carpetas_uidnext
+    cliente.medir_marca_buzon()
+    segunda = cliente.carpetas_uidnext
+    cliente.cerrar()
+
+    assert primera == segunda  # unchanged across two passes -> "silencio_info"
+
+
+def test_medir_marca_buzon_cambia_si_el_historyid_avanza() -> None:
+    respuestas = [{"historyId": "12345"}, {"historyId": "12346"}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=respuestas.pop(0))
+
+    cliente = _cliente_con(handler)
+    cliente.medir_marca_buzon()
+    primera = cliente.carpetas_uidnext
+    cliente.medir_marca_buzon()
+    segunda = cliente.carpetas_uidnext
+    cliente.cerrar()
+
+    assert primera != segunda  # moved -> "silencio" stays the louder default
+
+
+def test_medir_marca_buzon_401_no_lanza_y_marca_el_fallo() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(401, json={"error": "unauthorized"}))
+    cliente.medir_marca_buzon()  # must never raise
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+
+
+def test_medir_marca_buzon_500_no_lanza_y_marca_el_fallo() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(500, text="boom"))
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+
+
+def test_medir_marca_buzon_error_de_conexion_no_lanza_y_marca_el_fallo() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no se pudo conectar")
+
+    cliente = _cliente_con(handler)
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+
+
+def test_medir_marca_buzon_sin_historyid_no_lanza_y_marca_el_fallo() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"emailAddress": "x@y.com"}))
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1

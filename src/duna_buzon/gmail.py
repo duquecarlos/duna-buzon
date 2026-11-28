@@ -50,6 +50,18 @@ SAME pass. Never `GmailAutenticacionError` (401): that still propagates and
 stops the whole source exactly as before this slice, since a dead token
 invalidates every further call this pass would make, not just one message's
 own fetch.
+
+BUZON-SILENCIO-INFO-GMAIL-GRAPH-1: `medir_marca_buzon` is a SEPARATE,
+dedicated per-pass call -- never issued from `listar_mensajes` itself, so
+that generator's own exact request shape is untouched. `cli.py` calls it
+once per pass, right after `ejecutar_pasada` returns, purely to feed its
+own existing `_proveedor_sin_cambios` comparison (BUZON-SILENCIO-SIN-
+CORREO-NUEVO-1) through the SAME `carpetas_uidnext` attribute IMAP's own
+per-folder UIDNEXT already populates: `users.getProfile`'s own
+`historyId`, which moves on ANY mailbox change, under one sentinel key
+since this provider has no folder concept at all. Its own failure never
+stops the pass, counted in `self.marca_buzon_fallo` for one count-only
+log line.
 """
 
 from __future__ import annotations
@@ -127,6 +139,11 @@ _ERRORES_DE_CONTENIDO_AISLABLES: tuple[type[Exception], ...] = (
     UnicodeError,
     email.errors.MessageError,
 )
+
+# BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- the sentinel key `medir_marca_buzon`
+# stores its one mailbox-wide marker under: Gmail has no folder concept of
+# its own, so there is only ever this one entry in `self.carpetas_uidnext`.
+_CLAVE_MARCA_BUZON = "_buzon"
 
 
 def _decodificar_base64url(valor: str | None) -> bytes:
@@ -245,6 +262,20 @@ class GmailClient:
         # and skipped rather than let block every other message this pass
         # (BUZON-GMAIL-MENSAJE-AISLADO-1).
         self.omitidos_por_error_proveedor: int = 0
+        # Public, read the same way `ClienteImap.carpetas_uidnext` already
+        # is (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- `medir_marca_buzon`'s
+        # own one-entry snapshot, under `_CLAVE_MARCA_BUZON`, or `{}` when
+        # it could not measure this pass. Empty (never absent) from the
+        # start, exactly like `ClienteImap`'s own default, so a caller that
+        # never calls `medir_marca_buzon` at all (every test of this
+        # client's own listing) reads it as "nothing measured", the same
+        # fallback a provider with no such concept at all already gets.
+        self.carpetas_uidnext: dict[str, str] = {}
+        # Public, the same way -- 1 when `medir_marca_buzon`'s own call
+        # failed this pass (any status, a malformed body, a transport
+        # error), 0 otherwise. A count, never content, for `cli.py`'s own
+        # count-only log line.
+        self.marca_buzon_fallo: int = 0
 
     def cerrar(self) -> None:
         self._cliente.close()
@@ -319,6 +350,33 @@ class GmailClient:
             if not siguiente:
                 return
             parametros = {"q": consulta, "maxResults": _TAMANO_PAGINA, "pageToken": siguiente}
+
+    def medir_marca_buzon(self) -> None:
+        """BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- one extra, dedicated GET,
+        called ONCE per pass by `cli.py` (never from `listar_mensajes`
+        itself, so that generator's own exact request shape is untouched):
+        `users.getProfile`'s own `historyId`, a value that moves on ANY
+        mailbox change (new mail included) -- the cheapest per-pass "did
+        anything change at all" signal this provider exposes. Stored under
+        `_CLAVE_MARCA_BUZON` in `self.carpetas_uidnext` -- the SAME
+        attribute, and the SAME `cli.py`/`alerta.py` comparison, IMAP's own
+        per-folder UIDNEXT already feeds (BUZON-SILENCIO-SIN-CORREO-
+        NUEVO-1): unchanged across the whole silence window means nothing
+        new ever reached this mailbox at all. Its own failure (any status,
+        a missing/malformed `historyId`, a transport error) never stops
+        the pass: cleared to `{}`, read by `_proveedor_sin_cambios` as
+        "could not measure" (the same fallback an included IMAP folder
+        whose own `EXAMINE` failed already gets), never a guess that
+        nothing changed, and counted in `self.marca_buzon_fallo` for one
+        count-only log line."""
+        try:
+            respuesta = self._get("/users/me/profile", paso="marca_buzon")
+            self._exigir_ok(respuesta, paso="marca_buzon")
+            history_id = respuesta.json()["historyId"]
+            self.carpetas_uidnext = {_CLAVE_MARCA_BUZON: str(history_id)}
+        except (GmailError, LookupError, ValueError, TypeError):
+            self.carpetas_uidnext = {}
+            self.marca_buzon_fallo = 1
 
     def listar_adjuntos_metadata(self, id_mensaje: str) -> list[AdjuntoMetadata]:
         _, hojas = self._mensaje_completo_crudo(id_mensaje)

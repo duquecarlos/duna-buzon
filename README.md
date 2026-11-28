@@ -173,7 +173,9 @@ The commands:
   folder or message never blocks the rest" below). For an IMAP source, `omitidos_por_fecha_proveedor` also
   appears the same way: how many messages its own date-bounded fallback deliberately skipped
   (`BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1`, see "A UID past the watermark is new, whatever its date says"
-  below). Nothing personal. Below that, a
+  below). For a Gmail or Microsoft source, `marca_buzon_fallo` appears the same way too (only when it is
+  1): that pass's own dedicated mail-silence marker call failed
+  (`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`, see below). Nothing personal. Below that, a
   compact table of up to 5 PREVIOUS passes (`finalizado_en`, `vistos`, `reenviados`,
   `duplicados`, `omitidos`, `errors`), most recent first, read from that source's own `historial.jsonl`
   (`BUZON-ESTADO-HISTORIAL-PASADAS-1`) -- so a pass that forwarded nothing, or failed, no longer hides what
@@ -299,28 +301,32 @@ anything to actually go check: a low-volume mailbox with nothing arriving for a 
 exactly the same way a mailbox-side rule or an excluding `reglas.json` would, and an alert that cries wolf
 on an ordinary quiet mailbox stops being read.
 
-Every pass now also records, per IMAP source, each read folder's own UIDNEXT as the server just reported it
-(`fuentes/<id>/carpetas_actual.json`, `ClienteImap.carpetas_uidnext`) -- a Microsoft/Graph source has no
-such concept and simply has none of this. A second file, `fuentes/<id>/carpetas_base.json`, holds the same
-shape but frozen at the START of the current silence window: it is overwritten whenever a pass sees mail
-(the window restarts) or, once, the very first time any folder map at all becomes available for this
-source. `estado`/`alertas --json` compare the two:
+Every pass now also records, per source, a marker the server just reported -- for IMAP, each read folder's
+own UIDNEXT (`fuentes/<id>/carpetas_actual.json`, `ClienteImap.carpetas_uidnext`), a free byproduct of the
+`EXAMINE` call `listar_mensajes` already makes; for Gmail and Graph, the SAME file and attribute, but under
+one sentinel key instead of real folder names, from their own dedicated `medir_marca_buzon` call
+(`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1` -- see below). A second file, `fuentes/<id>/carpetas_base.json`, holds
+the same shape but frozen at the START of the current silence window: it is overwritten whenever a pass
+sees mail (the window restarts) or, once, the very first time any marker map at all becomes available for
+this source. `estado`/`alertas --json` compare the two:
 
-- Equal (same folders, same UIDNEXTs) -- nothing has reached the provider since the window started, so
-  there is nothing in Buzón's own reach to check. `estado` prints an INFO line (`fuente=<id> sin correo
-  nuevo en el proveedor desde <fecha> (<n> h): nada que revisar en Buzon`, never `ALERTA`), and
-  `alertas --json` lists it as `"tipo": "silencio_info"` with `"remedio": null`.
-- Different, or either map missing at all (no folder concept for this source, or no pass has recorded one
-  yet) -- the provider moved while Buzón forwarded nothing, or this cannot be measured at all; either way
-  this keeps today's `ALERTA silencio` / `"tipo": "silencio"`, with its own remedy, exactly as before this
-  slice. This never claims "nothing to check" without the measurement to back it.
+- Equal (same folders, same UIDNEXTs; or, for Gmail/Graph, the same one marker) -- nothing has reached the
+  provider since the window started, so there is nothing in Buzón's own reach to check. `estado` prints an
+  INFO line (`fuente=<id> sin correo nuevo en el proveedor desde <fecha> (<n> h): nada que revisar en
+  Buzon`, never `ALERTA`), and `alertas --json` lists it as `"tipo": "silencio_info"` with `"remedio":
+  null`.
+- Different, or either map missing at all (no pass has recorded one yet, or that pass's own marker call
+  failed) -- the provider moved while Buzón forwarded nothing, or this cannot be measured at all; either
+  way this keeps today's `ALERTA silencio` / `"tipo": "silencio"`, with its own remedy, exactly as before
+  this slice. This never claims "nothing to check" without the measurement to back it.
 
-A pass whose own `carpetas_uidnext` comes back EMPTY -- every included folder's own `EXAMINE`/`SEARCH`
-failed this specific pass (`BUZON-IMAP-MENSAJE-AISLADO-1`), or none is included at all -- deletes
+A pass whose own marker map comes back EMPTY -- every included IMAP folder's own `EXAMINE`/`SEARCH` failed
+this specific pass (`BUZON-IMAP-MENSAJE-AISLADO-1`), none is included at all, or (for Gmail/Graph) the
+dedicated marker call itself failed this pass (`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`) -- deletes
 `carpetas_actual.json` rather than leaving an earlier pass's map in place
 (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-11-28-B`): a stale map that happens to still equal `carpetas_base.json`
 would otherwise read as "the provider has nothing new" when this pass never actually measured anything,
-turning a folder-read fault into a false INFO line instead of the ALERTA it should raise.
+turning a measurement fault into a false INFO line instead of the ALERTA it should raise.
 
 ### Narrowing an IMAP source to specific folders (BUZON-IMAP-CARPETAS-INCLUIDAS-1)
 
@@ -415,21 +421,31 @@ window -- lost for good, never retried. `sincronizar.ejecutar_pasada` now caps t
 for IMAP this costs nothing beyond a wider, harmless re-scan (its own UID watermark already governs the
 real resume), and for Gmail/Graph it is the only bound this pass can prove safe.
 
-Measured and NOT implemented this slice: `estado`/`alertas`'s own `"silencio_info"` vs `"silencio"` split
-(BUZON-SILENCIO-SIN-CORREO-NUEVO-1) relies on a per-pass snapshot ONLY IMAP has today
-(`ClienteImap.carpetas_uidnext`, its own per-folder UIDNEXT) to tell "the provider itself has nothing new"
-apart from "something arrived and Buzon's own scan did not surface it." Gmail's `users.getProfile` (its
-own `historyId`, which moves on ANY mailbox change) and Graph's `$top=1&$orderby=receivedDateTime desc`
-(the mailbox's or folder's own single newest message) are both cheap, real signals that would let this
-same comparison work for them too -- but either means ONE EXTRA, mandatory network call on every single
-`listar_mensajes` pass, for every source, forever, and `tests/test_graph.py::
-test_carpetas_no_configuradas_mantiene_la_peticion_de_hoy_byte_a_byte` alone pins the EXACT byte-for-byte
-request this provider sends today at `len(capturadas) == 1`; several more Graph and Gmail tests pin an
-exact call count or an exact single-response handler the same way. Adding that call safely needs those
-tests (and others like them) redesigned around it, which is a properly-sized slice of its own, not a
-byproduct of isolating one message's own failure -- recorded here, with the concrete mechanism named, for
-whoever picks it up; `"silencio_info"` stays IMAP-only for now, every Gmail/Graph silence still reads
-`"silencio"`, exactly as before this slice.
+### Gmail and Graph get `"silencio_info"` too, from their own dedicated marker call (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1)
+
+The prior slice measured, but did not wire in, the signal that would let `"silencio_info"` work for Gmail
+and Graph the same way it already does for IMAP: Gmail's `users.getProfile` (its own `historyId`, which
+moves on ANY mailbox change) and Graph's `$top=1&$orderby=receivedDateTime desc` (the mailbox's own single
+newest message, snapshotted as `receivedDateTime` plus its `id` so two messages a second apart never
+collide). It flagged ONE EXTRA, mandatory network call on every single `listar_mensajes` pass as the cost,
+and named several Graph/Gmail tests that pin that generator's own request shape byte for byte.
+
+This slice adds the call WITHOUT touching `listar_mensajes` at all: `GmailClient.medir_marca_buzon`/
+`GraphClient.medir_marca_buzon` are SEPARATE, dedicated methods, called once per pass by `cli.py`'s own
+`_ejecutar_una_fuente` -- right after `ejecutar_pasada` returns and before `proveedor.cerrar()` -- never
+from inside the listing generator itself. Every test that pins `listar_mensajes`'s own exact request shape
+or call count is therefore untouched; only a new, separate set of tests exercises `medir_marca_buzon`
+directly. The result is stored in the SAME `carpetas_uidnext` attribute, and read by the SAME `cli.py`/
+`alerta.py` machinery, IMAP's own per-folder UIDNEXT already uses -- under one sentinel key (`"_buzon"`)
+since neither provider has a folder concept of its own.
+
+Its own failure (any HTTP status, a malformed body, a transport error) never fails the pass: cleared to
+`{}`, read as "could not measure" by the SAME fallback an IMAP folder whose own `EXAMINE` failed already
+gets -- the alert's louder, honest default, never a guess that nothing changed. Counted in `self.marca_
+buzon_fallo` (1 or 0), surfaced as `marca_buzon_fallo=1` in `estado`'s own line only when it is not zero,
+the same way every other optional per-provider counter already is -- never an address, id or token. An
+empty mailbox (no message at all) still gets a stable, empty-string marker rather than no marker at all, so
+"nothing has ever arrived" reads as unchanging too, not as "could not measure".
 
 ### A UID past the watermark is new, whatever its date says (BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1)
 

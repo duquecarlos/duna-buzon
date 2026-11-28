@@ -4,7 +4,9 @@ call was last using (BUZON-GRAPH-502-1), and -- only when nonzero, for a
 provider that has one -- how many folders/messages that provider itself
 skipped rather than let block the rest of the pass (BUZON-IMAP-MENSAJE-
 AISLADO-1), plus how many messages an IMAP source's own date fallback
-deliberately skipped (BUZON-IMAP-FECHA-DROP-VISIBLE-1) -- never a sender,
+deliberately skipped (BUZON-IMAP-FECHA-DROP-VISIBLE-1), plus -- only when
+it is 1, for Gmail/Graph -- whether that pass's own dedicated mail-silence
+marker call failed (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- never a sender,
 a subject, a body, a filename, a token, a cache or a Graph message id."""
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ def linea_resumen(
     top: int | None = None,
     omitidos_por_error_proveedor: int = 0,
     omitidos_por_fecha_proveedor: int = 0,
+    marca_buzon_fallo: int = 0,
 ) -> str:
     partes = [
         f"vistos={contadores.vistos}",
@@ -52,6 +55,12 @@ def linea_resumen(
     # deliberately skipped, never a provider that has nothing to report.
     if omitidos_por_fecha_proveedor:
         partes.append(f"omitidos_por_fecha_proveedor={omitidos_por_fecha_proveedor}")
+    # Same shape, for `GmailClient.marca_buzon_fallo`/`GraphClient.marca_
+    # buzon_fallo` (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1): their own dedicated
+    # per-pass mail-silence marker call failed, never a provider (or a
+    # pass) with nothing to report.
+    if marca_buzon_fallo:
+        partes.append(f"marca_buzon_fallo={marca_buzon_fallo}")
     if reintentos is not None:
         partes.append(f"reintentos={reintentos}")
     if top is not None:

@@ -47,9 +47,14 @@ a baseline to compare against instead of staying forever without one.
 `cli.py`'s own `_proveedor_sin_cambios` compares the two: equal (same
 folders, same UIDNEXTs) means nothing new has reached the provider since
 the window started, so there is nothing in Buzon's own reach to check;
-either one missing (no IMAP folder concept for this source, e.g. Microsoft/
-Graph, or no pass with folder data yet) always reads as "could not
-measure", never as "nothing to check"."""
+either one missing (no pass with folder/marker data yet, or that pass's
+own marker call failed) always reads as "could not measure", never as
+"nothing to check". Gmail and Graph populate this SAME map too
+(BUZON-SILENCIO-INFO-GMAIL-GRAPH-1), via `GmailClient.carpetas_uidnext`/
+`GraphClient.carpetas_uidnext` -- a single sentinel entry rather than real
+folder names, since neither has a folder concept of its own, set by their
+own dedicated `medir_marca_buzon` call rather than a byproduct of
+`listar_mensajes` the way IMAP's UIDNEXT is."""
 
 from __future__ import annotations
 
@@ -153,7 +158,7 @@ def marcar_primera_pasada(directorio_fuente: str, momento: datetime.datetime) ->
     cripto.escribir_archivo_sensible(_ruta_primera_pasada(directorio_fuente), contenido)
 
 
-def _cargar_mapa_carpetas(ruta: Path) -> dict[str, int] | None:
+def _cargar_mapa_carpetas(ruta: Path) -> dict[str, int | str] | None:
     if not ruta.is_file():
         return None
     datos = json.loads(ruta.read_text(encoding="utf-8"))
@@ -161,15 +166,15 @@ def _cargar_mapa_carpetas(ruta: Path) -> dict[str, int] | None:
     return mapa if isinstance(mapa, dict) else None
 
 
-def cargar_carpetas_actual(directorio_fuente: str) -> dict[str, int] | None:
-    """This source's own `{carpeta: uidnext}` map as of its MOST RECENT
-    pass, or `None` when no pass has ever recorded one (no IMAP folder
-    concept for this source, or no pass has completed with folder data
-    yet)."""
+def cargar_carpetas_actual(directorio_fuente: str) -> dict[str, int | str] | None:
+    """This source's own marker map as of its MOST RECENT pass -- `{carpeta:
+    uidnext}` for IMAP, one sentinel-keyed entry for Gmail/Graph
+    (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- or `None` when no pass has ever
+    recorded one (no pass has completed with marker data yet)."""
     return _cargar_mapa_carpetas(_ruta_carpetas_actual(directorio_fuente))
 
 
-def marcar_carpetas_actual(directorio_fuente: str, mapa: dict[str, int]) -> None:
+def marcar_carpetas_actual(directorio_fuente: str, mapa: dict[str, int | str]) -> None:
     """Overwrites `carpetas_actual.json` UNCONDITIONALLY with `mapa` --
     every pass that has one replaces the last, exactly like
     `marcar_ultimo_visto`'s own latest-sighting marker."""
@@ -178,9 +183,9 @@ def marcar_carpetas_actual(directorio_fuente: str, mapa: dict[str, int]) -> None
     cripto.escribir_archivo_sensible(_ruta_carpetas_actual(directorio_fuente), contenido)
 
 
-def cargar_carpetas_base(directorio_fuente: str) -> dict[str, int] | None:
-    """This source's own `{carpeta: uidnext}` map as of the START of the
-    CURRENT silence window, or `None` when none has ever been recorded."""
+def cargar_carpetas_base(directorio_fuente: str) -> dict[str, int | str] | None:
+    """This source's own marker map as of the START of the CURRENT silence
+    window, or `None` when none has ever been recorded."""
     return _cargar_mapa_carpetas(_ruta_carpetas_base(directorio_fuente))
 
 
@@ -197,7 +202,7 @@ def borrar_carpetas_actual(directorio_fuente: str) -> None:
     _ruta_carpetas_actual(directorio_fuente).unlink(missing_ok=True)
 
 
-def marcar_carpetas_base(directorio_fuente: str, mapa: dict[str, int]) -> None:
+def marcar_carpetas_base(directorio_fuente: str, mapa: dict[str, int | str]) -> None:
     """Overwrites `carpetas_base.json` UNCONDITIONALLY with `mapa` -- the
     caller (`cli.py`) decides WHEN this should happen: on a pass that sees
     mail (the window restarts) or the very first time any map is ever

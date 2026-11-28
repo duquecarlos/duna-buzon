@@ -835,3 +835,141 @@ def test_listar_carpetas_401_lanza_error_de_autenticacion() -> None:
     with pytest.raises(GraphAutenticacionError):
         cliente.listar_carpetas()
     cliente.cerrar()
+
+
+# ---------------------------------------------------------------------------
+# `medir_marca_buzon` (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- a separate,
+# dedicated per-pass call, never issued from `listar_mensajes` itself (every
+# test above calls `listar_mensajes` without ever touching this attribute,
+# proving that generator's own request shape is unchanged).
+# ---------------------------------------------------------------------------
+
+
+def test_medir_marca_buzon_pide_el_top_1_mas_reciente() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(
+            200, json={"value": [{"id": "m9", "receivedDateTime": "2026-03-01T12:00:00Z"}]}
+        )
+
+    cliente = _cliente_con(handler)
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert len(capturadas) == 1
+    peticion = capturadas[0]
+    assert peticion.url.path.endswith("/me/messages")
+    assert "mailFolders" not in peticion.url.path
+    assert dict(peticion.url.params) == {
+        "$top": "1",
+        "$orderby": "receivedDateTime desc",
+        "$select": "id,receivedDateTime",
+    }
+    assert cliente.carpetas_uidnext == {"_buzon": "2026-03-01T12:00:00Z|m9"}
+    assert cliente.marca_buzon_fallo == 0
+
+
+def test_medir_marca_buzon_no_cambia_si_el_mensaje_mas_nuevo_es_el_mismo() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"value": [{"id": "m9", "receivedDateTime": "2026-03-01T12:00:00Z"}]}
+        )
+
+    cliente = _cliente_con(handler)
+    cliente.medir_marca_buzon()
+    primera = cliente.carpetas_uidnext
+    cliente.medir_marca_buzon()
+    segunda = cliente.carpetas_uidnext
+    cliente.cerrar()
+
+    assert primera == segunda  # unchanged across two passes -> "silencio_info"
+
+
+def test_medir_marca_buzon_cambia_si_llega_un_mensaje_mas_nuevo() -> None:
+    respuestas = [
+        {"value": [{"id": "m9", "receivedDateTime": "2026-03-01T12:00:00Z"}]},
+        {"value": [{"id": "m10", "receivedDateTime": "2026-03-01T13:00:00Z"}]},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=respuestas.pop(0))
+
+    cliente = _cliente_con(handler)
+    cliente.medir_marca_buzon()
+    primera = cliente.carpetas_uidnext
+    cliente.medir_marca_buzon()
+    segunda = cliente.carpetas_uidnext
+    cliente.cerrar()
+
+    assert primera != segunda  # moved -> "silencio" stays the louder default
+
+
+def test_medir_marca_buzon_buzon_vacio_da_una_marca_estable() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"value": []}))
+    cliente.medir_marca_buzon()
+    primera = dict(cliente.carpetas_uidnext)
+    cliente.medir_marca_buzon()
+    segunda = dict(cliente.carpetas_uidnext)
+    cliente.cerrar()
+
+    assert primera == segunda == {"_buzon": ""}
+    assert cliente.marca_buzon_fallo == 0
+
+
+def test_medir_marca_buzon_401_no_lanza_y_marca_el_fallo() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(401, json={"error": "unauthorized"}))
+    cliente.medir_marca_buzon()  # must never raise
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+
+
+def test_medir_marca_buzon_500_no_lanza_y_marca_el_fallo() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(500, text="boom"))
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+
+
+def test_medir_marca_buzon_error_de_conexion_no_lanza_y_marca_el_fallo() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no se pudo conectar")
+
+    cliente = GraphClient(
+        "token-falso", transport=httpx.MockTransport(handler), dormir=lambda segundos: None
+    )
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+    # Never retried -- a diagnostic call's own failure must stay cheap.
+    assert cliente.reintentos_usados == 0
+
+
+def test_medir_marca_buzon_fila_sin_received_date_time_no_lanza_y_marca_el_fallo() -> None:
+    cliente = _cliente_con(
+        lambda request: httpx.Response(200, json={"value": [{"id": "m9"}]})
+    )
+    cliente.medir_marca_buzon()
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 1
+
+
+def test_medir_marca_buzon_no_se_llama_desde_listar_mensajes() -> None:
+    """The one call every other test in this file never sees: `listar_
+    mensajes` itself issues none of this -- `carpetas_uidnext` and
+    `marca_buzon_fallo` both stay at their untouched defaults."""
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"value": [_mensaje_json("m1")]}))
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert cliente.carpetas_uidnext == {}
+    assert cliente.marca_buzon_fallo == 0
