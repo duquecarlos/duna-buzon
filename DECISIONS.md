@@ -4950,3 +4950,175 @@ exercised the no-`attachmentId` shape) before building the fix.
    `proveedor_errores.py`, `adjuntos.py`, `texto.py`, `proveedor.py`, `cursor.py`, `historial.py`,
    `registro.py`, `alerta.py`, `fuentes.py`, `config.py`, `reglas.py`, `cli.py`, `sincronizar.py`,
    `cliente_imap.py`, `graph.py`) matched its own ledger entries and docstrings exactly.
+
+---
+
+## BUZON-ZOHO-REST-1 -- a Zoho Mail REST provider, reading each source's own data centre (2026-11-30)
+
+### Why
+
+`CUENTA-FUENTES-ZOHO-UNO-CLIC-1` (`duna-cuenta-api` `main` `0ae5ccf`, 2026-11-30) let Cuenta Duna connect a
+Zoho mailbox in one click and started handing this connector, on `GET /servicio/fuentes/{sub}`, two new
+additive fields on a Zoho row: `servidor_cuentas` (that mailbox's own OAuth accounts server) and
+`dominio_api` (Zoho's own `api_domain`). Before this slice, `fuentes.FuenteConfig`/`cuenta.FuenteCuenta` had
+no "zoho" provider at all, and `construir_proveedor` would have raised `ProveedorDesconocidoError` the
+moment one appeared. A prior investigation into this exact gap (`BUZON-FUENTES-ZOHO-CAMPOS-1`) returned
+`RULING_NEEDED`: reading a connected mailbox is an existing product concept, but WHICH client reads it --
+REST or IMAP -- is structure, Main's to decide. Main's ruling (`ORCH-CARLOS-DELEGATES-TIER-1-1`, dispatch
+`ORCH-BUZON-ZOHO-REST-2026-11-30`): build a REST provider, `ZohoMailClient`, because the token Cuenta hands
+over is scoped `ZohoMail.accounts.READ ZohoMail.messages.READ` (`duna-cuenta-api`'s own
+`fuentes_conectadas.py:65`) -- the REST API's own grant, never IMAP's.
+
+### What this slice built
+
+- **`src/duna_buzon/zoho.py`** -- `ZohoMailClient`, structurally satisfying the same `Proveedor` protocol
+  `GraphClient`/`GmailClient`/`ClienteImap` already do, with no change to that protocol's own shape.
+  `Authorization: Zoho-oauthtoken <token>` (Zoho's own scheme, never a bearer token). The Mail API host is
+  derived from `servidor_cuentas` ALONE -- `_host_correo_desde_servidor_cuentas` swaps that server's own
+  `accounts.zoho.<tld>` host for `mail.zoho.<tld>` (`https://accounts.zoho.eu` -> `https://mail.zoho.eu`),
+  raising `ServidorCuentasInvalidoError` rather than falling back to a guessed default host for anything
+  else. `dominio_api` is parsed and stored (`FuenteConfig.dominio_api`) but NOT used to build this host --
+  see "What could not be confirmed" below. No provider-defined resume cursor (mirrors `gmail.py`/`graph.py`):
+  a `messageId` is not an incrementing integer, so the existing datetime cursor plus Finanzas' own
+  idempotency on `id_externo` absorbs the overlap window, exactly like Gmail and Graph. A row carries no RFC
+  822 `Message-ID`, so `internet_message_id` falls back to Zoho's own `messageId`, the same fallback
+  `gmail.py`'s own `_mensaje_resumen_desde_json` already uses. A malformed row is skipped and counted
+  (`omitidos_por_error_proveedor`), never killing the rest of the page -- the same isolation
+  `BUZON-GMAIL-MENSAJE-AISLADO-1` gave Gmail and Graph, reused here from the start rather than added later.
+- **`fuentes.FuenteConfig`** gained `servidor_cuentas`/`dominio_api` (both `None` by default, round-tripped
+  through `fuente.json`) and `"zoho"` joined `ProveedorId`/`_PROVEEDORES_VALIDOS`/`_PROVEEDORES_CUENTA` --
+  never `_PROVEEDORES_LOCAL`: a Zoho source is only ever `origen="cuenta"`, exactly like Google.
+- **`cuenta.FuenteCuenta`** gained the same two fields (parsed from the wire, `None` when the row omits
+  them) and `"zoho"` joined `ProveedorCuenta`. `ProveedorEstadoWire` already named `"zoho"` as a valid
+  OUTGOING value before this slice (`BUZON-ESTADO-A-CUENTA-1`'s own contract already reserved it) -- this
+  slice is the first one that can actually EMIT it, so the stale comment claiming "this connector never
+  emits zoho" was corrected in place rather than left to mislead the next reader.
+- **`proveedor.construir_proveedor`** -- a `"zoho"` branch builds `ZohoMailClient`, asserting
+  `fuente.servidor_cuentas is not None` as a last-resort guard (never reached in practice -- see below).
+- **`cli._pull_fuentes_cuenta`** -- a Zoho row with `servidor_cuentas is None` (Cuenta Duna has not yet
+  learned a data centre for it) is saved `activa=False` on the very FIRST pull that sees it, and is never
+  added to that pass's `tokens` dict -- reusing the EXISTING `reingreso_requerido` alert
+  (`cli._estado_wire_para`'s `fuente.origen == "cuenta" and not fuente.activa` branch, already generic over
+  every provider) rather than inventing a second reconnect path. This is why `construir_proveedor`'s own
+  assert is never reached from `cli.py`: a token-less, inactive source never reaches
+  `fuentes_activas`/`_ejecutar_una_fuente` at all.
+
+Google, Microsoft and IMAP are untouched -- confirmed by every pre-existing test in `test_gmail.py`,
+`test_graph.py`, `test_cliente_imap.py` still passing unchanged (see Gate below), and by this slice adding
+no edit to `gmail.py`, `graph.py` or `cliente_imap.py` at all.
+
+### What could not be confirmed (no live Zoho source exists yet)
+
+The build instructions were explicit: verify each endpoint against this slice's own fixtures' shape, never
+invent a field, and name what could not be confirmed. This slice built `ZohoMailClient`'s request/response
+shapes from Main's relayed documentation and Zoho Mail API conventions as read without network access, and
+pinned them with its OWN fixtures (`tests/test_zoho.py`) -- it could not verify any of the following against
+Zoho's real API, because this dispatch is network-isolated and no live Cuenta or Zoho source exists yet
+(the approval reason itself says so: "dormant until a Zoho source exists"):
+
+1. **`messages/view`'s own sort order.** Undocumented at the level this slice could read. Rather than guess
+   descending-by-default and stop paging early (which would be wrong and silently drop old mail if the
+   guess is wrong), `listar_mensajes` pages to EXHAUSTION every pass (a page shorter than `limit`) and
+   filters by `receivedTime >= desde` in Python -- correct regardless of sort order, at the cost of a full
+   mailbox scan every pass. **Follow-up #1 below.**
+2. **The exact envelope shape** (`{"data": [...]}` for a list, `{"data": {"content": ...}}` for the body) --
+   modelled on Zoho's own common `status`/`data` wrapper convention, never verified against a real response.
+3. **`receivedTime`'s own encoding** -- assumed epoch milliseconds as a numeric string, mirroring Gmail's
+   `internalDate`; Zoho's docs were not reachable to confirm the unit.
+4. **`sender`'s own shape** -- assumed a string (bare address or `"Name <addr>"`), parsed with
+   `email.utils.parseaddr` exactly like every other provider's `From` header; could be a structured object
+   instead.
+5. **Attachment endpoint paths** -- `attachmentinfo` and `attachments/{id}` were given relative to
+   `.../folders/{folderId}/messages/{messageId}/...` by the build instructions themselves (quoted verbatim);
+   this slice followed that path shape exactly and did not invent it.
+6. **Whether the Mail API actually answers on `dominio_api` instead of the `accounts.zoho.<tld>`-derived
+   host** -- the build instructions named this as a possible correction to Cuenta's own docs rather than a
+   silent host switch here, so `dominio_api` is parsed and stored, unused. **Follow-up #2 below.**
+
+None of these change the HOST SELECTION logic the ruling actually asked for (`servidor_cuentas` ->
+regional `mail.zoho.<tld>`, never a guessed default, never `dominio_api`) -- they are the SHAPE of what is
+read from that host once reached, and each is isolated behind this module's own small set of parsing
+functions, cheap to correct against a real fixture the first time a Zoho source actually connects.
+
+### Tests, measured
+
+31 new `def test_` (`git diff 528b96b main -- tests/ | grep -c '^+def test_'`, confirmed against the actual
+diff): 23 in the new `tests/test_zoho.py` (regional host derivation for `.eu`/`.com`/`.in`, a rejected
+non-Zoho `servidor_cuentas`, the `Zoho-oauthtoken` header, GET-only, paging via `start`/`limit`, the
+date filter, a malformed-row isolation count, 401/500/transport-error mapping, attachment metadata and
+download, an inline attachment never downloaded), 3 in `test_fuentes.py` (round-trip with
+`servidor_cuentas`/`dominio_api`, a legacy `fuente.json` with neither key reads both as `None`, a malformed
+`servidor_cuentas` rejected, a `zoho` source with `origen="local"` rejected), 2 in `test_cuenta.py` (a Zoho
+row's two new fields parsed; a Google row's absence of them reads as `None`), 3 in `test_proveedor.py`
+(`construir_proveedor` builds a `ZohoMailClient`, satisfies the `Proveedor` protocol, and asserts rather
+than guesses a host when `servidor_cuentas is None`), 2 in `test_cli.py` (a Zoho source with no
+`servidor_cuentas` is flagged `activa=False` on its first pull and never builds a provider; a Zoho source
+WITH `servidor_cuentas` runs normally with its token). The EXISTING `test_estado_wire_para_fuente_de_cuenta_
+inactiva_sigue_mandando_su_id` already proves `reingreso_requerido` fires generically for any inactive
+`origen="cuenta"` source, so it was not duplicated for Zoho specifically.
+
+### Gate, measured
+
+    uv run pytest -q --junit-xml=.gate-out/full.xml
+    868 passed, 10 skipped in 51.40s
+
+Run ONCE, on this slice's own final tree (merge commit `98a761e054d3f3c2ae88b8cd95344e57d4026627`'s tree,
+proven below identical to the slice branch's own tree -- so this is also the merge's own gate, never
+re-run). `.gate-out/full.xml` confirms `tests="878" errors="0" failures="0" skipped="10"`, so 868 passed +
+10 skipped = 878, matching the collected count exactly.
+
+Reconciled against this slice's own base (`main` at `528b96b0d286c504fdc4cd1291d370801da38cfb`, which
+`BUZON-GMAIL-ADJUNTO-SIN-ID-1`'s own entry recorded as 847 collected / 837 passed + 10 skipped): 878 - 847 =
+31 new collected and 868 - 837 = 31 new passed, both matching the 31 new `def test_` lines above exactly --
+no drift, 0 new skips, nothing pre-existing broke. The 10 pre-existing skips are the same Windows
+file-mode skips every earlier slice in this ledger has recorded.
+
+### Tree identity
+
+    git rev-parse feat/buzon-zoho-rest-1^{tree}  -> 2d8a9893448b80cfeb8fc79a2fd4ddcbfdae9465
+    git rev-parse HEAD^{tree} (after the merge)  -> 2d8a9893448b80cfeb8fc79a2fd4ddcbfdae9465
+    git diff feat/buzon-zoho-rest-1 HEAD          -> (empty)
+
+The merge carries forward exactly the tree the gate above was measured on.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; `fuente.json`'s own shape grows by two
+ADDITIVE, nullable fields, the same kind of growth `id_fuente_conectada` added in an earlier slice without
+being treated as a schema change, and every pre-existing `fuente.json` (no such keys at all) still loads
+unchanged, proven by `test_fuente_json_sin_servidor_cuentas_se_lee_como_nulo`. No customer-facing bytes --
+this slice adds no new `print(...)` call and no new string a person reads anywhere; the two new fields never
+appear in `estado.json`, `estado`'s own stdout, or any log line, only inside `fuente.json` (an operator
+config file, not an output). No cross-repo contract or DTO change -- `GET /servicio/fuentes/{sub}`'s own two
+new fields were added BY Cuenta Duna's own prior slice (`CUENTA-FUENTES-ZOHO-UNO-CLIC-1`), additively, and
+this slice only reads what Cuenta already started sending; the OUTGOING `buzon-estado-a-cuenta-v1.md`
+contract already reserved `"zoho"` as a valid `proveedor` value before this slice, so emitting it now is
+using an already-agreed contract, never changing one. All three conditions clear, so this slice merges on
+green without waiting for approval, per the spec's own "MERGE IS APPROVED on GREEN."
+
+### Attribution
+
+Carlos, through Main, delegated this Tier 2 slice under `ORCH-CARLOS-DELEGATES-TIER-1-1`, dispatch
+`ORCH-BUZON-ZOHO-REST-2026-11-30`, answering `BUZON-FUENTES-ZOHO-CAMPOS-1`'s own `RULING_NEEDED`. The wire
+(`GET /servicio/fuentes/{sub}`'s `servidor_cuentas`/`dominio_api`) and the endpoint list (Zoho Mail's public
+REST documentation as Main read it) were quoted verbatim in the dispatch; this slice verified each against
+its own fixtures where it could and named what it could not confirm above, inventing no field.
+
+### Open follow-ups, ranked
+
+1. **Confirm `messages/view`'s own real sort order against a live Zoho mailbox**, the first time a Zoho
+   source actually connects -- if it IS descending-by-default, `listar_mensajes` can stop paging on the
+   first row older than `desde` instead of scanning the whole mailbox every pass. Until then, correctness
+   over performance is the deliberate choice this slice made (see "What could not be confirmed" above).
+2. **Verify whether Zoho's Mail API answers on `dominio_api` (`www.zohoapis.<tld>/mail/...`) instead of the
+   `accounts.zoho.<tld>`-derived `mail.zoho.<tld>` host** -- named explicitly by this slice's own build
+   instructions as a possible correction to Cuenta Duna's own docs, never a silent switch here. `dominio_api`
+   is already parsed and stored (`FuenteConfig.dominio_api`), so no schema change would be needed to act on
+   this, only a change to `zoho.py`'s own host derivation.
+3. **`BUZON-ALERTA-CONSOLE-LINE-1`** (named by `BUZON-ALERTA-AUTH-1`, unchanged): a console line surfacing a
+   source's own alert in the admin UI -- cross-repo, outside this repository's own `touches:`.
+4. **cuenta-ui half (`-3`)** (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): showing
+   `fuente_conectada_id` in Cuenta's own UI -- a separate repository's own work.
+5. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
+   anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
+   contract question, not investigated by this slice either.
