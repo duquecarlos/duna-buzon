@@ -16,7 +16,30 @@ anywhere in this class, so there is no method here that COULD move,
 delete, flag, mark-read or send anything.
 
 Auth header is `Authorization: Zoho-oauthtoken <access_token>` (Zoho's own
-scheme, never a bearer token).
+scheme, never a bearer token -- confirmed by Zoho Mail's own REST docs,
+`using-oauth-2`, zoho.com/mail/help/api, read 2026-11-30).
+
+Every response envelope is `{"status": {"code": ..., "description": ...},
+"data": ...}` -- `data` an array for `/accounts` and `messages/view`, an
+object for `.../content` and `.../attachmentinfo`; a failure looks like
+`{"status": {"code": 400, "description": "Invalid Input"}, "data":
+{"moreInfo": "..."}}` -- confirmed by the same docs (`get-all-users-
+accounts`, `get-emails-list`, `get-email-content`, `get-attach-info`),
+never merely assumed. `_exigir_ok` checks the HTTP status AND this
+envelope's own `status.code`, because Zoho can answer HTTP 200 with a
+failing envelope. The raw attachment BYTES endpoint
+(`.../attachments/{id}`) carries no such envelope, so it is checked at
+the HTTP level alone (`_exigir_http_ok`), never parsed as JSON.
+
+`sender` is a DISPLAY NAME, never an address (Zoho's own sample: `"sender":
+"rebecca"`); the address is `fromAddress` (`"rebecca@zylker.com"`). Some
+address-shaped fields (Zoho's own sample shows this for `toAddress`) come
+HTML-entity encoded, so every address field this client reads is passed
+through `html.unescape` before `email.utils.parseaddr` -- cheap and
+harmless even on a field that turns out not to be encoded.
+`hasAttachment` is the STRING `"0"`/`"1"`, not a real boolean (`bool("0")`
+is `True` in Python, so a naive `bool(...)` would mark every message as
+having an attachment).
 
 **The Mail API host is regional**, derived from this source's own
 `servidor_cuentas` -- the accounts server Cuenta Duna stored on this
@@ -24,12 +47,16 @@ mailbox's row at connection time (Zoho's own `accounts-server`, e.g.
 `https://accounts.zoho.eu`) -- NEVER a guessed default host and NEVER
 `dominio_api`: `_host_correo_desde_servidor_cuentas` swaps that server's
 own `accounts.zoho.<tld>` host for `mail.zoho.<tld>`
-(`https://accounts.zoho.eu` -> `https://mail.zoho.eu`). `dominio_api`
-(Zoho's own `api_domain`) is parsed and stored on `FuenteConfig`
-(`fuentes.py`) but NOT used here -- per `ORCH-CARLOS-DELEGATES-TIER-1-1`'s
-own build instructions, if Zoho's Mail API turns out to answer on
-`dominio_api` instead (`www.zohoapis.<tld>/mail/...`), that is a FOLLOW-UP
-to correct Cuenta's own docs, never a silent host switch here. A source
+(`https://accounts.zoho.eu` -> `https://mail.zoho.eu`). Zoho's own REST
+docs (zoho.com/mail/help/api, read 2026-11-30) show every sample host as
+`https://mail.zoho.com` and never show Mail answering on
+`www.zohoapis.<tld>` -- that form appears only as the OAuth token's own
+`api_domain` -- so this derivation is the CONFIRMED default, not a guess.
+`dominio_api` (Zoho's own `api_domain`) is parsed and stored on
+`FuenteConfig` (`fuentes.py`) but NOT used here: whether a specific data
+centre's Mail API ever answers on `dominio_api` instead stays a live-check
+item (no docs page settles it either way) -- a FOLLOW-UP for the first
+live Zoho source, never a silent host switch here. A source
 whose `servidor_cuentas` is `None` (Cuenta Duna has not yet learned a data
 centre for it) is never handed to this client at all -- `cli.py`'s own
 `_pull_fuentes_cuenta` flags that case for reconnection before a
@@ -41,19 +68,22 @@ needs it in its own path.
 
 `GET /api/accounts/{accountId}/messages/view` lists messages
 (`messageId`, `folderId`, `receivedTime`, `subject`, `sender`,
-`hasAttachment`) already carrying `hasAttachment` on the row itself -- no
-Gmail-style per-message fetch is needed just to learn that, unlike
-`gmail.py`. This client's own paging reads `start`/`limit`
-(`_TAMANO_PAGINA`), one page at a time, and does NOT assume any particular
-sort order from the API (undocumented at the level this slice could
-verify) -- rather than stop early on the first row that looks old enough,
-it pages to EXHAUSTION (a page shorter than `limit`) every pass and
-filters by `receivedTime >= desde` in Python, mirroring the discipline
-`gmail.py`'s own day-granularity fallback already uses for the same
-reason (never trust an unconfirmed ordering), at the cost of a full
-mailbox scan every pass -- a correctness-first choice while this provider
-has no live mailbox to measure a real sort order against; see this
-slice's own STOP report for the follow-up this invites.
+`fromAddress`, `hasAttachment`) already carrying `hasAttachment` on the
+row itself -- no Gmail-style per-message fetch is needed just to learn
+that, unlike `gmail.py`. Zoho's own docs (`get-emails-list`,
+zoho.com/mail/help/api, read 2026-11-30) DOCUMENT `messages/view`'s
+parameters, among them `sortBy` (`"date"` | `"messageId"` | `"size"`,
+default `"date"`) and `sortorder` (a boolean, `true` ascending, `false`
+descending -- default `false`, so the DOCUMENTED DEFAULT ORDER IS NEWEST
+FIRST). This client requests `sortBy=date&sortorder=false` explicitly
+rather than relying on an undocumented default, and because the order is
+now confirmed rather than assumed, it STOPS paging at the first row older
+than `desde` instead of scanning the whole mailbox every pass
+(`BUZON-ZOHO-SORT-ORDER-CONFIRM-1`, closed). The `receivedTime >= desde`
+comparison still runs on every row first, as a GUARD against trusting a
+single response to be perfectly sorted -- it is what actually decides
+when to stop, the explicit `sortorder=false` just makes that decision
+correct from the very first older row rather than only after a full scan.
 
 There is no provider-defined resume cursor here, exactly like `gmail.py`
 and `graph.py`: a Zoho `messageId` is not an incrementing integer, so
@@ -83,6 +113,7 @@ from __future__ import annotations
 
 import datetime
 import email.utils
+import html
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -159,9 +190,20 @@ class ZohoErrorTransitorio(ZohoError, ProveedorErrorTransitorio):
 _ERRORES_DE_FILA_AISLABLES: tuple[type[Exception], ...] = (LookupError, ValueError, TypeError)
 
 
+def _tiene_adjuntos_desde_fila(valor: Any) -> bool:
+    """`hasAttachment` is the STRING `"0"`/`"1"` (Zoho's own docs sample),
+    never a real boolean -- `bool("0")` is `True` in Python, since any
+    non-empty string is truthy."""
+    return str(valor) == "1"
+
+
 def _mensaje_resumen_desde_fila(fila: dict) -> MensajeResumen:
     message_id = str(fila["messageId"])
-    remitente = email.utils.parseaddr(str(fila.get("sender") or ""))[1]
+    # `sender` is a DISPLAY NAME, never an address -- the address is
+    # `fromAddress`. Decoded through `html.unescape` first because Zoho's
+    # own docs show at least one address-shaped field (`toAddress`) coming
+    # HTML-entity encoded; harmless on a value that is not.
+    remitente = email.utils.parseaddr(html.unescape(str(fila.get("fromAddress") or "")))[1]
     recibido_en = datetime.datetime.fromtimestamp(
         int(fila["receivedTime"]) / 1000, tz=datetime.UTC
     )
@@ -173,7 +215,7 @@ def _mensaje_resumen_desde_fila(fila: dict) -> MensajeResumen:
         remitente=remitente,
         asunto=fila.get("subject"),
         recibido_en=recibido_en,
-        tiene_adjuntos=bool(fila.get("hasAttachment")),
+        tiene_adjuntos=_tiene_adjuntos_desde_fila(fila.get("hasAttachment")),
     )
 
 
@@ -213,18 +255,34 @@ class ZohoMailClient:
             raise ZohoErrorTransitorio(paso, clase_excepcion=type(exc).__name__) from exc
 
     @staticmethod
-    def _exigir_ok(respuesta: httpx.Response, *, paso: str) -> None:
+    def _exigir_http_ok(respuesta: httpx.Response, *, paso: str) -> None:
+        """HTTP-level check only -- for the one endpoint that answers with
+        raw bytes, never Zoho's own `status`/`data` envelope."""
         if respuesta.status_code == 200:
             return
         if respuesta.status_code == 401:
             raise ZohoAutenticacionError(paso, http_status=401)
         raise ZohoErrorTransitorio(paso, http_status=respuesta.status_code)
 
+    @classmethod
+    def _exigir_ok(cls, respuesta: httpx.Response, *, paso: str) -> dict:
+        """HTTP-level check, then Zoho's own envelope `status.code` --
+        confirmed by Zoho's docs to wrap every JSON response, success or
+        failure, so an HTTP 200 can still carry a failing envelope."""
+        cls._exigir_http_ok(respuesta, paso=paso)
+        cuerpo = respuesta.json()
+        codigo = (cuerpo.get("status") or {}).get("code")
+        if codigo is not None and codigo != 200:
+            if codigo == 401:
+                raise ZohoAutenticacionError(paso, http_status=401)
+            raise ZohoErrorTransitorio(paso, http_status=codigo)
+        return cuerpo
+
     def _obtener_account_id(self) -> str:
         if self._account_id is None:
             respuesta = self._get("/api/accounts", paso="cuentas")
-            self._exigir_ok(respuesta, paso="cuentas")
-            cuentas = respuesta.json().get("data") or []
+            cuerpo = self._exigir_ok(respuesta, paso="cuentas")
+            cuentas = cuerpo.get("data") or []
             if not cuentas:
                 raise ZohoErrorTransitorio("cuentas", clase_excepcion="SinCuentas")
             self._account_id = str(cuentas[0]["accountId"])
@@ -237,11 +295,16 @@ class ZohoMailClient:
         while True:
             respuesta = self._get(
                 f"/api/accounts/{account_id}/messages/view",
-                params={"start": str(inicio), "limit": str(_TAMANO_PAGINA)},
+                params={
+                    "start": str(inicio),
+                    "limit": str(_TAMANO_PAGINA),
+                    "sortBy": "date",
+                    "sortorder": "false",
+                },
                 paso="listar",
             )
-            self._exigir_ok(respuesta, paso="listar")
-            filas = respuesta.json().get("data") or []
+            cuerpo = self._exigir_ok(respuesta, paso="listar")
+            filas = cuerpo.get("data") or []
             for fila in filas:
                 try:
                     resumen = _mensaje_resumen_desde_fila(fila)
@@ -249,9 +312,14 @@ class ZohoMailClient:
                 except _ERRORES_DE_FILA_AISLABLES:
                     self.omitidos_por_error_proveedor += 1
                     continue
-                self._carpeta_por_mensaje[resumen.id] = carpeta_id
+                # `sortorder=false` is DOCUMENTED as newest-first, so the
+                # first row older than `desde` means every row after it
+                # (this page and every later one) is too -- stop rather
+                # than scan the whole mailbox. This same comparison is
+                # also the GUARD against trusting that order blindly.
                 if resumen.recibido_en < desde_utc:
-                    continue
+                    return
+                self._carpeta_por_mensaje[resumen.id] = carpeta_id
                 yield resumen
             if len(filas) < _TAMANO_PAGINA:
                 return
@@ -264,8 +332,8 @@ class ZohoMailClient:
             f"/api/accounts/{account_id}/folders/{carpeta_id}/messages/{id_mensaje}/attachmentinfo",
             paso="adjuntos",
         )
-        self._exigir_ok(respuesta, paso="adjuntos")
-        filas = respuesta.json().get("data") or []
+        cuerpo = self._exigir_ok(respuesta, paso="adjuntos")
+        filas = cuerpo.get("data") or []
         return [
             AdjuntoMetadata(
                 id=str(fila.get("attachmentId") or ""),
@@ -286,8 +354,8 @@ class ZohoMailClient:
             f"/api/accounts/{account_id}/folders/{carpeta_id}/messages/{id_mensaje}/content",
             paso="mensaje",
         )
-        self._exigir_ok(respuesta, paso="mensaje")
-        cuerpo_html = (respuesta.json().get("data") or {}).get("content") or ""
+        cuerpo = self._exigir_ok(respuesta, paso="mensaje")
+        cuerpo_html = (cuerpo.get("data") or {}).get("content") or ""
 
         adjuntos: list[AdjuntoDescargado] = []
         for metadato in metadatos_adjuntos:
@@ -298,7 +366,8 @@ class ZohoMailClient:
                 f"/attachments/{metadato.id}",
                 paso="adjunto",
             )
-            self._exigir_ok(respuesta_adjunto, paso="adjunto")
+            # Raw attachment bytes -- no `status`/`data` envelope to parse.
+            self._exigir_http_ok(respuesta_adjunto, paso="adjunto")
             adjuntos.append(
                 AdjuntoDescargado(
                     nombre=metadato.nombre or "adjunto", contenido=respuesta_adjunto.content
