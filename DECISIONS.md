@@ -5122,3 +5122,138 @@ its own fixtures where it could and named what it could not confirm above, inven
 5. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
    anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
    contract question, not investigated by this slice either.
+
+## BUZON-ZOHO-DOCS-CONFIRMADOS-1 -- fixing a sender-address defect and settling `BUZON-ZOHO-REST-1`'s own open assumptions against Zoho Mail's official REST docs (2026-11-30)
+
+### Why
+
+`BUZON-ZOHO-REST-1` (076437e, 30 Nov, same night) built `ZohoMailClient` from Zoho's REST conventions as
+read without network access, naming six things it could not confirm. The same night, Main read Zoho Mail's
+own official REST documentation (zoho.com/mail/help/api: `get-all-users-accounts`, `get-emails-list`,
+`get-email-content`, `get-attach-info`, `using-oauth-2`) and found one of those assumptions WRONG --
+`sender` is a bare DISPLAY NAME in Zoho's own sample row (`"rebecca"`), never an address, so
+`email.utils.parseaddr(fila.get("sender"))` silently read `remitente=""` for every Zoho message, dropping
+the sender Finanzas needs for every receipt this provider would ever forward. The real address lives in
+`fromAddress`. The docs settled four more of `BUZON-ZOHO-REST-1`'s open items (envelope shape, the
+`messages/view` default sort order, `hasAttachment`'s real shape, the auth header) and left one -- whether
+Zoho's Mail API ever answers on `dominio_api` instead of the `servidor_cuentas`-derived host -- still
+unconfirmed, because no docs page shows a Mail sample on `www.zohoapis.<tld>` at all.
+
+### What this slice built
+
+All of it in `src/duna_buzon/zoho.py` and `tests/test_zoho.py`; no other file changed.
+
+1. **The defect fix.** `_mensaje_resumen_desde_fila` now reads the address from `fila.get("fromAddress")`,
+   never `fila.get("sender")` (which stays a display name, read nowhere by this client). Every address
+   field this client parses is passed through `html.unescape` before `email.utils.parseaddr`, because the
+   docs' own sample shows at least one address-shaped field (`toAddress`) coming HTML-entity encoded
+   (`&quot;rebecca&quot;&lt;rebecca@zylker.com&gt;`) -- cheap and harmless on a field that turns out not to
+   be encoded. `test_remitente_viene_de_fromaddress_nunca_del_nombre_de_sender` pins the exact docs' sample
+   row shape; `test_fromaddress_codificado_como_entidad_html_se_decodifica` pins the entity-decoding case.
+2. **`sortBy=date&sortorder=false` requested explicitly**, and `listar_mensajes` now STOPS paging at the
+   first row older than `desde` instead of scanning the whole mailbox every pass -- closing
+   `BUZON-ZOHO-SORT-ORDER-CONFIRM-1`, `BUZON-ZOHO-REST-1`'s own follow-up #1. The `receivedTime >= desde`
+   comparison on every row stays in place as a GUARD (never trust a single response to be perfectly
+   sorted blindly) -- it is the mechanism that actually decides to stop; the explicit parameter just makes
+   that decision correct from the first older row rather than only after a full scan.
+   `test_listar_pide_orden_por_fecha_descendente_explicitamente` pins the two query parameters;
+   `test_listar_detiene_la_paginacion_en_la_primera_fila_mas_vieja` proves a second page is never requested
+   once an older row is seen, even when the page that contains it is full.
+3. **`hasAttachment` treated as the documented STRING `"0"`/`"1"`**, through a new `_tiene_adjuntos_desde_
+   fila` helper -- the previous `bool(fila.get("hasAttachment"))` was itself a second, smaller defect this
+   slice found while fixing the first: `bool("0")` is `True` in Python, so every message with the string
+   `"0"` would have read as HAVING an attachment. `test_hasattachment_cadena_cero_no_es_verdadero` and
+   `test_hasattachment_cadena_uno_es_verdadero` pin both strings. `receivedTime` was already read through
+   `int(...)`, which already tolerates the documented string shape -- no code change needed there, only the
+   docstring's own claim corrected (see below).
+4. **Envelope-level failures are now read.** Zoho's docs confirm every response -- success or failure -- is
+   wrapped `{"status": {"code": ..., "description": ...}, "data": ...}`, so an HTTP 200 can still carry a
+   failing envelope. `_exigir_ok` now parses the body and checks `status.code` after the existing HTTP-level
+   check, mapping a non-200/401 envelope code to the SAME `ZohoAutenticacionError`/`ZohoErrorTransitorio`
+   path an HTTP-level failure already used -- no new error class, no new wiring in `cli.py`. The one
+   endpoint that answers with raw bytes, not an envelope (`.../attachments/{id}`), is checked at the HTTP
+   level alone through a new `_exigir_http_ok`, never parsed as JSON.
+   `test_listar_envoltura_con_codigo_400_lanza_error_transitorio` and `test_listar_envoltura_con_codigo_401_
+   lanza_error_de_autenticacion` pin the docs' own failure shape.
+5. **Fixtures and docstring.** `tests/test_zoho.py`'s `_fila_mensaje` now produces the documented shape
+   (`sender` a display name, `fromAddress` the address, `hasAttachment` the string `"0"`/`"1"`), and every
+   handler's raw `{"data": ...}` response was rewrapped through a new `_envoltura` helper into the
+   documented `{"status": {...}, "data": ...}` shape. `zoho.py`'s own module docstring no longer says
+   "assumed" or "undocumented at the level this slice could verify" for anything the docs settled -- each
+   paragraph now names which docs page confirmed it, and cites the docs' own sample host list
+   (`https://mail.zoho.com`, never `www.zohoapis.<tld>`) for why `dominio_api` stays unused, unchanged from
+   `BUZON-ZOHO-REST-1`'s own ruling.
+
+`construir_proveedor`, `fuentes.py`, `cuenta.py`, `cli.py` are untouched -- this slice's own `touches:` was
+`src/`, `tests/`, `README.md`, `DECISIONS.md`, and the diff above is the whole of `src/`. README.md needed no
+change: it never mentioned the REST provider's own assumptions (`BUZON-ZOHO-REST-1` did not touch it either).
+
+### What still could not be confirmed
+
+**Whether Zoho's Mail API answers on `dominio_api` instead of the `servidor_cuentas`-derived
+`mail.zoho.<tld>` host** -- unchanged from `BUZON-ZOHO-REST-1`'s own follow-up #2. Every sample host in the
+docs read this slice is `https://mail.zoho.com`; `www.zohoapis.<tld>` appears only as the OAuth token's own
+`api_domain`, never as a Mail API host in any sample. That is evidence FOR the current derivation, not proof
+against the alternative -- the docs simply never show a Mail sample on that host either way. This stays a
+live-check item for the first real Zoho source, exactly as `BUZON-ZOHO-REST-1` left it; this slice's own
+approval reason ("dormant until a Zoho source exists") named the same boundary.
+
+### Tests, measured
+
+8 new `def test_` (`git diff 076437e -- tests/test_zoho.py | grep -c '^+def test_'`, confirmed against the
+actual diff): the sender-address defect fixed against the docs' own sample row, HTML-entity decoding of an
+address field, `hasAttachment` `"0"` and `"1"` each pinned individually, the two new sort-order parameters on
+the wire, early paging stop on the first old row even inside a full page, and the two envelope-level failure
+codes (400 and 401) mapped to the existing error path. Every one of the 19 pre-existing `test_zoho.py` tests
+still passes, each one touched only to rewrap its fixture response in the documented envelope shape or to
+reorder two rows newest-first in `test_mensaje_anterior_a_desde_se_filtra` -- no pre-existing test's own
+assertion changed.
+
+### Gate, measured
+
+    .venv/Scripts/python.exe -m pytest -q --junit-xml=.gate-out/full.xml
+    876 passed, 10 skipped in 51.61s
+
+Run ONCE, on this slice's own final tree. `.gate-out/full.xml` confirms `tests="886" errors="0"
+failures="0" skipped="10"`, so 876 passed + 10 skipped = 886, matching the collected count exactly.
+
+Reconciled against this slice's own base (`main` at `076437e72676a434b6c5c4c5eb6469e82e73d1a7`, which
+`BUZON-ZOHO-REST-1`'s own entry recorded as 878 collected / 868 passed + 10 skipped): 886 - 878 = 8 new
+collected and 876 - 868 = 8 new passed, both matching the 8 new `def test_` lines above exactly -- no drift,
+0 new skips, nothing pre-existing broke.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and this slice adds no new field to `fuente.json`
+or any other on-disk shape; it only corrects how `zoho.py` reads fields Zoho's own API already sends. No
+customer-facing bytes -- this slice adds no new `print(...)` call and no new string a person reads anywhere;
+it changes what `remitente` and `tiene_adjuntos` on a `MensajeResumen` get SET TO internally (data that was
+already being read, now read correctly), never a log line, a console string, or a wire field's name or
+shape. No cross-repo contract or DTO change -- the outgoing `buzon-estado-a-cuenta-v1.md` contract and the
+incoming `GET /servicio/fuentes/{sub}` shape are both untouched; the two query parameters this slice adds
+(`sortBy`, `sortorder`) and the envelope-status check it adds are calls THIS repository makes OUTWARD to
+Zoho's own public API, not a contract this repository defines or another repository mirrors. All three
+conditions clear, so this slice merges on green without waiting for approval, per the spec's own "MERGE IS
+APPROVED on GREEN."
+
+### Attribution
+
+Carlos, through Main, delegated this Tier 2 slice under `ORCH-CARLOS-DELEGATES-TIER-1-1`, the same ruling
+`BUZON-ZOHO-REST-1` was built under -- a defect fix and settled assumptions in a provider merged the same
+night, reversible, dormant until a Zoho source exists, inside the standing deploy go. Every DOCUMENTED/
+SAMPLE-ONLY distinction in this entry, and the exact docs pages cited, were handed to this slice verbatim by
+the dispatch, which itself names Main's own reading of zoho.com/mail/help/api on 30 Nov; this slice verified
+each claim against its own fixtures and invented no field beyond what the dispatch itself quoted.
+
+### Open follow-ups, ranked (BUZON-ZOHO-REST-1's own list, item 1 now closed)
+
+1. **Verify whether Zoho's Mail API answers on `dominio_api` instead of the `servidor_cuentas`-derived
+   `mail.zoho.<tld>` host** (`BUZON-ZOHO-REST-1`'s own follow-up #2, unchanged) -- the one item neither
+   slice could settle from documentation alone; needs a live Zoho source.
+2. **`BUZON-ALERTA-CONSOLE-LINE-1`** (named by `BUZON-ALERTA-AUTH-1`, unchanged): a console line surfacing a
+   source's own alert in the admin UI -- cross-repo, outside this repository's own `touches:`.
+3. **cuenta-ui half (`-3`)** (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): showing
+   `fuente_conectada_id` in Cuenta's own UI -- a separate repository's own work.
+4. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
+   anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
+   contract question, not investigated by this slice either.
