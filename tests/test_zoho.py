@@ -23,11 +23,19 @@ def _epoch_ms(momento: datetime.datetime) -> str:
     return str(int(momento.timestamp() * 1000))
 
 
+def _envoltura(data: object, *, codigo: int = 200, descripcion: str = "success") -> dict:
+    """Zoho's own documented response envelope: `{"status": {"code": ...,
+    "description": ...}, "data": ...}` for every response, success or
+    failure (zoho.com/mail/help/api)."""
+    return {"status": {"code": codigo, "description": descripcion}, "data": data}
+
+
 def _fila_mensaje(
     id_: str,
     *,
     carpeta: str = "f1",
     remitente: str = "a@b.com",
+    nombre_remitente: str = "Alguien",
     asunto: str | None = "hola",
     fecha: datetime.datetime = _DESDE + datetime.timedelta(hours=10),
     tiene_adjuntos: bool = False,
@@ -37,13 +45,17 @@ def _fila_mensaje(
         "folderId": carpeta,
         "receivedTime": _epoch_ms(fecha),
         "subject": asunto,
-        "sender": remitente,
-        "hasAttachment": tiene_adjuntos,
+        # `sender` is a DISPLAY NAME (Zoho's own docs sample); the address
+        # is `fromAddress`.
+        "sender": nombre_remitente,
+        "fromAddress": remitente,
+        # Documented as the STRING "0"/"1", never a real boolean.
+        "hasAttachment": "1" if tiene_adjuntos else "0",
     }
 
 
 def _respuesta_cuentas(account_id: str = _ACCOUNT_ID) -> httpx.Response:
-    return httpx.Response(200, json={"data": [{"accountId": account_id}]})
+    return httpx.Response(200, json=_envoltura([{"accountId": account_id}]))
 
 
 def _cliente_con(handler, *, servidor_cuentas: str = "https://accounts.zoho.eu") -> ZohoMailClient:
@@ -81,7 +93,7 @@ def test_una_fuente_eu_pega_al_host_eu_nunca_al_default() -> None:
         capturadas.append(request)
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
-        return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json=_envoltura([]))
 
     cliente = _cliente_con(handler, servidor_cuentas="https://accounts.zoho.eu")
     list(cliente.listar_mensajes(_DESDE))
@@ -98,7 +110,7 @@ def test_una_fuente_com_pega_al_host_com() -> None:
         capturadas.append(request)
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
-        return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json=_envoltura([]))
 
     cliente = _cliente_con(handler, servidor_cuentas="https://accounts.zoho.com")
     list(cliente.listar_mensajes(_DESDE))
@@ -120,7 +132,7 @@ def test_usa_el_encabezado_zoho_oauthtoken() -> None:
         capturadas.append(request)
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
-        return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json=_envoltura([]))
 
     cliente = _cliente_con(handler)
     list(cliente.listar_mensajes(_DESDE))
@@ -142,8 +154,8 @@ def test_todas_las_llamadas_a_zoho_son_get() -> None:
         if request.url.path.endswith("/attachmentinfo"):
             return httpx.Response(
                 200,
-                json={
-                    "data": [
+                json=_envoltura(
+                    [
                         {
                             "attachmentId": "a1",
                             "attachmentName": "factura.pdf",
@@ -151,12 +163,12 @@ def test_todas_las_llamadas_a_zoho_son_get() -> None:
                             "isInline": False,
                         }
                     ]
-                },
+                ),
             )
         if request.url.path.endswith("/content"):
-            return httpx.Response(200, json={"data": {"content": "<p>hola</p>"}})
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
         if request.url.path.endswith("/messages/view"):
-            return httpx.Response(200, json={"data": [_fila_mensaje("m1", tiene_adjuntos=True)]})
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", tiene_adjuntos=True)]))
         raise AssertionError(f"unexpected path {request.url.path}")
 
     cliente = _cliente_con(handler)
@@ -170,7 +182,7 @@ def test_todas_las_llamadas_a_zoho_son_get() -> None:
 
 
 def test_el_cliente_usa_el_timeout_explicito_compartido() -> None:
-    cliente = _cliente_con(lambda request: httpx.Response(200, json={"data": []}))
+    cliente = _cliente_con(lambda request: httpx.Response(200, json=_envoltura([])))
     try:
         assert cliente._cliente.timeout == temporizadores.TIMEOUT_HTTPX
     finally:
@@ -187,7 +199,7 @@ def test_listar_mensajes_simple() -> None:
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
         return httpx.Response(
-            200, json={"data": [_fila_mensaje("m1", remitente="carlos@zoho.eu", asunto="hola")]}
+            200, json=_envoltura([_fila_mensaje("m1", remitente="carlos@zoho.eu", asunto="hola")])
         )
 
     cliente = _cliente_con(handler)
@@ -203,6 +215,102 @@ def test_listar_mensajes_simple() -> None:
     assert mensajes[0].tiene_adjuntos is False
 
 
+def test_remitente_viene_de_fromaddress_nunca_del_nombre_de_sender() -> None:
+    """The docs' own sample row: `sender` is a bare display name
+    ("rebecca") with no address in it at all -- `fromAddress` is the only
+    field that carries the address. This is the defect this slice fixes:
+    before, `parseaddr("rebecca")` yielded an empty address."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    {
+                        "messageId": "m1",
+                        "folderId": "f1",
+                        "receivedTime": _epoch_ms(_DESDE + datetime.timedelta(hours=1)),
+                        "subject": "hola",
+                        "sender": "rebecca",
+                        "fromAddress": "rebecca@zylker.com",
+                        "hasAttachment": "0",
+                    }
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert mensajes[0].remitente == "rebecca@zylker.com"
+
+
+def test_fromaddress_codificado_como_entidad_html_se_decodifica() -> None:
+    """Zoho's own docs show at least one address-shaped field (`toAddress`)
+    HTML-entity encoded; this client decodes every address field it reads
+    through `html.unescape` in case `fromAddress` ever comes the same
+    way."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    {
+                        "messageId": "m1",
+                        "folderId": "f1",
+                        "receivedTime": _epoch_ms(_DESDE + datetime.timedelta(hours=1)),
+                        "subject": "hola",
+                        "sender": "rebecca",
+                        "fromAddress": "&quot;rebecca&quot;&lt;rebecca@zylker.com&gt;",
+                        "hasAttachment": "0",
+                    }
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert mensajes[0].remitente == "rebecca@zylker.com"
+
+
+def test_hasattachment_cadena_cero_no_es_verdadero() -> None:
+    """`hasAttachment` is documented as the STRING `"0"`/`"1"` -- a naive
+    `bool("0")` is `True` in Python, which was the bug: every message
+    would have read as having an attachment."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", tiene_adjuntos=False)]))
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert mensajes[0].tiene_adjuntos is False
+
+
+def test_hasattachment_cadena_uno_es_verdadero() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", tiene_adjuntos=True)]))
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert mensajes[0].tiene_adjuntos is True
+
+
 def test_listar_pagina_por_start_y_limit() -> None:
     llamadas: list[httpx.Request] = []
 
@@ -214,9 +322,9 @@ def test_listar_pagina_por_start_y_limit() -> None:
         if inicio == "1":
             # A full page (50 rows) -- paging must continue.
             filas = [_fila_mensaje(f"m{i}") for i in range(50)]
-            return httpx.Response(200, json={"data": filas})
+            return httpx.Response(200, json=_envoltura(filas))
         assert inicio == "51"
-        return httpx.Response(200, json={"data": [_fila_mensaje("m50")]})
+        return httpx.Response(200, json=_envoltura([_fila_mensaje("m50")]))
 
     cliente = _cliente_con(handler)
     mensajes = list(cliente.listar_mensajes(_DESDE))
@@ -228,18 +336,70 @@ def test_listar_pagina_por_start_y_limit() -> None:
     assert all(r.url.params["limit"] == "50" for r in peticiones_lista)
 
 
+def test_listar_pide_orden_por_fecha_descendente_explicitamente() -> None:
+    """Closes `BUZON-ZOHO-SORT-ORDER-CONFIRM-1`: Zoho's docs confirm
+    `sortorder=false` (descending, newest first) is the default, but this
+    client requests it explicitly rather than relying on an undocumented
+    default."""
+    llamadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request)
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(200, json=_envoltura([]))
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    peticiones_lista = [r for r in llamadas if r.url.path.endswith("/messages/view")]
+    assert peticiones_lista
+    assert all(r.url.params["sortBy"] == "date" for r in peticiones_lista)
+    assert all(r.url.params["sortorder"] == "false" for r in peticiones_lista)
+
+
+def test_listar_detiene_la_paginacion_en_la_primera_fila_mas_vieja() -> None:
+    """With the documented newest-first default confirmed, a page shorter
+    than `limit` is never reached: the first old row stops the whole
+    pass, and no second page is ever requested."""
+    llamadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request)
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        # A FULL page (50 rows) whose LAST row is already older than
+        # `desde` -- if paging did not stop early, a second page would be
+        # requested next.
+        filas = [_fila_mensaje(f"m{i}", fecha=_DESDE + datetime.timedelta(hours=1)) for i in range(49)]
+        filas.append(_fila_mensaje("viejo", fecha=_DESDE - datetime.timedelta(hours=1)))
+        return httpx.Response(200, json=_envoltura(filas))
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert len(mensajes) == 49
+    assert all(m.id != "viejo" for m in mensajes)
+    peticiones_lista = [r for r in llamadas if r.url.path.endswith("/messages/view")]
+    assert len(peticiones_lista) == 1
+
+
 def test_mensaje_anterior_a_desde_se_filtra() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
+        # Newest-first (the documented default this client now requests)
+        # -- "nuevo" ahead of "viejo".
         return httpx.Response(
             200,
-            json={
-                "data": [
-                    _fila_mensaje("viejo", fecha=_DESDE - datetime.timedelta(hours=1)),
+            json=_envoltura(
+                [
                     _fila_mensaje("nuevo", fecha=_DESDE + datetime.timedelta(hours=1)),
+                    _fila_mensaje("viejo", fecha=_DESDE - datetime.timedelta(hours=1)),
                 ]
-            },
+            ),
         )
 
     cliente = _cliente_con(handler)
@@ -255,12 +415,12 @@ def test_fila_malformada_se_omite_y_se_cuenta_sin_matar_las_demas() -> None:
             return _respuesta_cuentas()
         return httpx.Response(
             200,
-            json={
-                "data": [
+            json=_envoltura(
+                [
                     {"folderId": "f1", "receivedTime": _epoch_ms(_DESDE), "subject": "sin-id"},
                     _fila_mensaje("bueno"),
                 ]
-            },
+            ),
         )
 
     cliente = _cliente_con(handler)
@@ -297,6 +457,45 @@ def test_listar_500_lanza_error_transitorio() -> None:
     assert excinfo.value.motivo == "zoho listar http=500"
 
 
+def test_listar_envoltura_con_codigo_400_lanza_error_transitorio() -> None:
+    """HTTP 200 can still carry a failing Zoho envelope -- confirmed by the
+    docs' own failure shape, `{"status": {"code": 400, "description":
+    "Invalid Input"}, "data": {"moreInfo": "..."}}`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json={
+                "status": {"code": 400, "description": "Invalid Input"},
+                "data": {"moreInfo": "folderId is invalid"},
+            },
+        )
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(ZohoErrorTransitorio) as excinfo:
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert excinfo.value.motivo == "zoho listar http=400"
+
+
+def test_listar_envoltura_con_codigo_401_lanza_error_de_autenticacion() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json={"status": {"code": 401, "description": "Unauthorized"}, "data": {}},
+        )
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(ZohoAutenticacionError) as excinfo:
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert excinfo.value.motivo == "zoho listar http=401"
+
+
 def test_error_de_transporte_lanza_error_transitorio_con_la_clase() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no se pudo conectar")
@@ -318,12 +517,12 @@ def test_listar_adjuntos_metadata() -> None:
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
         if request.url.path.endswith("/messages/view"):
-            return httpx.Response(200, json={"data": [_fila_mensaje("m1", carpeta="f9")]})
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
         assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/attachmentinfo"
         return httpx.Response(
             200,
-            json={
-                "data": [
+            json=_envoltura(
+                [
                     {
                         "attachmentId": "a1",
                         "attachmentName": "factura.pdf",
@@ -331,7 +530,7 @@ def test_listar_adjuntos_metadata() -> None:
                         "isInline": False,
                     }
                 ]
-            },
+            ),
         )
 
     cliente = _cliente_con(handler)
@@ -349,10 +548,10 @@ def test_obtener_mensaje_completo_descarga_el_adjunto() -> None:
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
         if request.url.path.endswith("/messages/view"):
-            return httpx.Response(200, json={"data": [_fila_mensaje("m1", carpeta="f9")]})
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
         if request.url.path.endswith("/content"):
             assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/content"
-            return httpx.Response(200, json={"data": {"content": "<p>hola</p>"}})
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
         assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/attachments/a1"
         return httpx.Response(200, content=b"%PDF-contenido")
 
@@ -373,9 +572,9 @@ def test_adjunto_en_linea_no_se_descarga() -> None:
         if request.url.path == "/api/accounts":
             return _respuesta_cuentas()
         if request.url.path.endswith("/messages/view"):
-            return httpx.Response(200, json={"data": [_fila_mensaje("m1")]})
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1")]))
         if request.url.path.endswith("/content"):
-            return httpx.Response(200, json={"data": {"content": ""}})
+            return httpx.Response(200, json=_envoltura({"content": ""}))
         raise AssertionError("no attachment call expected for an inline attachment")
 
     cliente = _cliente_con(handler)
