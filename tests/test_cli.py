@@ -1789,6 +1789,94 @@ def test_fuente_de_cuenta_revocada_se_marca_inactiva_y_deja_de_ejecutarse(
     assert (tmp_path / "fuentes" / "cuenta-abc123" / "reglas.json").is_file()
 
 
+def test_fuente_zoho_sin_servidor_cuentas_se_marca_inactiva_y_no_se_ejecuta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BUZON-ZOHO-REST-1 -- Cuenta Duna has not yet learned a data centre
+    for this Zoho mailbox (`servidor_cuentas is None`): it is flagged for
+    reconnection, exactly like a revoked source, on the FIRST pull that
+    sees it -- never read against a guessed host."""
+    from duna_buzon.fuentes import cargar_fuente
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta(tmp_path)
+    _escribir_reglas_vacias_en(tmp_path / "fuentes" / "cuenta-zoho1")
+
+    fuente_cuenta = FuenteCuenta(
+        id="zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        access_token="token-zoho",
+        expira_en_segundos=3600,
+        servidor_cuentas=None,
+        dominio_api=None,
+    )
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_cuenta]))
+
+    llamadas_ejecutadas: list[str] = []
+
+    def _nunca_construir_proveedor(*args, **kwargs):
+        llamadas_ejecutadas.append("llamado")
+        raise AssertionError("a reconnect-flagged Zoho source must never build a provider")
+
+    monkeypatch.setattr(cli, "construir_proveedor", _nunca_construir_proveedor)
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 1  # no active sources at all
+    assert not llamadas_ejecutadas
+
+    fuente = cargar_fuente(str(tmp_path), "cuenta-zoho1")
+    assert fuente.proveedor == "zoho"
+    assert fuente.activa is False
+    assert fuente.servidor_cuentas is None
+
+
+def test_fuente_zoho_con_servidor_cuentas_eu_se_ejecuta_activa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.fuentes import cargar_fuente
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta(tmp_path)
+    _escribir_reglas_vacias_en(tmp_path / "fuentes" / "cuenta-zoho1")
+
+    fuente_cuenta = FuenteCuenta(
+        id="zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        access_token="token-zoho-secreto",
+        expira_en_segundos=3600,
+        servidor_cuentas="https://accounts.zoho.eu",
+        dominio_api="https://www.zohoapis.eu",
+    )
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_cuenta]))
+
+    tokens_vistos: list[str] = []
+
+    def falso_construir_proveedor(fuente, token, cursor_proveedor_inicial=None):
+        tokens_vistos.append(token)
+        assert fuente.servidor_cuentas == "https://accounts.zoho.eu"
+        return _ProveedorFalso()
+
+    monkeypatch.setattr(cli, "construir_proveedor", falso_construir_proveedor)
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=4))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert "fuente=cuenta-zoho1 vistos=4" in salida.out
+    assert tokens_vistos == ["token-zoho-secreto"]
+
+    fuente = cargar_fuente(str(tmp_path), "cuenta-zoho1")
+    assert fuente.proveedor == "zoho"
+    assert fuente.activa is True
+    assert fuente.servidor_cuentas == "https://accounts.zoho.eu"
+    assert fuente.dominio_api == "https://www.zohoapis.eu"
+
+
 def test_fuente_de_cuenta_reconectada_reanuda_el_cursor_existente(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -74,6 +74,67 @@ def test_pull_exitoso_devuelve_las_fuentes() -> None:
     ]
 
 
+def test_pull_fuente_zoho_trae_servidor_cuentas_y_dominio_api() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "fuentes": [
+                    {
+                        "id": "zoho1",
+                        "proveedor": "zoho",
+                        "direccion": "persona@zoho.eu",
+                        "access_token": "token-zoho",
+                        "expira_en_segundos": 3600,
+                        "servidor_cuentas": "https://accounts.zoho.eu",
+                        "dominio_api": "https://www.zohoapis.eu",
+                    }
+                ]
+            },
+        )
+
+    cliente = _cliente_con(handler)
+    fuentes = cliente.listar_fuentes()
+    cliente.cerrar()
+
+    assert fuentes == [
+        FuenteCuenta(
+            id="zoho1",
+            proveedor="zoho",
+            direccion="persona@zoho.eu",
+            access_token="token-zoho",
+            expira_en_segundos=3600,
+            servidor_cuentas="https://accounts.zoho.eu",
+            dominio_api="https://www.zohoapis.eu",
+        )
+    ]
+
+
+def test_pull_fuente_google_sin_servidor_cuentas_queda_nulo() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "fuentes": [
+                    {
+                        "id": "abc123",
+                        "proveedor": "google",
+                        "direccion": "carlos@gmail.com",
+                        "access_token": "token-fresco",
+                        "expira_en_segundos": 3600,
+                    }
+                ]
+            },
+        )
+
+    cliente = _cliente_con(handler)
+    fuentes = cliente.listar_fuentes()
+    cliente.cerrar()
+
+    assert fuentes[0].servidor_cuentas is None
+    assert fuentes[0].dominio_api is None
+
+
 def test_pull_lista_vacia_no_es_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"fuentes": []})

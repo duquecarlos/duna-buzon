@@ -10,6 +10,9 @@
   token -- NEVER the refresh token, and this client never writes it anywhere:
   `CuentaClient.listar_fuentes` returns it in memory only, for the one
   `sincronizar` pass that pulled it (`cli.py`'s own job to never persist it).
+  A Zoho row also carries `servidor_cuentas`/`dominio_api`
+  (`CUENTA-FUENTES-ZOHO-UNO-CLIC-1`, additive; `BUZON-ZOHO-REST-1` reads
+  them) -- `null` for every Google/Microsoft row, always.
 
 - `enviar_estado` -- ONE push per sync pass of the FULL current set of this
   person's own mailbox sources (local and Cuenta-sourced alike):
@@ -44,14 +47,14 @@ from duna_buzon import registro, temporizadores
 RUTA_SERVICIO_FUENTES = "/servicio/fuentes/{sub}"
 RUTA_SERVICIO_ESTADO = "/servicio/buzon/estado/{sub}"
 
-ProveedorCuenta = Literal["google", "microsoft"]
+ProveedorCuenta = Literal["google", "microsoft", "zoho"]
 
-# The wire's own `proveedor` enum (`buzon-estado-a-cuenta-v1.md`) is a
-# superset of what THIS connector's own `fuentes.FuenteConfig.proveedor`
-# ever holds ("microsoft", "imap", "google") -- it also names "zoho" for
-# other connectors Cuenta Duna may have. This connector never emits
-# "zoho": an `imap` source stays "imap" on the wire, whatever mailbox
-# provider it happens to be hosted on.
+# The wire's own `proveedor` enum (`buzon-estado-a-cuenta-v1.md`) matches
+# every value `fuentes.FuenteConfig.proveedor` can hold ("microsoft",
+# "imap", "google", "zoho" -- BUZON-ZOHO-REST-1 added the last one). This
+# connector emits exactly that value for every source's own heartbeat --
+# an `imap` source stays "imap" on the wire, whatever mailbox provider it
+# happens to be hosted on, and a Zoho source now genuinely emits "zoho".
 ProveedorEstadoWire = Literal["microsoft", "google", "zoho", "imap"]
 OrigenEstadoWire = Literal["cuenta", "buzon"]
 AlertaEstadoWire = Literal["reingreso_requerido", "error"]
@@ -98,6 +101,15 @@ class FuenteCuenta:
     direccion: str
     access_token: str
     expira_en_segundos: int
+    # BUZON-ZOHO-REST-1 (`CUENTA-FUENTES-ZOHO-UNO-CLIC-1`, additive) --
+    # `null` for every Google/Microsoft row, always. For a Zoho row, the
+    # exact pair Cuenta Duna stored on it at connection time:
+    # `servidor_cuentas` is that mailbox's own OAuth accounts server
+    # (Zoho's own `accounts-server`), `dominio_api` is Zoho's own
+    # `api_domain`. `zoho.py` derives the Mail API host from
+    # `servidor_cuentas` alone -- see its own docstring for why.
+    servidor_cuentas: str | None = None
+    dominio_api: str | None = None
 
 
 def _fuente_cuenta_desde_json(fila: dict) -> FuenteCuenta:
@@ -107,6 +119,8 @@ def _fuente_cuenta_desde_json(fila: dict) -> FuenteCuenta:
         direccion=str(fila["direccion"]),
         access_token=str(fila["access_token"]),
         expira_en_segundos=int(fila["expira_en_segundos"]),
+        servidor_cuentas=fila.get("servidor_cuentas"),
+        dominio_api=fila.get("dominio_api"),
     )
 
 
