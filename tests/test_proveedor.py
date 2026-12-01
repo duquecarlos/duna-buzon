@@ -7,6 +7,7 @@ from duna_buzon.fuentes import FuenteConfig
 from duna_buzon.gmail import GmailClient
 from duna_buzon.graph import GraphClient
 from duna_buzon.proveedor import Proveedor, ProveedorDesconocidoError, construir_proveedor
+from duna_buzon.zoho import ZohoMailClient
 
 
 def _fuente(**over) -> FuenteConfig:
@@ -88,3 +89,41 @@ def test_gmail_client_satisface_el_protocolo_estructuralmente() -> None:
     proveedor = construir_proveedor(fuente, "token-cuenta")
     assert isinstance(proveedor, Proveedor)
     proveedor.cerrar()
+
+
+def test_zoho_construye_un_zoho_mail_client() -> None:
+    fuente = _fuente(
+        id="cuenta-zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        origen="cuenta",
+        servidor_cuentas="https://accounts.zoho.eu",
+        dominio_api="https://www.zohoapis.eu",
+    )
+    proveedor = construir_proveedor(fuente, "token-cuenta")
+    assert isinstance(proveedor, ZohoMailClient)
+    proveedor.cerrar()
+
+
+def test_zoho_mail_client_satisface_el_protocolo_estructuralmente() -> None:
+    fuente = _fuente(
+        id="cuenta-zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        origen="cuenta",
+        servidor_cuentas="https://accounts.zoho.eu",
+    )
+    proveedor = construir_proveedor(fuente, "token-cuenta")
+    assert isinstance(proveedor, Proveedor)
+    proveedor.cerrar()
+
+
+def test_zoho_sin_servidor_cuentas_nunca_construye_un_cliente() -> None:
+    # `cli.py`'s own `_pull_fuentes_cuenta` never hands a token to a Zoho
+    # source with no `servidor_cuentas` -- this assert is the last-resort
+    # guard against ever reading one against a guessed host.
+    fuente = _fuente(
+        id="cuenta-zoho1", proveedor="zoho", direccion="persona@zoho.eu", origen="cuenta"
+    )
+    with pytest.raises(AssertionError):
+        construir_proveedor(fuente, "token-cuenta")

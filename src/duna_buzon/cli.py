@@ -652,7 +652,15 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     for pullada in fuentes_pulladas:
         id_fuente = modulo_fuentes.id_fuente_cuenta(pullada.id)
         presentes.add(id_fuente)
-        tokens[id_fuente] = pullada.access_token
+        # BUZON-ZOHO-REST-1 -- a Zoho source whose `servidor_cuentas` Cuenta
+        # Duna has not learned (`None`) is NEVER read against a guessed
+        # host: saved inactive instead, exactly like a source Cuenta Duna
+        # no longer returns at all, so the existing `reingreso_requerido`
+        # alert (`_estado_wire_para`, below) already covers it and it
+        # simply does not run this pass.
+        activa = not (pullada.proveedor == "zoho" and pullada.servidor_cuentas is None)
+        if activa:
+            tokens[id_fuente] = pullada.access_token
         modulo_fuentes.guardar_fuente(
             config.directorio_datos,
             FuenteConfig(
@@ -661,9 +669,11 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
                 direccion=pullada.direccion,
                 etiqueta=pullada.direccion,
                 token_finanzas_ref=config.cuenta_sub,
-                activa=True,
+                activa=activa,
                 origen="cuenta",
                 id_fuente_conectada=pullada.id,
+                servidor_cuentas=pullada.servidor_cuentas,
+                dominio_api=pullada.dominio_api,
             ),
         )
 

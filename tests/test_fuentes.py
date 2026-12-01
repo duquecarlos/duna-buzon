@@ -126,6 +126,92 @@ def test_id_fuente_conectada_efectiva_es_nula_para_una_fuente_local() -> None:
     assert id_fuente_conectada_efectiva(_fuente()) is None
 
 
+# ---------------------------------------------------------------------------
+# `servidor_cuentas`/`dominio_api` and the "zoho" provider (BUZON-ZOHO-REST-1)
+# ---------------------------------------------------------------------------
+
+
+def test_servidor_cuentas_y_dominio_api_por_defecto_son_nulos() -> None:
+    assert _fuente().servidor_cuentas is None
+    assert _fuente().dominio_api is None
+
+
+def test_guardar_y_cargar_una_fuente_zoho_con_servidor_cuentas_ida_y_vuelta(tmp_path: Path) -> None:
+    fuente_zoho = _fuente(
+        id="cuenta-zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        origen="cuenta",
+        servidor_cuentas="https://accounts.zoho.eu",
+        dominio_api="https://www.zohoapis.eu",
+    )
+    guardar_fuente(str(tmp_path), fuente_zoho)
+    assert cargar_fuente(str(tmp_path), "cuenta-zoho1") == fuente_zoho
+
+
+def test_fuente_json_sin_servidor_cuentas_se_lee_como_nulo(tmp_path: Path) -> None:
+    # Every `fuente.json` written before this slice never had these keys at
+    # all -- and every Google/Microsoft/IMAP source never gets them either.
+    ruta = tmp_path / "fuentes" / "hotmail-carlos"
+    ruta.mkdir(parents=True)
+    (ruta / "fuente.json").write_text(
+        json.dumps(
+            {
+                "proveedor": "microsoft",
+                "direccion": "carlos@hotmail.com",
+                "etiqueta": "Hotmail",
+                "token_finanzas_ref": "carlos",
+                "activa": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    assert fuente.servidor_cuentas is None
+    assert fuente.dominio_api is None
+
+
+def test_cargar_fuente_zoho_con_servidor_cuentas_invalido_se_rechaza(tmp_path: Path) -> None:
+    ruta = tmp_path / "fuentes" / "cuenta-zoho1"
+    ruta.mkdir(parents=True)
+    (ruta / "fuente.json").write_text(
+        json.dumps(
+            {
+                "proveedor": "zoho",
+                "direccion": "persona@zoho.eu",
+                "etiqueta": "x",
+                "token_finanzas_ref": "carlos",
+                "activa": True,
+                "origen": "cuenta",
+                "servidor_cuentas": 12345,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FuenteInvalidaError):
+        cargar_fuente(str(tmp_path), "cuenta-zoho1")
+
+
+def test_cargar_fuente_zoho_con_origen_local_se_rechaza(tmp_path: Path) -> None:
+    ruta = tmp_path / "fuentes" / "rara"
+    ruta.mkdir(parents=True)
+    (ruta / "fuente.json").write_text(
+        json.dumps(
+            {
+                "proveedor": "zoho",
+                "direccion": "a@b.com",
+                "etiqueta": "x",
+                "token_finanzas_ref": "carlos",
+                "activa": True,
+                "origen": "local",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FuenteInvalidaError):
+        cargar_fuente(str(tmp_path), "rara")
+
+
 def test_cargar_fuente_origen_desconocido_se_rechaza(tmp_path: Path) -> None:
     ruta = tmp_path / "fuentes" / "rara"
     ruta.mkdir(parents=True)

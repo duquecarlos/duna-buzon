@@ -20,10 +20,11 @@ every `sincronizar` pass (`cli.py`'s own `_pull_fuentes_cuenta`, against
 `cuenta.py`) -- such a source has NO `credencial.bin` at all, since its
 token is never written to disk, and its `fuente.json` is rewritten on every
 successful pull rather than written once by `agregar-fuente`. Only
-`"microsoft"` and `"google"` can ever be `origen="cuenta"` (the two
-providers Cuenta Duna's own wire names); only `"microsoft"` and `"imap"`
-can be `origen="local"` -- Carlos never signs this connector into a Google
-account directly, only through Cuenta Duna's OAuth.
+`"microsoft"`, `"google"` and `"zoho"` (BUZON-ZOHO-REST-1) can ever be
+`origen="cuenta"` (the providers Cuenta Duna's own wire names); only
+`"microsoft"` and `"imap"` can be `origen="local"` -- Carlos never signs
+this connector into a Google or Zoho account directly, only through
+Cuenta Duna's OAuth.
 
 `carpetas` (`BUZON-IMAP-CARPETAS-INCLUIDAS-1`) narrows which folders an `imap`
 source reads to a named allow-list, for the shared-mailbox case: a Zoho
@@ -65,12 +66,15 @@ NOMBRE_ARCHIVO_CREDENCIAL = "credencial.bin"
 
 # "imap" is any generic IMAP mailbox (legal@duna.solutions on Zoho today);
 # "google" is Gmail, reached ONLY through a Cuenta Duna-pulled token
-# (origen="cuenta", never a local sign-in) -- the field accepts only these
-# three spellings so a typo in a hand-edited fuente.json is caught here,
-# not three steps later as "unknown provider".
-ProveedorId = Literal["microsoft", "imap", "google"]
-_PROVEEDORES_VALIDOS = frozenset({"microsoft", "imap", "google"})
-_PROVEEDORES_CUENTA = frozenset({"microsoft", "google"})
+# (origen="cuenta", never a local sign-in); "zoho" (BUZON-ZOHO-REST-1) is a
+# Zoho Mail source, read through its own REST API (`zoho.py`) -- also only
+# ever `origen="cuenta"`, since Cuenta Duna is the only thing that ever
+# connects one. The field accepts only these four spellings so a typo in a
+# hand-edited fuente.json is caught here, not three steps later as "unknown
+# provider".
+ProveedorId = Literal["microsoft", "imap", "google", "zoho"]
+_PROVEEDORES_VALIDOS = frozenset({"microsoft", "imap", "google", "zoho"})
+_PROVEEDORES_CUENTA = frozenset({"microsoft", "google", "zoho"})
 _PROVEEDORES_LOCAL = frozenset({"microsoft", "imap"})
 
 OrigenFuente = Literal["local", "cuenta"]
@@ -117,6 +121,20 @@ class FuenteConfig:
     # before this slice -- `id_fuente_conectada_efectiva` below recovers that
     # case from the `cuenta-` prefix `id_fuente_cuenta` itself writes.
     id_fuente_conectada: str | None = None
+    # BUZON-ZOHO-REST-1 -- only ever set for `proveedor == "zoho"`, the exact
+    # pair Cuenta Duna stored on this mailbox's row at connection time
+    # (`GET /servicio/fuentes/{sub}`'s own `servidor_cuentas`/`dominio_api`,
+    # additive): `servidor_cuentas` is that mailbox's own OAuth accounts
+    # server (Zoho's own `accounts-server`), from which `zoho.py` derives
+    # the REGIONAL Mail API host this provider reads from -- never a
+    # guessed default host. `dominio_api` is Zoho's own `api_domain`;
+    # parsed and stored but NOT used to build the Mail API host (see
+    # `zoho.py`'s own docstring). `None` for every Google/Microsoft/IMAP
+    # source, always, and also `None` for a Zoho source Cuenta Duna has not
+    # yet learned a data centre for -- `_pull_fuentes_cuenta` (`cli.py`)
+    # flags that case for reconnection rather than ever reading it.
+    servidor_cuentas: str | None = None
+    dominio_api: str | None = None
 
     @property
     def etiqueta_registro(self) -> str:
@@ -219,6 +237,20 @@ def _fuente_desde_json(id_fuente: str, datos: dict) -> FuenteConfig:
             f"{id_fuente_conectada!r}"
         )
 
+    # BUZON-ZOHO-REST-1 -- absent (== null) on every `fuente.json` written
+    # before this slice, and `null` by invariant for every Google/Microsoft/
+    # IMAP source, always.
+    servidor_cuentas = datos.get("servidor_cuentas")
+    if servidor_cuentas is not None and not isinstance(servidor_cuentas, str):
+        raise FuenteInvalidaError(
+            f"fuente.json for {id_fuente!r} names an invalid servidor_cuentas: {servidor_cuentas!r}"
+        )
+    dominio_api = datos.get("dominio_api")
+    if dominio_api is not None and not isinstance(dominio_api, str):
+        raise FuenteInvalidaError(
+            f"fuente.json for {id_fuente!r} names an invalid dominio_api: {dominio_api!r}"
+        )
+
     return FuenteConfig(
         id=id_fuente,
         proveedor=proveedor,
@@ -231,6 +263,8 @@ def _fuente_desde_json(id_fuente: str, datos: dict) -> FuenteConfig:
         origen=origen,
         carpetas=carpetas,
         id_fuente_conectada=id_fuente_conectada,
+        servidor_cuentas=servidor_cuentas,
+        dominio_api=dominio_api,
     )
 
 
@@ -259,6 +293,8 @@ def _contenido_fuente_json(fuente: FuenteConfig) -> bytes:
             "origen": fuente.origen,
             "carpetas": list(fuente.carpetas) if fuente.carpetas is not None else None,
             "id_fuente_conectada": fuente.id_fuente_conectada,
+            "servidor_cuentas": fuente.servidor_cuentas,
+            "dominio_api": fuente.dominio_api,
         }
     ).encode("utf-8")
 
