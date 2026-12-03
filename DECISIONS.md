@@ -7382,3 +7382,165 @@ already-proven choice and the spec explicitly allowed either.
 ### Open follow-ups
 
 None raised by this slice.
+
+## BUZON-CLI-PER-SOURCE-CATCHALL-1 -- `comando_sincronizar`'s own per-source loop gets the boundary its docstring already promised (2026-12-03)
+
+### Why
+
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`'s own follow-up 2 (this file, above): that sweep put a
+catch-all boundary around each MESSAGE inside a pass (`ejecutar_pasada`/`ejecutar_pasada_reenvio`), but
+`cli.py`'s `comando_sincronizar` loop over active sources had none of its own around
+`_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` -- a DIFFERENT, broader boundary (auth, rules-
+loading and cursor I/O were already covered inside those two functions; anything else -- a cursor read
+that raises something nobody named, a token-cache read, building the provider -- was not) than the one
+that sweep closed. `_ejecutar_una_fuente`'s own docstring already claims "one source's trouble never
+stops another's" without this being fully true for every possible failure. Carlos's bank mail arrives
+through these sources. Dispatched under `ORCH-CARLOS-DELEGATES-TIER-1-1`; the spec's own approval reason:
+"Makes an already-documented guarantee true; reversible."
+
+### What changed
+
+`cli.py`'s `comando_sincronizar`: the `for fuente in activas:` loop's own call to
+`_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` (and the `tokens_cuenta` lookup immediately before
+it) is now wrapped in its own `try`/`except Exception`. On anything neither of those two functions already
+turned into a clean stop, the new `_fallo_inesperado_fuente(directorio, exc)` helper writes exactly the
+same shape every other stop reason already gets: one `estado.json` line (`registro.linea_resumen` with
+`Contadores()`, all zero), one `historial.jsonl` entry via the existing `_agregar_historial` with
+`leyo_buzon=False`, and a motivo of `f"{PREFIJO_ERROR_INESPERADO}{type(exc).__name__}"` -- the exception's
+own CLASS name, never its `str()`, which could carry an address or any other piece of this pass's own
+data. The loop then continues to the next source with `fue_fallo_auth=False` (this is never an auth
+failure -- a token was never involved, or the auth path already turned it into its own stop before this
+boundary could ever see it). `KeyboardInterrupt`/`SystemExit` are `BaseException`, never `Exception`, so a
+bare `except Exception` lets them through unchanged -- the run still stops on either, exactly as before.
+
+`PREFIJO_ERROR_INESPERADO = "error inesperado="` is a new module constant, deliberately NOT added to
+`_PREFIJOS_PASADA_SIN_LECTURA` (that list's own docstring calls it closed, read-only, since
+`BUZON-ESTADO-REAL-2` made `leyo_buzon` a persisted field rather than something inferred from a prefix) --
+this new stop reason sets `leyo_buzon=False` directly at its one call site instead, the same way every
+stop reason added after `BUZON-ESTADO-REAL-2` already does.
+
+**The heartbeat (build instruction 2):** `_estado_wire_para` gained one more `elif`, after the existing
+`reingreso_requerido` checks (so the two never fire together: the new boundary only fires for an exception
+neither `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio` already turned into an auth marker) --
+when this source's MOST RECENT retained `historial.jsonl` entry has `leyo_buzon=False` and an `errors`
+value starting with `PREFIJO_ERROR_INESPERADO`, the wire's `alerta` is `"error"`: the contract's OTHER
+`AlertaEstadoWire` member (`cuenta.py:92`, `AlertaEstadoWire = Literal["reingreso_requerido", "error"]`),
+named by the contract since before this slice but never actually sent by this connector until now. A
+`reglas error=...`/`r2 error=no_configurado` stop (already-named, already-handled failures) does not start
+with this new prefix, so neither gains an alerta it did not already have -- this elif is additive, never a
+behavior change for any stop reason that existed before this slice.
+
+**The exit code (build instruction 3):** unchanged, and deliberately so -- `comando_sincronizar` already
+returns `1` whenever ANY source's own `motivo` is not `None` (`algun_fallo = True` is set in the same
+`if motivo is not None:` block every stop reason already goes through), and `_fallo_inesperado_fuente`'s
+own motivo is exactly that: not `None`. The host's `duna-buzon.timer`/alerting, which already keys off this
+exit code, needed no change to notice this new failure kind.
+
+No change to `Contadores`'s own shape, to any wire field's name or type, to `FuenteEstadoWire`'s own
+dataclass, or to Finanzas' own contract. `cli.py`'s own module docstring and `_estado_wire_para`'s own
+docstring are both extended (never rewritten) to name this new boundary and alerta value, matching this
+file's own convention for every slice before it.
+
+### Tests
+
+`tests/test_cli.py`, four new:
+
+`test_sincronizar_fallo_inesperado_en_una_fuente_no_detiene_las_demas` -- the build instruction's own
+scenario: two active sources, `_ejecutar_una_fuente` monkeypatched to raise an arbitrary, unclassified
+`ValueError` for the first (`fuente-rota`) and return a clean result for the second (`otra-fuente`). Both
+are seen in the SAME pass (`otra-fuente`'s own `vistos=3 reenviados=3` line prints); `fuente-rota`'s own
+`historial.jsonl` carries exactly one entry, `errors="error inesperado=ValueError"`, `leyo_buzon is False`
+-- and neither that entry's `errors` nor `estado.json`'s own text ever contains the exception's own message
+(`"algo nunca antes visto"`), only its class name. `comando_sincronizar` returns `1`.
+
+`test_sincronizar_fallo_inesperado_deja_sin_tocar_el_cursor` -- a single source whose `_ejecutar_una_fuente`
+raises before any cursor write could happen: `cursor.json` is simply never created, confirming the new
+boundary catches the exception BEFORE this source's own cursor is touched, never after -- nothing to roll
+back, because nothing was ever written.
+
+`test_estado_wire_para_fallo_inesperado_manda_alerta_error` -- a source whose latest retained pass carries
+`errors="error inesperado=RuntimeError"`, `leyo_buzon=False`, after an earlier successful one:
+`_estado_wire_para` returns `alerta="error"`, while `ultimo_paso_en`/`vistos` still report the earlier
+TRUE success (`BUZON-ESTADO-REAL-2`'s own fallback, unchanged and re-verified here).
+
+`test_estado_wire_para_fallo_inesperado_no_pisa_la_alerta_de_auth` -- the same unexpected-failure historial
+line, but with a LIVE auth marker also set: `reingreso_requerido` wins, confirming the new `elif`'s own
+placement after the existing auth checks actually holds, not just by construction.
+
+`_agregar_pasada_historial` (this test module's own helper) gained a `leyo_buzon: bool | None = None`
+keyword, so a test can construct a historial line with `leyo_buzon` set explicitly rather than only the
+legacy `None` every pre-existing call to it left implicit; every pre-existing call is unchanged (the new
+parameter defaults to the same value it always implicitly had).
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1035 tests collected in 3.90s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1024 passed, 11 skipped in 190.71s (0:03:10)
+
+1024 + 11 = 1035, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`d40118a` = `BUZON-DEPLOY-IMPRIME-SHA-1`'s own entry recorded 1020 passed + 11 skipped = 1031 collected):
+1035 - 1031 = 4 new collected and 1024 - 1020 = 4 new passed, matching the 4 new `def test_` functions
+above exactly -- no drift, 0 new skips, nothing pre-existing broke. Targeted run first, on the same tree,
+for a faster signal: `.venv/Scripts/python.exe -m pytest -q tests/test_cli.py` -- `182 passed`.
+
+### Tree identity
+
+Slice commit `7de068d7271e0837eec282058a01de395cdbf591` on `feat/buzon-cli-per-source-catchall-1`, branched
+from `main` at `d40118a49af44f197c699fb38fe582e2994cceec` (`BUZON-DEPLOY-IMPRIME-SHA-1`'s own ledger entry)
+-- confirmed: `git merge-base feat/buzon-cli-per-source-catchall-1 main` equalled `main`'s own HEAD exactly
+before the merge, so the branch carried no other change and the gate above was run on exactly the tree
+being merged. Merged `--no-ff` into `main` as `bb881a8562712881fe2f125198801aadbea6b529`; `git rev-parse
+HEAD^{tree}` on both the slice branch and the merge commit equal `37eabecab7825cb0e3cd2c80eaddfd67faeb1ba8`
+exactly -- proven tree-identical, the gate above carries forward without re-running for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- no on-disk file's own SHAPE changed: `estado.json`/`historial.jsonl` are written
+through the exact same `registro.linea_resumen`/`_agregar_historial` calls every other stop reason already
+uses, under a new but ordinary string value, never a new field or a new file. No cross-repo contract or
+DTO change -- `FuenteEstadoWire` gained no field, lost no field, changed no field's name or type; `alerta`
+sending `"error"` is a value the contract (`cuenta.AlertaEstadoWire`, `cuenta.py:92`) already named before
+this slice, never sent, so this is this connector finally using an already-agreed wire value, not a change
+to the wire itself. No customer-facing bytes -- no new stdout/stderr shape (`parada: error inesperado=
+<ClassName>` prints through the exact same `fuente={id} parada: {motivo}` line every other stop reason
+already uses) and no new `estado`/`alertas --json` field; Carlos is this connector's only operator and the
+only difference he would ever see is a source that used to silently stop the whole pass now showing its
+own stop reason and letting the rest run. All three conditions clear, so this slice merges on green
+without waiting for approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`), matching
+this dispatch's own explicit approval reason ("Makes an already-documented guarantee true; reversible").
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`. This dispatch's own
+spec named the exact gap `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D` had already found and left open
+(follow-up 2, that entry, above) and asked for it closed rather than re-discovered: the per-source loop's
+own boundary, never the per-message one that sweep already built.
+
+### Open follow-ups, ranked
+
+1. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` for their OWN known stop reasons -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2,
+   re-verified this slice and still judged a design note, not a defect.
+2. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not re-read
+   -- outside this worker's own filesystem access again this slice; the `alerta="error"` value this slice
+   now sends was confirmed only against `cuenta.py`'s own `AlertaEstadoWire` literal and its module
+   docstring, both already in this repository.
+3. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): cross-repo, outside this
+   repository's own `touches:`.
+4. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): a separate repository's own
+   work -- whether Cuenta's own screen already has a place to show `alerta="error"`, or needs one, was not
+   checked this slice.
+5. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): a cross-repo contract
+   question.
+6. `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1` (`worker/src/token.test.ts`,
+   unchanged): still never run -- this session's own grant list carries no `npm`/`node`, the same gap
+   several prior slices have now hit.
+7. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
+   worker cannot run -- not attempted this slice either.
