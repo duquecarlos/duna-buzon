@@ -433,6 +433,23 @@ def test_obtener_mensaje_completo_mezcla_incluidos_en_linea_y_descartados() -> N
     assert completo.adjuntos_descartados == 1
 
 
+def test_obtener_mensaje_completo_descarta_adjunto_con_contentbytes_invalido() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            return httpx.Response(200, json={"contentBytes": "abc"})
+        return httpx.Response(200, json={"body": {"content": "<p>cuerpo</p>"}})
+
+    metadatos = [_metadato(id="a1", nombre="factura.pdf")]
+    cliente = _cliente_con(handler)
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert completo.cuerpo_html == "<p>cuerpo</p>"
+    assert completo.adjuntos == ()
+    assert completo.adjuntos_descartados == 1
+
+
 # ---------------------------------------------------------------------------
 # Guard: no request this client builds ever names `contentBytes` inside a
 # `$select` or `$expand` -- that is exactly the shape that produced the real

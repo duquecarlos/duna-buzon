@@ -6712,3 +6712,173 @@ Zoho are each structurally unaffected -- before building the fix.
    charset-decoded at all in either module (it stays `bytes`, confirmed by this slice's own reading of both
    files) -- so there is nothing left to guard there. Recorded only so a future reader does not go looking
    for a second gap that this slice's own census already closed by construction, not left open.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-B -- a malformed Graph attachment no longer crashes every source's pass (2026-12-03)
+
+### Why
+
+Carlos's standing direction (`ORCH-CARLOS-DELEGATES-TIER-1-1`): keep every queue moving, pick the most
+valuable OPEN follow-up this repository names, preferring a real defect that would stop a person's bank mail
+reaching Finanzas over hygiene. `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-A`'s own ranked list (above) was
+re-verified against the code, item by item: follow-up 1 (`leyo_buzon` type-level enforcement, `BUZON-ESTADO-
+REAL-2-F2`) is still exactly the forward-looking design note that slice's own entry already judged NOT a
+defect -- `_agregar_historial`'s `leyo_buzon` is already a keyword-only parameter with no default, which is
+as far as Python's own type system can force a future call site to choose rather than ignore; building
+anything further would guard a hypothetical third pass-runner that does not exist, the speculative
+abstraction this repository's engineering guidance rules out. Follow-up 2 (the contract file) is still
+outside this worker's own filesystem access. Follow-ups 3-5 are still cross-repo. Follow-up 6
+(`BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1`, the candidate this dispatch's own
+spec named) is still blocked: re-verified live this slice -- `npm --version` under this session's own grant
+list came back "This command requires approval", the same `npm`/`node` gap four prior slices already hit, not
+a stale claim. Follow-up 7 was already closed by construction by the slice that wrote it.
+
+With the named list exhausted of anything buildable under this dispatch's own NOT-ALLOWED list (no new
+outward-facing channel, no live-data mutation, no cross-repo wire change), this slice did what
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-A` and `BUZON-GMAIL-ADJUNTO-SIN-ID-1` did in the same situation:
+read the full-fetch path fresh, provider by provider, for the SAME shape of defect `-A` just fixed for IMAP
+and `reenvio` -- an external, unvalidated byte string decoded without a guard, inside the one loop
+(`sincronizar.ejecutar_pasada`, `cli.py`'s `comando_sincronizar`) that has no `except` for anything but
+`ProveedorAutenticacionError`/`ProveedorErrorTransitorio` -- rather than build the follow-up this dispatch's
+own spec suggested but this slice's own reading found to still be speculative.
+
+### What this slice found, verified against the code
+
+`graph.py`'s `GraphClient.obtener_mensaje_completo` (before this slice) called `base64.b64decode(contenido_b64)`
+directly on `contentBytes`, Graph's own string for one attachment, with no guard at all. Confirmed live:
+`.venv/Scripts/python.exe -c "import base64; base64.b64decode('abc')"` raises `binascii.Error: Incorrect
+padding`, and `binascii.Error` is a `ValueError` subclass (confirmed via `binascii.Error.__mro__`), never a
+`GraphError`/`ProveedorErrorTransitorio` -- `_exigir_ok` (graph.py) only ever raises `GraphAutenticacionError`
+(401) or `GraphErrorTransitorio` (everything else), so this decode sat entirely outside that module's own
+exception hierarchy.
+
+Traced the propagation path read end to end, not assumed: this call sits inside `GraphClient.
+obtener_mensaje_completo`, called from `sincronizar.ejecutar_pasada` (sincronizar.py:147) inside the same
+`try` block whose own `except` (:202, :210) names only `ProveedorAutenticacionError`/`ProveedorErrorTransitorio`
+-- a `binascii.Error` propagates straight out of `ejecutar_pasada`, through `cli.py`'s `_ejecutar_una_fuente`
+(no `try`/`except` wraps its own call to `ejecutar_pasada`, only a `try`/`finally` for `proveedor.cerrar()`),
+and out of `comando_sincronizar`'s own `for fuente in activas:` loop (no `try`/`except` around `_ejecutar_una_
+fuente` at all -- the surrounding `try`/`finally` only closes the shared clients) -- crashing the ENTIRE
+`sincronizar` invocation, for EVERY source still left in `activas` after the Microsoft source in iteration
+order, not just the Microsoft source's own pass. This directly breaks `_ejecutar_una_fuente`'s own documented
+invariant ("Never raises ... so one source's trouble never stops another's", cli.py). Because `sincronizar.
+ejecutar_pasada` never reaches its own cursor-persisting `return` (the crash happens mid-message, before
+`_avanzar` is ever called for it), the cursor is never saved past this point either, so the NEXT scheduled
+run re-fetches the SAME message and crashes identically -- forever, for one malformed `contentBytes` value,
+blocking every other source behind the Microsoft one in `activas` from ever reaching Finanzas again, not only
+that one source.
+
+This is the SAME shape of defect `-A` fixed for IMAP's body charset and `reenvio`'s three charset decodes, but
+a HIGHER-impact instance: those two crashed only the ONE source whose message triggered them; this one, by
+sitting in the per-source `for` loop rather than inside a single source's own pass function, takes down every
+source queued after it in the SAME run.
+
+Confirmed this is NOT a risk for Gmail or Zoho, by reading both end to end: Gmail's own base64 decode
+(`_decodificar_base64url`, gmail.py) already wraps `base64.urlsafe_b64decode` in `except (binascii.Error,
+ValueError): return b""`, and its only other decode (`.decode("utf-8", errors="replace")` for the body) never
+depends on a message-named codec. Zoho's attachment fetch (`zoho.py`'s `obtener_mensaje_completo`) returns
+`respuesta_adjunto.content` directly -- raw bytes from `httpx`, no `base64.b64decode` call at all, confirmed by
+reading the whole module for `.decode(` and `b64decode(` call sites (there are none on the attachment path).
+Also checked `listar_adjuntos_metadata`/`obtener_mensaje_completo`'s own BODYSTRUCTURE re-parse risk for IMAP
+(a hypothesis this slice raised and then refuted by reading the code): `cliente_imap.py`'s `_obtener_hojas`
+caches the exact `hojas` list `listar_mensajes` already parsed successfully for that UID
+(`BUZON-IMAP-BODYSTRUCTURE-CACHE-1`, confirmed at `self._cache_hojas`, set at line 1040, read at line 1062) --
+the full-fetch call never re-parses BODYSTRUCTURE for the live flow, so there is no second parse to guard
+there.
+
+### What changed
+
+`graph.py`: `obtener_mensaje_completo`'s one `base64.b64decode(contenido_b64)` call site now runs inside a
+`try`/`except (binascii.Error, ValueError)`, matching Gmail's own existing guard for the identical risk. On
+failure the attachment is skipped and counted in `descartados` (the same counter this function already uses
+for an attachment type it declines to fetch at all), never raised -- the body and every other attachment in
+the same message are still worth sending to Finanzas. No change to `sincronizar.ejecutar_pasada`'s or
+`comando_sincronizar`'s own control flow, to `Contadores`, to any counter's name, to the cursor, or to the
+wire -- this is entirely a decode that used to sometimes raise and now never does, for the one byte-decoding
+step this function performs that depends on an external, unvalidated string.
+
+### Tests
+
+`tests/test_graph.py`, one new: `test_obtener_mensaje_completo_descarta_adjunto_con_contentbytes_invalido` --
+an attachment whose `contentBytes` is `"abc"` (confirmed live, above, to raise `binascii.Error: Incorrect
+padding`); `obtener_mensaje_completo` no longer raises, the body still comes back, `adjuntos` is empty, and
+`adjuntos_descartados == 1`.
+
+Every pre-existing test in `test_graph.py` continues to pass unchanged, including every test that already
+exercises a VALID `contentBytes` (`base64.b64encode(...)` throughout) -- the new `except` is never taken for
+any of them.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1019 tests collected in 3.95s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1008 passed, 11 skipped in 116.22s (0:01:56)
+
+1008 + 11 = 1019, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`1d75648` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-A`'s own entry recorded 1007 passed + 11 skipped = 1018
+collected): 1019 - 1018 = 1 new collected and 1008 - 1007 = 1 new passed, matching the 1 new `def test_`
+function above exactly -- no drift, 0 new skips, nothing pre-existing broke. Targeted run first, on the same
+tree, for a faster signal before the full gate: `.venv/Scripts/python.exe -m pytest -q tests/test_graph.py` --
+`48 passed`.
+
+### Tree identity
+
+(filled in after the merge, below)
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: `cursor.json`/
+`historial.jsonl`/`estado.json`/every R2 object's own location are all untouched by this diff, which is
+entirely a decode's own fallback behavior inside one already-existing function. No customer-facing bytes --
+no new field, no new stdout/stderr line, no new `estado`/`alertas --json` shape; the only observable
+difference is that a message whose Microsoft Graph attachment carries malformed `contentBytes` now reaches
+Finanzas with that one attachment dropped (counted, same as any other attachment this function already
+declines to include) instead of crashing the whole pass -- a correction to existing behavior under a
+condition this connector never exercised correctly before, never a new kind of output, and Carlos is this
+connector's only person either way. No cross-repo contract or DTO change -- nothing here touches the
+Finanzas or Cuenta Duna wire, or any provider's own request shape; `MetaEntrada`/`FuenteEstadoWire` gained no
+field, lost no field, changed no field's name or type. All three conditions clear, so this slice merges on
+green without waiting for approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, under his own standing
+direction (relayed 28 Nov ~00:35) to keep every queue moving. With this repository's own ledger-named
+follow-up list re-verified and found exhausted of anything buildable under this dispatch's own NOT-ALLOWED
+list -- including the two candidates this dispatch's own spec named, re-checked against the code rather than
+taken on the sentence -- this slice read the full-fetch path fresh across every provider for the same shape
+of defect the immediately prior slice had just fixed for two of them, found a real, higher-impact instance no
+prior census had named (Microsoft Graph, not IMAP or `reenvio`), traced its propagation end to end before
+building the fix, and confirmed why Gmail and Zoho are each structurally unaffected.
+
+### Open follow-ups, ranked
+
+1. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2, re-verified this slice and still
+   judged a design note, not a defect (see "Why" above).
+2. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not re-read --
+   outside this worker's own filesystem access again this slice.
+3. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): cross-repo, outside this
+   repository's own `touches:`.
+4. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): a separate repository's own work.
+5. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): a cross-repo contract
+   question.
+6. `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1` (`worker/src/token.test.ts`,
+   unchanged): still never run -- re-verified live this slice (`npm --version` denied by this session's own
+   grant list), the same gap four prior slices have now hit.
+7. **NEW -- `listar_adjuntos_metadata`'s own numeric fields (e.g. Zoho's `int(fila.get("attachmentSize") or
+   0)`, zoho.py) are not guarded against a non-numeric value from the provider's own API, the same general
+   shape of defect as this slice's own fix but for a field this slice did not find a live-traffic reason to
+   believe is ever anything but numeric.** Recorded as a design note, not built: guarding every numeric
+   parse of every provider's own JSON response against a hypothetical malformed value would be exactly the
+   speculative abstraction this repository's engineering guidance rules out, absent a concrete reason (a
+   real provider response, a bug report) to believe any of them actually sends one. A future slice that finds
+   such a reason should fix that call site specifically, the way this slice and `-A` each fixed one concrete,
+   verified gap rather than guarding every decode in the codebase at once.
