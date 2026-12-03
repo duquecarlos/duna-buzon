@@ -69,12 +69,16 @@ NOMBRE_ARCHIVO_CREDENCIAL = "credencial.bin"
 # (origen="cuenta", never a local sign-in); "zoho" (BUZON-ZOHO-REST-1) is a
 # Zoho Mail source, read through its own REST API (`zoho.py`) -- also only
 # ever `origen="cuenta"`, since Cuenta Duna is the only thing that ever
-# connects one. The field accepts only these four spellings so a typo in a
-# hand-edited fuente.json is caught here, not three steps later as "unknown
-# provider".
-ProveedorId = Literal["microsoft", "imap", "google", "zoho"]
-_PROVEEDORES_VALIDOS = frozenset({"microsoft", "imap", "google", "zoho"})
-_PROVEEDORES_CUENTA = frozenset({"microsoft", "google", "zoho"})
+# connects one. "reenvio" (BUZON-REENVIO-RECEPTOR-1) is a private forwarding
+# address Cuenta Duna minted (`<token>@entrada.duna.solutions`,
+# `contracts/reenvio-entrada-v1.md`) -- also only ever `origen="cuenta"`:
+# this connector never mints or signs in to one itself, only reads the
+# queue `direccion`'s own token names (`r2.py`, `reenvio.py`). The field
+# accepts only these five spellings so a typo in a hand-edited fuente.json
+# is caught here, not three steps later as "unknown provider".
+ProveedorId = Literal["microsoft", "imap", "google", "zoho", "reenvio"]
+_PROVEEDORES_VALIDOS = frozenset({"microsoft", "imap", "google", "zoho", "reenvio"})
+_PROVEEDORES_CUENTA = frozenset({"microsoft", "google", "zoho", "reenvio"})
 _PROVEEDORES_LOCAL = frozenset({"microsoft", "imap"})
 
 OrigenFuente = Literal["local", "cuenta"]

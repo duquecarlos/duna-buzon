@@ -1,0 +1,441 @@
+"""The `reenvio` source's own pass -- `contracts/reenvio-entrada-v1.md`'s
+"buzon timer" half: for one person's forwarding address, list
+`pendientes/<token>/` in R2, feed each message through the SAME matcher
+(`reglas.coincide`) and post path (`finanzas.FinanzasClient.enviar_entrada`)
+every other source uses, then move the object to `procesados/<token>/` (a
+match, whatever Finanzas answered) or `descartados/<token>/` (no match, or
+Gmail's own forwarding-confirmation message, which never matches a bank
+rule).
+
+Deliberately NOT a `proveedor.Proveedor` -- that protocol's own
+`listar_mensajes(desde)` is a datetime-cursor abstraction over a mailbox
+API (Graph/Gmail/Zoho/IMAP all have one); this source has no mailbox API
+and no datetime cursor at all. The R2 object's own LOCATION is the only
+state this source ever persists: once moved out of `pendientes/`, it can
+never be re-processed, so there is nothing for a cursor to track. A crash
+mid-pass (R2 unreachable, Finanzas unreachable) simply leaves whatever is
+still in `pendientes/` exactly where it was, for the next scheduled pass to
+pick up -- no cursor to roll back, nothing to lose.
+
+Idempotent on re-run by construction: `mover_objeto`'s own read+write+delete
+(`r2.py`) can leave an object at both its old and new location if it
+crashes between the write and the delete, but the NEXT pass re-reads the
+old location (still there), re-matches it, and re-sends it to Finanzas --
+answered `"duplicated"`, never re-forwarded, by Finanzas' own idempotency
+on `id_externo` -- before retrying the move. Never a lost or
+double-forwarded message.
+
+The forwarded-sender extraction (`extraer_origen`) follows
+`reenvio-entrada-v1.md`'s own wording exactly: "matched on the forwarded
+message's own headers when the forwarding keeps them (Gmail/Outlook
+auto-forward do), else on the From: inside the attached/inline original."
+Three tiers, each one a plain stdlib `email` read, never a guess from a
+provider-specific API:
+
+  1. An attached `message/rfc822` part (Gmail's/Outlook's own "forward as
+     attachment") -- that NESTED message's own `From`/`Subject`/`Date`/
+     `Message-ID`/attachments/body are what is used throughout; the
+     attached-original's attachments are the real financial ones, never
+     the empty outer wrapper's.
+  2. No such part, but the first `text/plain` leaf's own body carries a
+     classic quoted "forwarded message" header block (Gmail's
+     "---------- Forwarded message ---------", Outlook's own "From: ...
+     Sent: ... Subject: ..." block) -- `remitente`/`asunto` are read from
+     THAT block via regex; attachments/body still come from the OUTER
+     message (a manually-forwarded message's own real attachments stay
+     real MIME parts on it, never reconstructible from quoted text).
+  3. Neither -- the outer message's own headers are used as they are, the
+     case `reenvio-entrada-v1.md` calls "the forwarding keeps them"
+     (Gmail/Outlook auto-forward preserve the original sender's own
+     headers on the message they actually deliver).
+
+Gmail's own forwarding-confirmation message (`forwarding-noreply@
+google.com`) is recognised and its code extracted and posted to Cuenta
+Duna (`cuenta.CuentaClient.enviar_confirmacion_reenvio`) BEFORE the normal
+matcher ever sees it -- it never matches a bank rule itself, so it always
+ends up in `descartados/`, but only AFTER the code was either posted or
+(this pass) could not be -- in which case the object is left in
+`pendientes/` for the next pass to retry, rather than discarding a code
+that was never delivered. UNVERIFIED against a real Gmail confirmation
+email (this slice had none to read): `_extraer_codigo_confirmacion_gmail`'s
+own docstring names exactly what is and is not confirmed.
+"""
+
+from __future__ import annotations
+
+import datetime
+import email
+import email.header
+import email.message
+import email.utils
+import re
+from dataclasses import dataclass, field
+
+from duna_buzon.adjuntos import AdjuntoCandidato, empacar
+from duna_buzon.cuenta import CuentaClient, CuentaPullError
+from duna_buzon.finanzas import FinanzasClient, MetaEntrada, ResultadoEnvio
+from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
+from duna_buzon.r2 import ObjetoR2, R2Client, R2Error
+from duna_buzon.reglas import MensajeCandidato, Reglas, coincide
+from duna_buzon.sincronizar import Contadores
+from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto
+
+# A single pass drains at most this many objects from `pendientes/<token>/`
+# -- an engineering safety valve, never a requirement of the contract: a
+# backlog larger than this simply waits for the next scheduled pass, since
+# nothing in this source's own design loses or reorders an object that is
+# left untouched.
+LIMITE_OBJETOS_POR_PASADA = 200
+
+_CARPETA_PENDIENTES = "pendientes"
+_CARPETA_PROCESADOS = "procesados"
+_CARPETA_DESCARTADOS = "descartados"
+
+_REMITENTE_CONFIRMACION_GMAIL = "forwarding-noreply@google.com"
+
+# Best-effort: Gmail's own forwarding-confirmation email was not available
+# to this slice to read directly, so this looks for a long run of digits --
+# observed, across widely-documented examples of that email, to be how its
+# own confirmation code is shown in the body. See this function's own
+# docstring for what this slice could and could not confirm.
+_PATRON_CODIGO_CONFIRMACION_GMAIL = re.compile(r"\b(\d{10,20})\b")
+
+# Gmail's "---------- Forwarded message ---------" block and Outlook's own
+# "From: ... Sent: ... To: ... Subject: ..." block both put `From:` on its
+# own line, followed somewhere later by `Subject:` on its own line -- this
+# matches either, case-insensitively, never across a blank-line paragraph
+# break that would mean the "From:"/"Subject:" lines are unrelated text.
+_PATRON_BLOQUE_REENVIADO = re.compile(
+    r"^[ \t]*From:[ \t]*(?P<remitente>[^\r\n]+?)\s*$"
+    r"(?:(?!\r?\n[ \t]*\r?\n).)*?"
+    r"^[ \t]*Subject:[ \t]*(?P<asunto>[^\r\n]+?)\s*$",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+# `pendientes/<token>/<marca-utc-compacta>-<sufijo>.eml` -- `worker/src/
+# index.ts`'s own key format. `_fecha_desde_clave` is the LAST-resort
+# fallback for `recibido_en` (the `Date` header always wins when present
+# and parseable) -- informational only, never part of any cursor.
+_PATRON_MARCA_CLAVE = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z$")
+
+
+class ReenvioR2NoConfiguradoError(Exception):
+    """`Config.reenvio_r2_configurado` is `False` -- a `reenvio` source is
+    active but this deployment never set the `BUZON_REENVIO_R2_*` group.
+    `cli.py` turns this into the same kind of "cannot even start" stop
+    every other source's own missing-credential error already is."""
+
+
+@dataclass(frozen=True)
+class OrigenExtraido:
+    remitente: str
+    asunto: str | None
+    recibido_en: datetime.datetime
+    id_externo: str
+    adjuntos: tuple[AdjuntoCandidato, ...]
+    cuerpo_texto: str | None
+
+
+@dataclass(frozen=True)
+class ResultadoPasadaReenvio:
+    contadores: Contadores = field(default_factory=Contadores)
+    # Count-only, same invariant as every other counter here -- never which
+    # object, never the code itself.
+    confirmaciones_gmail: int = 0
+    detenida_por_error_transitorio: bool = False
+    detenida_por_rechazo_permanente: bool = False
+    motivo: str | None = None
+
+
+def _direccion(valor: str | None) -> str:
+    return email.utils.parseaddr(valor or "")[1]
+
+
+def _decodificar_texto_encabezado(valor: str | None) -> str | None:
+    if valor is None:
+        return None
+    trozos: list[str] = []
+    for texto, codificacion in email.header.decode_header(valor):
+        if isinstance(texto, bytes):
+            trozos.append(texto.decode(codificacion or "ascii", errors="replace"))
+        else:
+            trozos.append(texto)
+    return "".join(trozos)
+
+
+def _parsear_fecha_encabezado(valor: str | None) -> datetime.datetime | None:
+    if valor is None:
+        return None
+    try:
+        fecha = email.utils.parsedate_to_datetime(valor)
+    except (TypeError, ValueError):
+        return None
+    if fecha.tzinfo is None:
+        return fecha.replace(tzinfo=datetime.UTC)
+    return fecha.astimezone(datetime.UTC)
+
+
+def _fecha_desde_clave(clave: str) -> datetime.datetime | None:
+    nombre = clave.rsplit("/", 1)[-1].removesuffix(".eml")
+    marca, _, _resto = nombre.partition("-")
+    coincidencia = _PATRON_MARCA_CLAVE.match(marca)
+    if coincidencia is None:
+        return None
+    anio, mes, dia, hora, minuto, segundo, milisegundos = (int(g) for g in coincidencia.groups())
+    try:
+        return datetime.datetime(
+            anio, mes, dia, hora, minuto, segundo, milisegundos * 1000, tzinfo=datetime.UTC
+        )
+    except ValueError:
+        return None
+
+
+def _mensaje_anidado(mensaje: email.message.Message) -> email.message.Message | None:
+    """The first `message/rfc822` part this message carries, parsed as its
+    own nested `Message` -- Gmail's/Outlook's own "forward as attachment".
+    `None` when there is none."""
+    for parte in mensaje.walk():
+        if parte.get_content_type() != "message/rfc822":
+            continue
+        carga = parte.get_payload()
+        if isinstance(carga, list) and carga and isinstance(carga[0], email.message.Message):
+            return carga[0]
+    return None
+
+
+def _primer_cuerpo(mensaje: email.message.Message, tipo_mime: str) -> str | None:
+    for parte in mensaje.walk():
+        if parte.is_multipart() or parte.get_content_type() != tipo_mime or parte.get_filename():
+            continue
+        crudo = parte.get_payload(decode=True)
+        if crudo is None:
+            continue
+        charset = parte.get_content_charset() or "utf-8"
+        return crudo.decode(charset, errors="replace")
+    return None
+
+
+def _remitente_asunto_de_bloque_citado(mensaje: email.message.Message) -> tuple[str, str | None] | None:
+    """`reenvio-entrada-v1.md`'s own "the From: inside the attached/inline
+    original" case, for a manual forward with no separate MIME
+    structure -- see this module's own docstring. Checked only over the
+    first plain-text leaf (never the HTML part, whose own markup would
+    break the match)."""
+    texto = _primer_cuerpo(mensaje, "text/plain")
+    if texto is None:
+        return None
+    coincidencia = _PATRON_BLOQUE_REENVIADO.search(texto)
+    if coincidencia is None:
+        return None
+    remitente = _direccion(coincidencia.group("remitente"))
+    if not remitente:
+        return None
+    asunto = coincidencia.group("asunto").strip() or None
+    return remitente, asunto
+
+
+def _adjuntos_y_cuerpo(mensaje: email.message.Message) -> tuple[tuple[AdjuntoCandidato, ...], str | None]:
+    adjuntos: list[AdjuntoCandidato] = []
+    cuerpo_html: str | None = None
+    cuerpo_texto_plano: str | None = None
+    for parte in mensaje.walk():
+        if parte.is_multipart() or parte.get_content_type() == "message/rfc822":
+            continue
+        nombre = parte.get_filename()
+        if nombre:
+            contenido = parte.get_payload(decode=True)
+            if contenido:
+                adjuntos.append(
+                    AdjuntoCandidato(nombre=_decodificar_texto_encabezado(nombre) or nombre, contenido=contenido)
+                )
+            continue
+        tipo = parte.get_content_type()
+        if tipo == "text/html" and cuerpo_html is None:
+            crudo = parte.get_payload(decode=True)
+            if crudo is not None:
+                cuerpo_html = crudo.decode(parte.get_content_charset() or "utf-8", errors="replace")
+        elif tipo == "text/plain" and cuerpo_texto_plano is None:
+            crudo = parte.get_payload(decode=True)
+            if crudo is not None:
+                cuerpo_texto_plano = crudo.decode(parte.get_content_charset() or "utf-8", errors="replace")
+
+    if cuerpo_html is not None:
+        cuerpo_texto = html_a_texto(cuerpo_html)
+    elif cuerpo_texto_plano is not None:
+        cuerpo_texto = cuerpo_texto_plano[:LIMITE_CARACTERES]
+    else:
+        cuerpo_texto = None
+    return tuple(adjuntos), cuerpo_texto
+
+
+def extraer_origen(crudo: bytes, *, clave_objeto: str) -> OrigenExtraido:
+    mensaje = email.message_from_bytes(crudo)
+    anidado = _mensaje_anidado(mensaje)
+    base = anidado if anidado is not None else mensaje
+
+    remitente = _direccion(base.get("From"))
+    asunto = _decodificar_texto_encabezado(base.get("Subject"))
+    fecha = _parsear_fecha_encabezado(base.get("Date"))
+    message_id = (base.get("Message-ID") or base.get("Message-Id") or "").strip()
+
+    if anidado is None:
+        bloque = _remitente_asunto_de_bloque_citado(mensaje)
+        if bloque is not None:
+            remitente, asunto_bloque = bloque
+            if asunto_bloque is not None:
+                asunto = asunto_bloque
+
+    adjuntos, cuerpo_texto = _adjuntos_y_cuerpo(base)
+    id_externo = message_id or clave_objeto
+    recibido_en = fecha or _fecha_desde_clave(clave_objeto) or datetime.datetime.now(datetime.UTC)
+
+    return OrigenExtraido(
+        remitente=remitente,
+        asunto=asunto,
+        recibido_en=recibido_en,
+        id_externo=id_externo,
+        adjuntos=adjuntos,
+        cuerpo_texto=cuerpo_texto,
+    )
+
+
+def es_confirmacion_gmail(mensaje_crudo: bytes) -> bool:
+    mensaje = email.message_from_bytes(mensaje_crudo)
+    return _direccion(mensaje.get("From")).strip().casefold() == _REMITENTE_CONFIRMACION_GMAIL
+
+
+def extraer_codigo_confirmacion_gmail(mensaje_crudo: bytes) -> str | None:
+    """Best-effort -- see this module's own docstring. Returns the first
+    run of 10-20 digits found in the plain-text body, or (failing that) the
+    HTML body stripped to text; `None` when neither carries one."""
+    mensaje = email.message_from_bytes(mensaje_crudo)
+    texto = _primer_cuerpo(mensaje, "text/plain")
+    if texto is None:
+        html = _primer_cuerpo(mensaje, "text/html")
+        texto = html_a_texto(html) if html is not None else None
+    if not texto:
+        return None
+    coincidencia = _PATRON_CODIGO_CONFIRMACION_GMAIL.search(texto)
+    return coincidencia.group(1) if coincidencia else None
+
+
+def _ruta_destino(clave_pendiente: str, carpeta: str) -> str:
+    """`"pendientes/<token>/<resto>"` -> `"<carpeta>/<token>/<resto>"`."""
+    _pendientes, token, resto = clave_pendiente.split("/", 2)
+    return f"{carpeta}/{token}/{resto}"
+
+
+def _motivo_finanzas(resultado: ResultadoEnvio) -> str:
+    if resultado.codigo_http is not None:
+        return f"finanzas enviar http={resultado.codigo_http}"
+    return f"finanzas enviar error={resultado.clase_excepcion}"
+
+
+def ejecutar_pasada_reenvio(
+    *,
+    cliente_r2: R2Client,
+    cliente_finanzas: FinanzasClient,
+    cliente_cuenta: CuentaClient | None,
+    reglas: Reglas,
+    token: str,
+    etiqueta_origen: str | None = None,
+) -> ResultadoPasadaReenvio:
+    contadores = Contadores()
+    confirmaciones_gmail = 0
+
+    try:
+        objetos: list[ObjetoR2] = cliente_r2.listar_objetos(f"{_CARPETA_PENDIENTES}/{token}/")
+    except R2Error as exc:
+        return ResultadoPasadaReenvio(
+            contadores=contadores, detenida_por_error_transitorio=True, motivo=str(exc)
+        )
+
+    for objeto in objetos[:LIMITE_OBJETOS_POR_PASADA]:
+        try:
+            crudo = cliente_r2.leer_objeto(objeto.clave)
+        except R2Error as exc:
+            return ResultadoPasadaReenvio(
+                contadores=contadores,
+                confirmaciones_gmail=confirmaciones_gmail,
+                detenida_por_error_transitorio=True,
+                motivo=str(exc),
+            )
+        contadores.vistos += 1
+
+        try:
+            if es_confirmacion_gmail(crudo):
+                codigo = extraer_codigo_confirmacion_gmail(crudo)
+                if codigo is not None and cliente_cuenta is not None:
+                    try:
+                        cliente_cuenta.enviar_confirmacion_reenvio(codigo=codigo, desde=token)
+                    except CuentaPullError:
+                        # Left in `pendientes/`: the code was never
+                        # delivered, so this object is retried next pass
+                        # rather than discarded with it lost.
+                        continue
+                confirmaciones_gmail += 1
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
+                continue
+
+            origen = extraer_origen(crudo, clave_objeto=objeto.clave)
+            candidato = MensajeCandidato(
+                remitente=origen.remitente,
+                asunto=origen.asunto,
+                nombres_adjuntos=[a.nombre for a in origen.adjuntos],
+            )
+            if not coincide(candidato, reglas):
+                contadores.omitidos_por_reglas += 1
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
+                continue
+
+            if excede_limites_no_truncables(id_externo=origen.id_externo, remitente=origen.remitente):
+                contadores.omitidos_por_413_422 += 1
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
+                continue
+
+            meta = MetaEntrada(
+                fuente=FUENTE_CORREO,
+                id_externo=origen.id_externo,
+                remitente=origen.remitente,
+                asunto=truncar_asunto(origen.asunto) if origen.asunto is not None else None,
+                recibido_en=origen.recibido_en,
+                cuerpo_texto=origen.cuerpo_texto,
+                origen=etiqueta_origen,
+            )
+            empaque = empacar(meta.como_json(), list(origen.adjuntos))
+            contadores.adjuntos_descartados += empaque.descartados
+
+            resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
+
+            if resultado.estado == "forwarded":
+                contadores.reenviados += 1
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
+            elif resultado.estado == "duplicated":
+                contadores.duplicados += 1
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
+            elif resultado.estado == "rejected":
+                contadores.omitidos_por_413_422 += 1
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
+            elif resultado.estado in ("unauthorized", "rechazo_permanente"):
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_rechazo_permanente=True,
+                    motivo=_motivo_finanzas(resultado),
+                )
+            else:  # "retry": 408, 429, a 5xx, or a connection error
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_error_transitorio=True,
+                    motivo=_motivo_finanzas(resultado),
+                )
+        except R2Error as exc:
+            return ResultadoPasadaReenvio(
+                contadores=contadores,
+                confirmaciones_gmail=confirmaciones_gmail,
+                detenida_por_error_transitorio=True,
+                motivo=str(exc),
+            )
+
+    return ResultadoPasadaReenvio(contadores=contadores, confirmaciones_gmail=confirmaciones_gmail)

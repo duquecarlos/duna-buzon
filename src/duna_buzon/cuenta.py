@@ -46,8 +46,18 @@ from duna_buzon import registro, temporizadores
 
 RUTA_SERVICIO_FUENTES = "/servicio/fuentes/{sub}"
 RUTA_SERVICIO_ESTADO = "/servicio/buzon/estado/{sub}"
+# BUZON-REENVIO-RECEPTOR-1 -- `contracts/reenvio-entrada-v1.md`'s own
+# Gmail-confirmation route, restated verbatim: "POST
+# /servicio/fuentes/{sub}/reenvio/confirmacion {codigo, desde}". Scoped by
+# `sub`, never by a fuente id -- the contract names it that way because
+# "One active address per person" (the same contract) means at most one
+# `reenvio` source per `sub` ever needs this. UNVERIFIED against
+# CUENTA-API-FUENTE-REENVIO-1's own merged code (a sibling slice, building
+# in parallel) -- see this client's own `enviar_confirmacion_reenvio`
+# docstring and this slice's own ledger entry for the follow-up.
+RUTA_SERVICIO_REENVIO_CONFIRMACION = "/servicio/fuentes/{sub}/reenvio/confirmacion"
 
-ProveedorCuenta = Literal["google", "microsoft", "zoho"]
+ProveedorCuenta = Literal["google", "microsoft", "zoho", "reenvio"]
 
 # The wire's own `proveedor` enum (`buzon-estado-a-cuenta-v1.md`) matches
 # every value `fuentes.FuenteConfig.proveedor` can hold ("microsoft",
@@ -99,8 +109,14 @@ class FuenteCuenta:
     id: str
     proveedor: ProveedorCuenta
     direccion: str
-    access_token: str
-    expira_en_segundos: int
+    # BUZON-REENVIO-RECEPTOR-1 -- a `"reenvio"` row carries NEITHER field:
+    # per `contracts/reenvio-entrada-v1.md`, "no refresh token, no scopes",
+    # "buzon needs nothing else (no token to refresh)". Defaulted here
+    # rather than made `Optional`, so every OTHER provider's parsing
+    # (which always carries both, and always will) is unchanged -- only
+    # `_fuente_cuenta_desde_json`'s own `.get` falls back for this one case.
+    access_token: str = ""
+    expira_en_segundos: int = 0
     # BUZON-ZOHO-REST-1 (`CUENTA-FUENTES-ZOHO-UNO-CLIC-1`, additive) --
     # `null` for every Google/Microsoft row, always. For a Zoho row, the
     # exact pair Cuenta Duna stored on it at connection time:
@@ -117,8 +133,12 @@ def _fuente_cuenta_desde_json(fila: dict) -> FuenteCuenta:
         id=str(fila["id"]),
         proveedor=fila["proveedor"],
         direccion=str(fila["direccion"]),
-        access_token=str(fila["access_token"]),
-        expira_en_segundos=int(fila["expira_en_segundos"]),
+        # BUZON-REENVIO-RECEPTOR-1 -- `.get` with the dataclass's own
+        # default, never `fila[...]`: a `"reenvio"` row carries neither key
+        # at all (see `FuenteCuenta`'s own docstring). Every other provider
+        # still always carries both, so this is never exercised for them.
+        access_token=str(fila.get("access_token") or ""),
+        expira_en_segundos=int(fila.get("expira_en_segundos") or 0),
         servidor_cuentas=fila.get("servidor_cuentas"),
         dominio_api=fila.get("dominio_api"),
     )
@@ -253,3 +273,34 @@ class CuentaClient:
             raise CuentaPullError(paso="estado", clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != ESTADO_HTTP_OK:
             raise CuentaPullError(paso="estado", http_status=respuesta.status_code)
+
+    def enviar_confirmacion_reenvio(self, *, codigo: str, desde: str) -> None:
+        """BUZON-REENVIO-RECEPTOR-1 -- `RUTA_SERVICIO_REENVIO_CONFIRMACION`
+        above, restated verbatim from `contracts/reenvio-entrada-v1.md`.
+        `codigo` is the confirmation code `reenvio.py` extracted from
+        Gmail's own forwarding-confirmation email; `desde` is the
+        `reenvio` source's own token (never a credential, never message
+        content beyond the code itself, which Gmail already put in a
+        message addressed to this connector's own forwarding inbox).
+
+        Raises `CuentaPullError(paso="confirmacion", ...)` on anything but
+        a 204 or a transport failure -- `reenvio.py` is the one caller, and
+        it never lets this stop a pass: a failure here leaves the
+        triggering object in `pendientes/`, retried next pass, exactly like
+        every other Cuenta Duna call this connector makes.
+
+        UNVERIFIED against CUENTA-API-FUENTE-REENVIO-1's own merged route
+        (a sibling slice, building in parallel) -- the success status this
+        checks for (204, mirroring `enviar_estado`'s own) is this slice's
+        best-effort guess at that route's own contract, not a confirmed
+        fact; see this slice's own ledger entry for the follow-up to
+        re-check once that slice merges."""
+        try:
+            respuesta = self._cliente.post(
+                RUTA_SERVICIO_REENVIO_CONFIRMACION.format(sub=self._sub),
+                json={"codigo": codigo, "desde": desde},
+            )
+        except httpx.TransportError as exc:
+            raise CuentaPullError(paso="confirmacion", clase_excepcion=type(exc).__name__) from exc
+        if respuesta.status_code != ESTADO_HTTP_OK:
+            raise CuentaPullError(paso="confirmacion", http_status=respuesta.status_code)
