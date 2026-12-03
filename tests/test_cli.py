@@ -2377,7 +2377,7 @@ def test_estado_wire_para_fuente_de_cuenta_manda_su_uuid(tmp_path: Path) -> None
     directorio, fuente = _fuente_cuenta_directorio(tmp_path)
     _agregar_pasada_historial(directorio, finalizado_en="2026-11-26T10:00:00Z", vistos=2)
 
-    wire = cli._estado_wire_para(config, fuente, datetime.datetime(2026, 11, 26, 11, tzinfo=datetime.UTC))
+    wire = cli._estado_wire_para(config, fuente)
 
     assert wire is not None
     assert wire.fuente_conectada_id == "3fa85f64-5717-4562-b3fc-2c963f66afa6"
@@ -2389,7 +2389,7 @@ def test_estado_wire_para_fuente_local_manda_nulo(tmp_path: Path) -> None:
     fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
     _agregar_pasada_historial(directorio, finalizado_en="2026-11-26T10:00:00Z", vistos=2)
 
-    wire = cli._estado_wire_para(config, fuente, datetime.datetime(2026, 11, 26, 11, tzinfo=datetime.UTC))
+    wire = cli._estado_wire_para(config, fuente)
 
     assert wire is not None
     assert wire.fuente_conectada_id is None
@@ -2403,7 +2403,7 @@ def test_estado_wire_para_fuente_json_legado_recupera_el_id_del_prefijo(tmp_path
     assert fuente.id_fuente_conectada is None
     _agregar_pasada_historial(directorio, finalizado_en="2026-11-26T10:00:00Z", vistos=2)
 
-    wire = cli._estado_wire_para(config, fuente, datetime.datetime(2026, 11, 26, 11, tzinfo=datetime.UTC))
+    wire = cli._estado_wire_para(config, fuente)
 
     assert wire is not None
     assert wire.fuente_conectada_id == "3fa85f64-5717-4562-b3fc-2c963f66afa6"
@@ -2414,7 +2414,7 @@ def test_estado_wire_para_fuente_de_cuenta_inactiva_sigue_mandando_su_id(tmp_pat
     directorio, fuente = _fuente_cuenta_directorio(tmp_path, activa=False)
     _agregar_pasada_historial(directorio, finalizado_en="2026-11-26T10:00:00Z", vistos=2)
 
-    wire = cli._estado_wire_para(config, fuente, datetime.datetime(2026, 11, 26, 11, tzinfo=datetime.UTC))
+    wire = cli._estado_wire_para(config, fuente)
 
     assert wire is not None
     assert wire.alerta == "reingreso_requerido"
@@ -2426,13 +2426,134 @@ def test_estado_wire_para_id_malformado_no_lanza(tmp_path: Path) -> None:
     directorio, fuente = _fuente_cuenta_directorio(tmp_path, id_fuente_conectada="no-es-un-uuid")
     _agregar_pasada_historial(directorio, finalizado_en="2026-11-26T10:00:00Z", vistos=2)
 
-    wire = cli._estado_wire_para(config, fuente, datetime.datetime(2026, 11, 26, 11, tzinfo=datetime.UTC))
+    wire = cli._estado_wire_para(config, fuente)
 
     assert wire is not None
     # `_estado_wire_para` still carries the malformed value through --
     # `CuentaClient.enviar_estado` is the one place that nulls it before
     # the wire, so a request never built never needs to raise either.
     assert wire.fuente_conectada_id == "no-es-un-uuid"
+
+
+# ---------------------------------------------------------------------------
+# The heartbeat tells the truth (BUZON-ESTADO-REAL-1)
+# ---------------------------------------------------------------------------
+
+
+def test_estado_wire_para_auth_fallando_alerta_sin_esperar_el_umbral(tmp_path: Path) -> None:
+    """A local source whose LATEST pass failed on auth gets
+    `alerta="reingreso_requerido"` on the Cuenta heartbeat immediately --
+    well before `BUZON_ALERTA_AUTH_HORAS` (default 24h) would have let the
+    OPERATOR-facing `estado`/`alertas` call it an ALERTA. `ultimo_paso_en`/
+    `vistos` come from the earlier pass that actually read the mailbox, not
+    from the failed attempt."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-01T09:00:00Z", vistos=5)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-03T14:40:00Z",
+        vistos=0,
+        errors="auth error=token refresh failed: run entrar",
+    )
+    ahora = datetime.datetime(2026, 12, 3, 15, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_auth_fallando(str(directorio), ahora - datetime.timedelta(hours=1))
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
+    assert wire.ultimo_paso_en == "2026-12-01T09:00:00Z"
+    assert wire.vistos == 5
+    assert wire.reenviados == 5
+
+
+def test_estado_wire_para_auth_fallando_un_dia_entero_no_cambia_la_alerta_del_operador(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Same source, same one-hour-old auth failure as above: the person's
+    heartbeat already shows `reingreso_requerido`, but the operator's own
+    `estado` (BUZON_ALERTA_AUTH_HORAS still 24 by default) shows no ALERTA
+    at all yet -- the threshold is a noise control for the operator's
+    console only, untouched by this slice."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-01T09:00:00Z", vistos=5)
+    ahora = datetime.datetime(2026, 12, 3, 15, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_auth_fallando(str(directorio), ahora - datetime.timedelta(hours=1))
+
+    wire = cli._estado_wire_para(config, fuente)
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
+
+    monkeypatch.setattr(cli, "_ahora", lambda: ahora)
+    assert cli.comando_estado(config) == 0
+    assert "ALERTA" not in capsys.readouterr().out
+
+
+def test_estado_wire_para_recuperacion_limpia_la_alerta(tmp_path: Path) -> None:
+    """The next pass that authenticates again clears
+    `auth_fallando_desde` (`alerta.limpiar_auth_fallando`, called by
+    `_ejecutar_una_fuente`) -- the heartbeat for the SAME source then shows
+    no alert, and its own fresh numbers."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-01T09:00:00Z",
+        vistos=0,
+        errors="auth error=token refresh failed: run entrar",
+    )
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-03T14:40:00Z", vistos=7)
+    # No `alerta.json` on disk -- the recovering pass already removed it.
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta is None
+    assert wire.ultimo_paso_en == "2026-12-03T14:40:00Z"
+    assert wire.vistos == 7
+
+
+def test_estado_wire_para_fuente_nunca_exitosa_se_omite(tmp_path: Path) -> None:
+    """A source whose EVERY recorded pass failed before reaching the
+    mailbox (every one here is an auth failure) has nothing true to report
+    for the wire's own REQUIRED `ultimo_paso_en` -- left out of the
+    heartbeat entirely, same as a source with no `historial.jsonl` at all."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    for momento in ("2026-12-01T09:00:00Z", "2026-12-02T09:00:00Z", "2026-12-03T09:00:00Z"):
+        _agregar_pasada_historial(
+            directorio, finalizado_en=momento, vistos=0, errors="auth error=token refresh failed: run entrar"
+        )
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is None
+
+
+def test_estado_wire_para_pasada_de_reglas_error_no_cuenta_como_lectura(tmp_path: Path) -> None:
+    """A `reglas error=...` stop never reaches `listar_mensajes` either --
+    not an auth problem (so it never sets `alerta`), but still not a pass
+    whose numbers the heartbeat should report."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-01T09:00:00Z", vistos=2)
+    _agregar_pasada_historial(
+        directorio, finalizado_en="2026-12-03T09:00:00Z", vistos=0, errors="reglas error=json invalido"
+    )
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta is None
+    assert wire.ultimo_paso_en == "2026-12-01T09:00:00Z"
+    assert wire.vistos == 2
 
 
 # ---------------------------------------------------------------------------
