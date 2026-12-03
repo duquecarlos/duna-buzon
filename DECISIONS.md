@@ -5803,3 +5803,144 @@ own; no separate host step is needed.
 ### Open follow-ups, ranked
 
 Unchanged from `BUZON-REENVIO-RUNBOOK-FIX-1`'s own four, carried forward as-is (see that entry).
+
+---
+
+## BUZON-REENVIO-REMITENTE-1 -- wiring the "who may post" gate the forwarding inbox was never asking (2026-12-03)
+
+### Why
+
+The forwarding inbox (contract `reenvio-entrada-v1.md`, option C, Carlos's own choice) is only supposed to
+accept mail a person forwards from their own address. `duna-cuenta-api` built that gate at `9b7957c`
+(`POST /servicio/fuentes/{sub}/reenvio/remitente`), but `cuenta.py` (as of `b3456b0`) called only
+`/reenvio/confirmacion` -- the gate was built and never asked. A bank-sender rule match alone was enough
+to post to Finanzas, with no check on who actually did the forwarding.
+
+### Starting state
+
+Base `main` at `381e110ea36d86b2a0c1e43977f7eda03f9efe04` (`BUZON-ENTRAR-FUENTE-1`'s own ledger entry
+commit). Clean tree, confirmed before writing anything.
+
+### Confirmed against the sibling checkout, not guessed
+
+Read `../duna-cuenta-api` at its own `main` HEAD, `9b7957c67390684f1e41f33ae05eb68af2590471`:
+
+- `src/duna_cuenta/web/servicio.py:976` -- `POST /servicio/fuentes/{sub}/reenvio/remitente`, body
+  `{"remitente": str}` (`ReenvioRemitentePeticion`, `min_length=1, max_length=320`, line 973) ->
+  `{"estado": "confirmado"|"por_confirmar"}` (line 1010). `cliente.producto != "buzon"`, an unknown/erased
+  `sub`, or no active `reenvio` address all answer the same 404 `cuenta_no_encontrada` (lines 996-1005).
+- `domain/fuentes_conectadas.py:588-615` -- `registrar_remitente_reenvio`: the FIRST forwarding mailbox
+  ever seen for an address is recorded and answers `"confirmado"`; the SAME one again also answers
+  `"confirmado"`; any DIFFERENT one sets `remitente_reenvio_pendiente` (never overwriting the confirmed
+  one) and answers `"por_confirmar"` -- it never auto-promotes a pending address on a later call, so a
+  held message needs the person's own action in Cuenta's UI (not yet built -- `CUENTA-UI-FUENTE-REENVIO-1`)
+  before anything from that mailbox can ever post.
+- `web/servicio.py:1018` -- `/reenvio/confirmacion`'s own decorator carries `status_code=204` explicitly,
+  confirming the ONE thing `BUZON-REENVIO-RUNBOOK-FIX-1`'s open follow-ups still flagged as unverified
+  about this route: `cuenta.py`'s existing `ESTADO_HTTP_OK = 204` check was already right. Left otherwise
+  unchanged, per the dispatch's own "unchanged."
+- `web/servicio.py:954-967` (the `GET /servicio/fuentes/{sub}` handler) -- confirms a `reenvio` row still
+  carries no `access_token`/`expira_en_segundos`, matching `cuenta.FuenteCuenta`'s existing defaults; this
+  closes the other half of that same carried-forward follow-up.
+
+### The gate
+
+`cuenta.CuentaClient.consultar_remitente_reenvio(remitente=...)` -- `POST
+/servicio/fuentes/{sub}/reenvio/remitente`, returning `ESTADO_REMITENTE_CONFIRMADO`/
+`ESTADO_REMITENTE_POR_CONFIRMAR` (new public constants, the wire's own two values) or raising
+`CuentaPullError(paso="remitente", ...)` on a transport failure, any non-200, or a 200 whose `estado` is
+neither of the two.
+
+`reenvio.extraer_remitente_reenvio` reads the FORWARDING mailbox -- never the bank inside, which
+`extraer_origen` already reads for rule matching -- from the OUTER message's own headers, checked in this
+order: `Resent-From` (an explicit mail-client resend, the strongest signal), `X-Forwarded-For` (Gmail's own
+documented auto-forward header, which names the forwarding account), `Return-Path` (the SMTP envelope's
+own MAIL FROM, the floor every forward can fall back to). The contract names the same three, unordered
+("the envelope / X-Forwarded-For / Resent-From"); this picks most-specific first. UNVERIFIED against a real
+Cloudflare Email Routing delivery -- no live message was available to confirm `Return-Path`'s presence or
+content on a Worker-delivered raw message, same caveat `worker/src/index.ts` already carries for its own
+Cloudflare assumptions. A wrong guess here only ever moves a message from "confirmado" toward
+"por_confirmar" (Cuenta's own gate never confirms an address it has not already recorded), never the other
+way, so the failure mode is the safe one.
+
+`reenvio.ejecutar_pasada_reenvio` now runs this gate for every message that already matched a bank rule,
+before it is ever packed for Finanzas (placed after the `coincide` check, before `excede_limites_
+no_truncables`): an unidentifiable forwarding mailbox (no header carried one), a `"por_confirmar"` answer,
+or `cliente_cuenta` raising `CuentaPullError`/being `None` (Cuenta Duna not configured on this deployment)
+all hold the message the SAME way -- the object is NEVER moved (stays in `pendientes/`, unlike a rules
+mismatch, which still moves to `descartados/`: "not yet confirmed" is not a permanent verdict the way "does
+not match any rule" is), nothing is posted, and the first two outcomes are counted in the new
+`Contadores.omitidos_por_confirmar` (shown in `registro.linea_resumen` only when nonzero, same convention
+as `omitidos_por_error_proveedor`; folded into `historial.jsonl`'s own `omitidos` in `cli.py`). The
+`CuentaPullError`/`cliente_cuenta is None` outcomes additionally stop the whole pass
+(`detenida_por_error_transitorio=True`, a `motivo` string), the same shape every other transitory failure
+in this function already uses -- a down Cuenta Duna will keep failing every remaining object in the same
+way, so there is no point retrying each one individually within one pass.
+
+The reserved test token (`TOKEN_PRUEBA_RESERVADO`) is checked before this gate is ever reached (unchanged:
+it returns before even listing `pendientes/`). Gmail's own confirmation email is also unchanged: it is
+recognised and routed to `/confirmacion` before the bank-rule matcher ever runs, so it never reaches this
+gate either.
+
+### A deliberate behaviour change to 8 existing tests
+
+`_correo_reenvio_automatico()` (the shared "auto-forward" test fixture) now carries `X-Forwarded-For:
+carlos@gmail.com` by default (overridable, and omittable with `remitente_reenvio=""`), and every existing
+`ejecutar_pasada_reenvio` test that exercised a message reaching Finanzas now passes a `FakeCuenta()`
+(defaulting to `"confirmado"`) instead of `cliente_cuenta=None` -- `cliente_cuenta=None` now means "cannot
+verify, hold pending" rather than "no-op, proceed to post", which is the gate actually doing its job. The
+two tests that never reach the gate at all (a rules mismatch, and the reserved test token) are untouched.
+
+### Tests, measured
+
+17 new test functions (`consultar_remitente_reenvio`'s own 5 in `test_cuenta.py`; `extraer_remitente_
+reenvio`'s own 6 and the gate's own 4 pass-level scenarios -- confirmado (reusing the updated happy-path
+tests), por_confirmar, Cuenta unreachable, no Cuenta configured, no identifiable remitente -- in
+`test_reenvio.py`; `omitidos_por_confirmar`'s own 2 in `test_registro.py`):
+
+    git diff 381e110 HEAD -- tests/ | grep -c '^+def test_'
+    17
+
+### Gate, measured
+
+Run ONCE, on this slice's own final tree (before the merge; the merge is tree-identical to this commit --
+see "Tree identity" below):
+
+    uv run pytest -q
+    978 passed, 10 skipped in 151.02s (0:02:31)
+
+Reconciled against this slice's own base (`main` at `381e110`, which `BUZON-ENTRAR-FUENTE-1`'s own entry
+recorded as 971 collected / 961 passed + 10 skipped): 988 - 971 = 17 new collected and 978 - 961 = 17 new
+passed, matching the 17 new tests above exactly -- no drift, 0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `10485b5546f8f8add191c4d6871c9486884d7e32` on `feat/buzon-reenvio-remitente-1`. Merged
+`--no-ff` into `main` as `03372b2c6a690e62a24dfc9430fda6f885040887`; `git rev-parse HEAD^{tree}` on both
+the slice branch and the merge commit equal `712bb867ed07da56169dc53a477254d203dfa35e` -- proven
+tree-identical, not re-run. `git diff feat/buzon-reenvio-remitente-1 HEAD` after the merge is empty.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; `Contadores.omitidos_por_confirmar` is an
+additive in-memory dataclass field, not a persisted shape. No customer-facing bytes: every string this
+slice changed is read only by Carlos himself (README, DECISIONS, log/status lines) or is internal plumbing
+never surfaced to an end customer -- Finanzas Personal's own UI is untouched. No cross-repo contract or DTO
+change: `/servicio/fuentes/{sub}/reenvio/remitente` already existed on `duna-cuenta-api`'s own `main`
+before this slice started (`9b7957c`); this slice only calls a route it did not build. All three conditions
+clear, so this slice merges on green without waiting for approval, per the dispatch's own "MERGE IS
+APPROVED on GREEN."
+
+### Open follow-ups, ranked
+
+1. `extraer_remitente_reenvio`'s own header-based detection (`Resent-From`/`X-Forwarded-For`/`Return-Path`)
+   is UNVERIFIED against a real Cloudflare Email Routing delivery -- `runbooks/reenvio-cloudflare.md`'s own
+   manual test (once Carlos reaches it with a real forwarding mailbox, not the reserved test token) is what
+   first confirms or refutes which of the three actually carries the forwarding mailbox in practice, and
+   whether `Return-Path` is present on a Worker-delivered raw message at all.
+2. The Gmail confirmation LINK still needs a cross-repo wire change to reach Cuenta Duna (carried forward
+   from `BUZON-REENVIO-VERIFICAR-1`).
+3. `worker/src/token.test.ts` still has never been run for real (still no `npm`/`node` grant, still no
+   `worker/node_modules/`) -- carried forward unchanged.
+4. The Email Routing worker's silent-drop behaviour still needs verifying against a real Cloudflare
+   deployment -- carried forward unchanged.
