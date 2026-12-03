@@ -6199,3 +6199,151 @@ the dispatch's own "MERGE IS APPROVED on GREEN."
    live host, no live Microsoft call" -- the fix is proven against the installed `msal` source and a
    fake seam, not against Carlos actually re-running `entrar hotmail-carlos` on the host. That real
    run is still outstanding and is the only way to confirm this incident is actually closed for him.
+
+## BUZON-ESTADO-REAL-1 -- the Cuenta heartbeat tells the truth about a dead credential (2026-12-03)
+
+### Why
+
+Measured on Carlos's live Cuenta screen, 3 Dec, after `duna-cuenta-ui` `5011eb8`: his Hotmail row read
+"Microsoft / Outlook - conectado en Buzon - ultimo paso hoy, 2:40 p. m." while `hotmail-carlos` had in
+fact failed EVERY run with `token refresh failed: run entrar` since his Microsoft password change
+(`BUZON-ENTRAR-ESPERA-1`, same incident). A person reading that row would believe their bank mail still
+flows when it does not.
+
+Measured cause, `src/duna_buzon/cli.py`'s `_estado_wire_para` (pre-slice, ~:818-880): (a)
+`alerta="reingreso_requerido"` for ANY source (local or Cuenta-sourced) was only sent once `_estado_
+alerta` crossed `BUZON_ALERTA_AUTH_HORAS` (default 24h) -- the OPERATOR-facing `estado`/`alertas`
+threshold, reused here for the person's own screen; (b) `ultimo_paso_en = registros[-1].finalizado_en`
+-- the latest recorded PASS, failed or not -- so a source stuck failing on auth kept showing today's
+clock time as its own "last step", never the true last time anything was actually read.
+
+### Starting state
+
+Base `main` at `07c2008bb182998c14415fdce3fd5eb2bdc342cf` (`BUZON-ENTRAR-ESPERA-1`'s own ledger entry
+commit). Clean tree, confirmed before writing anything.
+
+### The fix
+
+`src/duna_buzon/cli.py`:
+
+- A new, closed vocabulary, `_PREFIJOS_PASADA_SIN_LECTURA` (`"auth error="`, `"reglas error="`, `"r2
+  error=no_configurado"`) -- the exact three `errors` prefixes `_agregar_historial` ever records for a
+  pass that stopped BEFORE it ever reached `listar_mensajes` (microsoft/imap/google) or the R2
+  `pendientes/<token>/` listing (reenvio): an auth failure raised before a provider is even built, a
+  `reglas.json` that failed to parse, or (reenvio only) no R2 client configured. A new helper,
+  `_leyo_buzon(pasada)`, reads a `historial.RegistroPasada` against that list -- `errors is None` (a
+  clean pass) or anything NOT starting with one of those three prefixes means the pass genuinely reached
+  the mailbox, whatever happened afterwards (a mid-pass auth failure, a transient Finanzas error, a
+  permanent rejection). This reads EXISTING `historial.jsonl` data (`errors`, already "a controlled,
+  content-free vocabulary" per that module's own docstring) rather than widening `RegistroPasada`'s own
+  schema with a new field whose value would be ambiguous for every pre-slice line already on disk.
+- `_estado_wire_para` now scans `historial.jsonl` backwards for the LATEST pass `_leyo_buzon` accepts,
+  and takes `ultimo_paso_en`/`vistos`/`reenviados` from THAT pass, never from `registros[-1]`
+  unconditionally. When no retained pass (the most recent `historial.CAPACIDAD`, 20) ever reached the
+  mailbox, the function returns `None` -- today's rule for "never synced", now also covering "never
+  synced successfully": `cuenta.FuenteEstadoWire.ultimo_paso_en: str` is a REQUIRED wire field (never
+  `| None`), so there is nothing true to send, and the contract gives no nullable form to fall back to.
+- The `alerta` check no longer calls `_estado_alerta` (the hour-gated helper `estado`/`alertas` still
+  use, UNCHANGED): it reads `alerta.cargar_auth_fallando_desde(directorio) is not None` directly -- the
+  SAME marker, set the moment a pass fails on auth and cleared the moment one authenticates again
+  (`alerta.py`'s own docstring: "Absent means this source authenticated on its last completed pass, or
+  has never failed at all"), just with NO hour threshold. `BUZON_ALERTA_AUTH_HORAS` stays exactly what
+  it was -- a noise control for the operator's own console (`estado`/`alertas`/the sync journal line) --
+  never a reason to tell the person on Cuenta's screen their mail is flowing when it has been failing to
+  sign in since the very first bad pass. The `origen="cuenta"` + `activa=False` branch (Cuenta Duna no
+  longer returns this source) is unchanged, checked first, same as before.
+- `_estado_wire_para` dropped its now-unused `ahora: datetime.datetime` parameter (the hour-gated check
+  was its only reader) -- its one caller (`_enviar_estado_a_cuenta`) and five pre-existing direct-call
+  tests in `test_cli.py` updated to the two-argument form; `ahora` itself is still read there for
+  `enviado_en` on the push call, untouched.
+
+`README.md`'s `BUZON_ENVIAR_ESTADO_CUENTA` section rewritten to describe both changes: the no-threshold
+alert and "the latest pass that actually reached the mailbox" for `ultimo_paso_en`/`vistos`/`reenviados`,
+plus the "left out entirely" rule now also covering a source with retained history that never once
+reached the mailbox.
+
+No change to `buzon-estado-a-cuenta-v1.md` itself, to `cuenta.py`'s wire builder, or to any field name or
+type on `FuenteEstadoWire` -- the spec's own "within the existing contract fields (no wire change)" held
+throughout; only which VALUES this connector computes for the three already-existing fields changed.
+
+### Tests
+
+`tests/test_cli.py`, five new, all calling `cli._estado_wire_para(config, fuente)` directly against a
+hand-seeded `historial.jsonl` (and, where needed, `alerta.marcar_auth_fallando`), the same pattern the
+existing `_estado_wire_para` tests already use:
+
+- `test_estado_wire_para_auth_fallando_alerta_sin_esperar_el_umbral` -- a local source whose latest pass
+  is an auth failure, with `auth_fallando_desde` only ONE HOUR old (well under the 24h default): the
+  heartbeat already shows `alerta="reingreso_requerido"`, and `ultimo_paso_en`/`vistos`/`reenviados` come
+  from the earlier pass that actually read the mailbox, not the 0/0 failed attempt.
+- `test_estado_wire_para_auth_fallando_un_dia_entero_no_cambia_la_alerta_del_operador` -- the SAME
+  one-hour-old marker: the heartbeat already alerts, but `comando_estado` (the operator's own console,
+  `BUZON_ALERTA_AUTH_HORAS` still 24 by default) shows no `ALERTA` at all yet -- proving the two
+  thresholds are now genuinely independent, not just unchanged by assertion.
+- `test_estado_wire_para_recuperacion_limpia_la_alerta` -- an earlier auth failure followed by a clean
+  pass (no `alerta.json` left on disk, as `limpiar_auth_fallando` would leave it): `alerta` is `None`
+  again and `ultimo_paso_en`/`vistos` come from the new clean pass.
+- `test_estado_wire_para_fuente_nunca_exitosa_se_omite` -- every retained pass is an auth failure: the
+  source is left out of the heartbeat entirely (`wire is None`), same as one with no history at all.
+- `test_estado_wire_para_pasada_de_reglas_error_no_cuenta_como_lectura` -- a `reglas error=...` stop
+  (not an auth problem, so `alerta` stays `None`) still does not count as a pass that read the mailbox:
+  `ultimo_paso_en`/`vistos` come from the earlier clean pass, not the 0/0 reglas-error one.
+
+Five pre-existing tests (`test_estado_wire_para_fuente_de_cuenta_manda_su_uuid`, `..._fuente_local_manda_
+nulo`, `..._fuente_json_legado_recupera_el_id_del_prefijo`, `..._fuente_de_cuenta_inactiva_sigue_mandando_
+su_id`, `..._id_malformado_no_lanza`) updated for the dropped `ahora` parameter only -- their own
+assertions untouched.
+
+### Gate
+
+Run once, on this slice's own final tree (before the merge; the merge is tree-identical to this commit
+-- see "Tree identity" below):
+
+    uv run pytest -q
+    994 passed, 10 skipped in 239.58s (0:03:59)
+
+Reconciled against this slice's own base (`main` at `07c2008`, which `BUZON-ENTRAR-ESPERA-1`'s own entry
+recorded as 989 passed + 10 skipped): 994 - 989 = 5 new passed, matching the 5 new test functions above
+exactly -- no drift, 0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `e552c3c59969237e3f9857adc062c29bc39dd052` on `feat/buzon-estado-real-1`. Merged `--no-ff`
+into `main` as `62e4f9aa9100b03007ab7045bbcee063a0f8fd87`; `git rev-parse HEAD^{tree}` on both the slice
+branch and the merge commit equal `22f3b76407b679dc210a69db7290814e79e45580` -- proven tree-identical,
+not re-run.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; nothing on disk changed shape, only which
+`historial.jsonl` record `_estado_wire_para` reads from and which marker `alerta` checks. No cross-repo
+contract or DTO change: `buzon-estado-a-cuenta-v1.md` itself is untouched by this diff, and `cuenta.py`'s
+wire builder/`FuenteEstadoWire` gained no field, lost no field, and changed no field's name or type --
+only the VALUES this connector computes for three already-existing fields (`alerta`, `ultimo_paso_en`,
+`vistos`/`reenviados`) changed, same reasoning `BUZON-ESTADO-A-CUENTA-1` and `BUZON-CUENTA-PULL-VISIBLE-1`
+already recorded for their own value-only changes to this same wire. Customer-facing bytes DID change, on
+the most direct reading yet in this ledger: these are the exact bytes that reach Carlos's own Cuenta
+screen (the spec's own "surface"), not merely an operator's console -- the whole point of this slice.
+The approval's own words -- "Makes the heartbeat tell the truth within the existing contract fields (no
+wire change); reversible." and the dispatch's own "MERGE IS APPROVED on GREEN." -- are an explicit,
+in-words authorization to merge past this tripped condition once the gate is green, same as
+`BUZON-ESTADO-A-CUENTA-1` and `BUZON-ALERTA-AUTH-1` before it, so this slice merges without waiting.
+
+### Open follow-ups, ranked
+
+1. `_leyo_buzon`'s prefix match against `errors` is a closed, hand-maintained list
+   (`_PREFIJOS_PASADA_SIN_LECTURA`) rather than a persisted boolean on `RegistroPasada` itself -- correct
+   today because exactly three call sites ever produce a pre-mailbox bail-out, but a future stop reason
+   added to `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` BEFORE their own `ejecutar_pasada`/
+   `ejecutar_pasada_reenvio` call must also be added here, or it will be silently treated as "read the
+   mailbox". Not reproduced against a real Cuenta Duna receiver in this slice (`BUZON_ENVIAR_ESTADO_
+   CUENTA` stays off by default, per `CUENTA-API-BUZON-ESTADO-RECEPTOR-1` not yet confirmed live) -- this
+   fix is proven against this connector's own tests only, not against what Carlos's Cuenta screen
+   actually renders for these same values.
+2. If a source's retained history (20 passes) is EVER entirely auth failures with no earlier successful
+   pass surviving the cap, it still disappears from the heartbeat exactly like one that never ran --
+   same limitation `BUZON-ESTADO-A-CUENTA-1` already accepted for "never synced", now extended to "never
+   synced successfully". For a source that runs often enough, or whose password was fixed before the cap
+   rolled over entirely, this is moot; for one left broken for a very long time, Cuenta would see it
+   simply vanish rather than keep alerting. Carried forward, not fixed here, per the spec's own "keep
+   today's rule of leaving it out ... [since] the contract requires a value" for `ultimo_paso_en`.
