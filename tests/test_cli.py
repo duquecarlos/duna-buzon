@@ -2557,6 +2557,146 @@ def test_estado_wire_para_pasada_de_reglas_error_no_cuenta_como_lectura(tmp_path
 
 
 # ---------------------------------------------------------------------------
+# A source never vanishes while alerting, however long it has failed
+# (BUZON-ESTADO-REAL-2, closing BUZON-ESTADO-REAL-1-1 and BUZON-ESTADO-REAL-1-2)
+# ---------------------------------------------------------------------------
+
+
+def test_estado_wire_para_25_fallos_de_auth_tras_un_exito_sigue_mandando_el_exito_viejo(
+    tmp_path: Path,
+) -> None:
+    """BUZON-ESTADO-REAL-1-2 -- a source whose retained window (the most
+    recent `historial.CAPACIDAD`, 20) is now entirely auth failures still
+    reports its earlier TRUE success and the alert, because that success was
+    also persisted outside the bounded log (`historial.ultimo_exito.json`,
+    written by `_agregar_historial` the one time it actually happened). It
+    never vanishes just because the failing streak outlasted the cap."""
+    from duna_buzon import historial as modulo_historial
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+
+    modulo_historial.guardar_ultimo_exito(
+        str(directorio),
+        modulo_historial.UltimoExito(finalizado_en="2026-11-10T09:00:00Z", vistos=5, reenviados=5),
+    )
+    for n in range(25):
+        _agregar_pasada_historial(
+            directorio,
+            finalizado_en=f"2026-12-01T09:{n:02d}:00Z",
+            vistos=0,
+            errors="auth error=token refresh failed: run entrar",
+        )
+    ahora = datetime.datetime(2026, 12, 3, 15, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_auth_fallando(str(directorio), ahora - datetime.timedelta(days=2))
+
+    registros, _ = modulo_historial.leer_historial(str(directorio))
+    assert len(registros) == modulo_historial.CAPACIDAD
+    assert all(r.errors is not None for r in registros)
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
+    assert wire.ultimo_paso_en == "2026-11-10T09:00:00Z"
+    assert wire.vistos == 5
+    assert wire.reenviados == 5
+
+
+def test_estado_wire_para_fuente_nunca_exitosa_fallando_auth_se_envia_con_alerta(tmp_path: Path) -> None:
+    """BUZON-ESTADO-REAL-1-2's other half -- a source with no success
+    recorded ANYWHERE (no retained pass ever read the mailbox, and
+    `ultimo_exito.json` was never written either, because none ever has)
+    is still sent, WITH the alert, as long as it is failing on auth right
+    now: `ultimo_paso_en` names the one real instant this connector can --
+    when the current unbroken run of auth failures began -- with `vistos`/
+    `reenviados` both `0`, true rather than fabricated, since nothing has
+    ever been read. Never dropped just because it has never once worked."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    for momento in ("2026-12-01T09:00:00Z", "2026-12-02T09:00:00Z", "2026-12-03T09:00:00Z"):
+        _agregar_pasada_historial(
+            directorio, finalizado_en=momento, vistos=0, errors="auth error=token refresh failed: run entrar"
+        )
+    desde = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_auth_fallando(str(directorio), desde)
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
+    assert wire.ultimo_paso_en == "2026-12-01T09:00:00Z"
+    assert wire.vistos == 0
+    assert wire.reenviados == 0
+
+
+def test_estado_wire_para_fuente_nunca_exitosa_y_sin_fallo_de_auth_se_omite(tmp_path: Path) -> None:
+    """The one case this slice deliberately leaves exactly as it was: a
+    source with no success anywhere and NOT currently failing on auth
+    either (e.g. every retained pass is a `reglas error=...`) still has
+    nothing true to report, so it stays out of the heartbeat -- same as
+    before BUZON-ESTADO-REAL-2."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(
+        directorio, finalizado_en="2026-12-01T09:00:00Z", vistos=0, errors="reglas error=json invalido"
+    )
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is None
+
+
+def test_leyo_buzon_linea_legada_cae_al_prefijo_pero_la_persistida_manda(tmp_path: Path) -> None:
+    """A `RegistroPasada` with no persisted `leyo_buzon` (`None`, exactly
+    what a line written before BUZON-ESTADO-REAL-2 deserializes to) falls
+    back to the old prefix rule; one that DOES carry the boolean is read
+    directly, even when it disagrees with what the prefix guess would have
+    said -- proving the persisted value is authoritative, not merely
+    agreeing with the heuristic by coincidence."""
+    from duna_buzon import historial
+
+    legado_limpio = historial.RegistroPasada(
+        finalizado_en="2026-12-01T09:00:00Z", vistos=1, reenviados=1, duplicados=0, omitidos=0, errors=None
+    )
+    legado_auth = historial.RegistroPasada(
+        finalizado_en="2026-12-01T09:00:00Z",
+        vistos=0,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        errors="auth error=x",
+    )
+    assert legado_limpio.leyo_buzon is None
+    assert cli._leyo_buzon(legado_limpio) is True
+    assert cli._leyo_buzon(legado_auth) is False
+
+    persistido_false = historial.RegistroPasada(
+        finalizado_en="2026-12-01T09:00:00Z",
+        vistos=1,
+        reenviados=1,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        leyo_buzon=False,
+    )
+    persistido_true = historial.RegistroPasada(
+        finalizado_en="2026-12-01T09:00:00Z",
+        vistos=0,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        errors="auth error=x",
+        leyo_buzon=True,
+    )
+    assert cli._leyo_buzon(persistido_false) is False
+    assert cli._leyo_buzon(persistido_true) is True
+
+
+# ---------------------------------------------------------------------------
 # A successful pull/push is now VISIBLE (BUZON-CUENTA-PULL-VISIBLE-1)
 # ---------------------------------------------------------------------------
 
