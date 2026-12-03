@@ -109,6 +109,7 @@ already is, for one count-only log line.
 from __future__ import annotations
 
 import base64
+import binascii
 import datetime
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -644,11 +645,27 @@ class GraphClient:
             contenido_b64 = cuerpo_adjunto.get("contentBytes")
             if not contenido_b64:
                 continue
+            # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-B -- `contentBytes` is
+            # Graph's own string, never validated by this client before this
+            # slice: a value that is not valid base64 (truncated, corrupted
+            # in transit, a future Graph response shape this client has not
+            # seen) raised `binascii.Error` straight out of this function,
+            # uncaught by `sincronizar.ejecutar_pasada`'s own try/except
+            # (`ProveedorAutenticacionError`/`ProveedorErrorTransitorio`
+            # only) and by `comando_sincronizar`'s own per-source loop (no
+            # try/except at all) -- crashing not just this source's pass but
+            # every OTHER source still left in that same run, and repeating
+            # identically on every future pass since nothing ever counts or
+            # skips the message. Skipped and counted like any other
+            # attachment this client already declines to include, instead:
+            # the body and every other attachment are still worth sending.
+            try:
+                contenido = base64.b64decode(contenido_b64)
+            except (binascii.Error, ValueError):
+                descartados += 1
+                continue
             adjuntos.append(
-                AdjuntoDescargado(
-                    nombre=metadato.nombre or "adjunto",
-                    contenido=base64.b64decode(contenido_b64),
-                )
+                AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=contenido)
             )
         return MensajeCompleto(
             cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos), adjuntos_descartados=descartados
