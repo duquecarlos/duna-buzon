@@ -6830,7 +6830,12 @@ tree, for a faster signal before the full gate: `.venv/Scripts/python.exe -m pyt
 
 ### Tree identity
 
-(filled in after the merge, below)
+Slice commits `808b94cc8eb9861e833f52a5b7c314dd3a68dd6f`/`3b0f0768edf2ff1690a7079b0864c3c71d6fa5a2` on
+`feat/buzon-siguiente-seguimiento-2026-12-03-b`. Merged `--no-ff` into `main` as
+`cdc20bd088078b9d256a25de7aa392a739ccade8`; `git rev-parse HEAD^{tree}` on both the slice branch and the
+merge commit equal `024c0232afaf16dc02d5068d74546c0bb34b8cd4` exactly (`git diff HEAD feat/buzon-siguiente-
+seguimiento-2026-12-03-b --stat` against the merge commit is empty) -- proven tree-identical, the gate above
+carries forward without re-running for the merge.
 
 ### Merge-policy-A classification, made by this slice
 
