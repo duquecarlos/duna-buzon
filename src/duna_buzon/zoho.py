@@ -187,7 +187,22 @@ class ZohoErrorTransitorio(ZohoError, ProveedorErrorTransitorio):
 # catches exactly this tuple to skip ONE row rather than let it kill every
 # other row in the same page and every later page, mirroring `gmail.py`'s/
 # `graph.py`'s own identical isolation.
-_ERRORES_DE_FILA_AISLABLES: tuple[type[Exception], ...] = (LookupError, ValueError, TypeError)
+#
+# `OverflowError`/`OSError` -- BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D --
+# `_mensaje_resumen_desde_fila`'s own `datetime.fromtimestamp(int(
+# fila["receivedTime"]) / 1000, ...)` raises one of these two for a NUMERIC
+# but out-of-range `receivedTime` (confirmed: `fromtimestamp` on a too-large
+# or too-small value raises `OverflowError` or, depending on the exact
+# magnitude, `OSError`, never `ValueError`/`TypeError`) -- the same class of
+# gap this slice's own census found and closed for `gmail.py`'s identical
+# `internalDate` parse.
+_ERRORES_DE_FILA_AISLABLES: tuple[type[Exception], ...] = (
+    LookupError,
+    ValueError,
+    TypeError,
+    OverflowError,
+    OSError,
+)
 
 
 def _tiene_adjuntos_desde_fila(valor: Any) -> bool:

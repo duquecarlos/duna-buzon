@@ -431,6 +431,42 @@ def test_fila_malformada_se_omite_y_se_cuenta_sin_matar_las_demas() -> None:
     assert cliente.omitidos_por_error_proveedor == 1
 
 
+def test_receivedtime_numerico_fuera_de_rango_se_omite_sin_matar_las_demas() -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- a NUMERIC but out-of-
+    # range `receivedTime` (confirmed: `datetime.fromtimestamp` on a value
+    # this large raises `OverflowError`, never `ValueError`/`TypeError`,
+    # the same class of gap this slice's own census found and closed for
+    # `gmail.py`'s identical `internalDate` parse) must not kill every
+    # other row in the same page.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    {
+                        "messageId": "rota",
+                        "folderId": "f1",
+                        "receivedTime": str(10**20),
+                        "subject": "rota",
+                        "sender": "x",
+                        "fromAddress": "a@b.com",
+                        "hasAttachment": "0",
+                    },
+                    _fila_mensaje("bueno"),
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert [m.id for m in mensajes] == ["bueno"]
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
 def test_listar_401_lanza_error_de_autenticacion() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/accounts":

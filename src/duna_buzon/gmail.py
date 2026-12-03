@@ -157,12 +157,25 @@ class GmailErrorTransitorio(GmailError, ProveedorErrorTransitorio):
 # and every later page (BUZON-GMAIL-MENSAJE-AISLADO-1) -- the same
 # isolation `cliente_imap.py`'s own `_ERRORES_DE_CONTENIDO_AISLABLES`
 # already gives IMAP (BUZON-IMAP-MENSAJE-AISLADO-1).
+#
+# `OverflowError`/`OSError` -- BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D --
+# `_mensaje_resumen_desde_json`'s own `datetime.fromtimestamp(int(
+# mensaje_json["internalDate"]) / 1000, ...)` raises one of these two for a
+# NUMERIC but out-of-range `internalDate` (confirmed: `fromtimestamp` on a
+# too-large or too-small value raises `OverflowError` or, depending on the
+# exact magnitude, `OSError`, never `ValueError`), so a bare-numeric but
+# corrupt timestamp slipped past the `ValueError` this tuple already caught
+# for a NON-numeric one (`test_internal_date_invalida_se_omite_y_no_bloquea_
+# el_resto`, pinned to a non-numeric string) and crashed this generator,
+# uncaught, exactly like every other gap this slice's own census closes.
 _ERRORES_DE_CONTENIDO_AISLABLES: tuple[type[Exception], ...] = (
     GmailErrorTransitorio,
     ValueError,
     IndexError,
     LookupError,
     UnicodeError,
+    OverflowError,
+    OSError,
     email.errors.MessageError,
 )
 

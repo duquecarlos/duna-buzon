@@ -640,5 +640,37 @@ def ejecutar_pasada_reenvio(
                 detenida_por_error_transitorio=True,
                 motivo=str(exc),
             )
+        except Exception:
+            # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- the SAME
+            # structural guarantee `sincronizar.ejecutar_pasada` now gives
+            # every other source: this object's own bytes could not be
+            # turned into a postable entry (a MIME shape, a header, a
+            # charset this module has not seen -- `BUZON-SIGUIENTE-
+            # SEGUIMIENTO-2026-12-03-A` already fixed the one such gap a
+            # live message had actually hit, but the next one would have
+            # repeated the exact same crash this `except` now closes for
+            # good). `R2Error` is handled above and still propagates as a
+            # transient stop; everything else means only THIS object is
+            # bad. Moved to `descartados/` -- never retried, exactly like a
+            # message `omitidos_por_reglas` already discards -- rather than
+            # left in `pendientes/` where it would wedge every other queued
+            # object behind it forever on every future pass, which is
+            # exactly the failure mode `_decodificar_bytes_con_resguardo`'s
+            # own docstring above describes for the one case `-A` already
+            # fixed. A FAILED move here (a transient R2 problem on top of
+            # an unparseable object) still stops the pass as transient,
+            # never silently drops the object from `pendientes/` with
+            # nothing moved.
+            contadores.omitidos_por_413_422 += 1
+            try:
+                cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
+            except R2Error as exc:
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_error_transitorio=True,
+                    motivo=str(exc),
+                )
+            continue
 
     return ResultadoPasadaReenvio(contadores=contadores, confirmaciones_gmail=confirmaciones_gmail)

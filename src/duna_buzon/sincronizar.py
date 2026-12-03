@@ -57,7 +57,15 @@ class Contadores:
     omitidos_por_reglas: int = 0
     # Also counts a message skipped BEFORE posting because `id_externo` or
     # `remitente` is over its own wire cap (`limites.py`) -- the same
-    # permanent, cursor-advancing skip a 413/422 from Finanzas gets.
+    # permanent, cursor-advancing skip a 413/422 from Finanzas gets. ALSO
+    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D) one whose own data this
+    # pass could not turn into a postable entry at all -- an unexpected
+    # exception from `ejecutar_pasada`'s own per-message `try` or
+    # `reenvio.ejecutar_pasada_reenvio`'s own per-object one. Deliberately
+    # the SAME counter, never a new field: every one of these is the exact
+    # same observable outcome Carlos already reads today -- a message this
+    # pass chose not to post, permanently, the cursor advancing past it
+    # exactly like a 413/422 does -- never a new kind of output.
     omitidos_por_413_422: int = 0
     adjuntos_descartados: int = 0
     # BUZON-REENVIO-REMITENTE-1 -- a `reenvio` source only: the message's own
@@ -122,47 +130,85 @@ def ejecutar_pasada(
         for mensaje in proveedor.listar_mensajes(desde_con_solape):
             contadores.vistos += 1
 
-            metadatos_adjuntos: list[AdjuntoMetadata] = []
-            if mensaje.tiene_adjuntos:
-                metadatos_adjuntos = proveedor.listar_adjuntos_metadata(mensaje.id)
-            nombres_adjuntos = [metadato.nombre for metadato in metadatos_adjuntos]
+            # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- everything from
+            # here through `empacar` reads THIS ONE message's own data
+            # (provider-returned attachment metadata/body, its own subject,
+            # its own date already known-good because `listar_mensajes`
+            # already yielded it) and nothing else. Three prior slices each
+            # found ONE call here that could raise on malformed data
+            # (Graph's `contentBytes`, Zoho's `attachmentSize`, an unknown
+            # charset) uncaught by this function and by `cli.py`'s own
+            # per-source loop -- crashing not just this source's pass but
+            # every OTHER source still queued behind it in the same run.
+            # Rather than keep finding the next one, this `try` makes the
+            # guarantee structural: ANY exception here, from ANY provider,
+            # known today or not, means only THIS message could not be
+            # turned into a postable entry -- skipped and counted exactly
+            # like a 413/422 skip (`Contadores.omitidos_por_413_422`, see
+            # its own docstring), never posted, never blocking. The cursor
+            # still advances past it (`_avanzar`) because, unlike a row
+            # `listar_mensajes` itself could not even parse (`omitidos_por_
+            # error_proveedor`, whose date is genuinely unknown), THIS
+            # message's own `recibido_en` is already known-good -- advancing
+            # past it is a deliberate, permanent skip, not a guess.
+            # `ProveedorAutenticacionError`/`ProveedorErrorTransitorio` are
+            # re-raised unchanged: those mean the PROVIDER itself (not this
+            # one message) is unreachable or unauthenticated, and must still
+            # stop the whole pass exactly as before this slice. The
+            # `cliente_finanzas.enviar_entrada` call below stays OUTSIDE
+            # this `try` on purpose -- Finanzas' own response shape is a
+            # cross-repo wire contract this slice does not touch, and
+            # `enviar_entrada` never raises (`finanzas.py`'s own `except
+            # httpx.TransportError` already turns a transport failure into
+            # a `ResultadoEnvio`), so nothing here changes its behavior.
+            try:
+                metadatos_adjuntos: list[AdjuntoMetadata] = []
+                if mensaje.tiene_adjuntos:
+                    metadatos_adjuntos = proveedor.listar_adjuntos_metadata(mensaje.id)
+                nombres_adjuntos = [metadato.nombre for metadato in metadatos_adjuntos]
 
-            candidato = MensajeCandidato(
-                remitente=mensaje.remitente,
-                asunto=mensaje.asunto,
-                nombres_adjuntos=nombres_adjuntos,
-            )
-            if not coincide(candidato, reglas):
-                contadores.omitidos_por_reglas += 1
-                _avanzar(mensaje)
-                continue
+                candidato = MensajeCandidato(
+                    remitente=mensaje.remitente,
+                    asunto=mensaje.asunto,
+                    nombres_adjuntos=nombres_adjuntos,
+                )
+                if not coincide(candidato, reglas):
+                    contadores.omitidos_por_reglas += 1
+                    _avanzar(mensaje)
+                    continue
 
-            if excede_limites_no_truncables(
-                id_externo=mensaje.internet_message_id, remitente=mensaje.remitente
-            ):
+                if excede_limites_no_truncables(
+                    id_externo=mensaje.internet_message_id, remitente=mensaje.remitente
+                ):
+                    contadores.omitidos_por_413_422 += 1
+                    _avanzar(mensaje)
+                    continue
+
+                completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
+                cuerpo_texto = html_a_texto(completo.cuerpo_html) if completo.cuerpo_html else None
+                asunto = truncar_asunto(mensaje.asunto) if mensaje.asunto is not None else None
+
+                meta = MetaEntrada(
+                    fuente=FUENTE_CORREO,
+                    id_externo=mensaje.internet_message_id,
+                    remitente=mensaje.remitente,
+                    asunto=asunto,
+                    recibido_en=mensaje.recibido_en,
+                    cuerpo_texto=cuerpo_texto,
+                    origen=etiqueta_origen,
+                )
+                empaque = empacar(
+                    meta.como_json(),
+                    [AdjuntoCandidato(nombre=a.nombre, contenido=a.contenido) for a in completo.adjuntos],
+                )
+            except (ProveedorAutenticacionError, ProveedorErrorTransitorio):
+                raise
+            except Exception:
                 contadores.omitidos_por_413_422 += 1
                 _avanzar(mensaje)
                 continue
 
-            completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
-            contadores.adjuntos_descartados += completo.adjuntos_descartados
-            cuerpo_texto = html_a_texto(completo.cuerpo_html) if completo.cuerpo_html else None
-            asunto = truncar_asunto(mensaje.asunto) if mensaje.asunto is not None else None
-
-            meta = MetaEntrada(
-                fuente=FUENTE_CORREO,
-                id_externo=mensaje.internet_message_id,
-                remitente=mensaje.remitente,
-                asunto=asunto,
-                recibido_en=mensaje.recibido_en,
-                cuerpo_texto=cuerpo_texto,
-                origen=etiqueta_origen,
-            )
-            empaque = empacar(
-                meta.como_json(),
-                [AdjuntoCandidato(nombre=a.nombre, contenido=a.contenido) for a in completo.adjuntos],
-            )
-            contadores.adjuntos_descartados += empaque.descartados
+            contadores.adjuntos_descartados += completo.adjuntos_descartados + empaque.descartados
 
             resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
 
