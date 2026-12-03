@@ -5695,3 +5695,111 @@ reenvio row shape and confirmation route still need re-checking against `CUENTA-
 actual merged code; and the Email Routing worker's silent-drop behaviour still needs verifying against a
 real Cloudflare deployment -- this slice's own fixed test token (item 1 above) is what makes that last
 check safe to run repeatedly once Carlos reaches it.
+
+---
+
+## BUZON-ENTRAR-FUENTE-1 -- `entrar` can finally target one source through the host script (2026-12-03)
+
+### Why
+
+`hotmail-carlos` had failed every run since at least 17:20Z on 3 Dec with `errors=auth error=token
+refresh failed: run entrar` -- Carlos changed his Microsoft password on 2 Dec, so his Hotmail bank mail
+stopped reaching Finanzas Personal. The fix is his own device-code sign-in, but
+`deploy/host/duna-deploy-buzon`'s `entrar` subcommand took no arguments at all, and `python -m
+duna_buzon entrar` with no `--fuente` only works while exactly one source is configured -- the host now
+has three (`duna-zoho`, `gmail-carlos`, `hotmail-carlos`). The status/alertas remedy text itself already
+said `ejecute 'entrar --fuente hotmail-carlos'`, a command Carlos had no passwordless way to reach.
+
+### Starting state
+
+Base `main` at `b3456b0bf3c8249138b5d1e6e01096cc719e0979` (`BUZON-REENVIO-RUNBOOK-FIX-1`'s own ledger
+entry commit). Clean tree, confirmed before writing anything.
+
+### The fix
+
+`entrar` now takes one OPTIONAL `<id>`, validated against the script's existing `ID_FUENTE_RE` in
+`parse_args` (split out of the old combined `status | entrar | rollback-script | alertas)` case) before
+anything runs, same convention as every other subcommand's own id argument. `cmd_entrar` forwards it to
+python as its own `--fuente <id>` argv element -- passed as the inner `bash -c` invocation's own
+positional argument (`' bash "$id" 3<...`), never spliced into the single-quoted script string the way
+`$REPO` is (safe there only because `REPO` is a fixed constant, never from argv). With no id, behaviour
+is exactly unchanged: the `else` branch still calls `python -m duna_buzon entrar` with no `--fuente` at
+all.
+
+Measured `deploy/host/duna-deploy-buzon.sudoers` before touching it: `carlos ALL=(root) NOPASSWD:
+/usr/local/sbin/duna-deploy-buzon` names no arguments at all, so sudoers already permits ANY argument
+form to this one path (the same fact `BUZON-ALERTA-AUTH-1`'s own `alertas` addition relied on) -- no
+sudoers change needed, confirmed by the new
+`test_entrar_id_nunca_se_interpola_directamente_en_el_script` alongside the existing
+`test_fragmento_sudoers_no_necesita_cambio_para_alertas` precedent.
+
+Updated the usage line, the header comment above `cmd_entrar`, the README's `## Use` block, and the
+`entrar [<id>]`/alertas prose in `deploy/host/README.md` to name the exact reachable command: `sudo -n
+/usr/local/sbin/duna-deploy-buzon entrar <id>`. Left `src/duna_buzon/cli.py`'s own `_remedio_credencial`
+and `estado`'s "siguiente" text untouched -- both are python's own CLI-level output (`entrar --fuente
+<id>`, correct from python's side) and outside this slice's `touches:` (`deploy/host/`, `tests/`,
+`README.md`, `DECISIONS.md`); the README now bridges the two explicitly, naming the host command
+Carlos actually runs next to the python-level text he will see verbatim from `status`/`alertas`.
+
+One pre-existing test asserted behaviour this slice deliberately changes:
+`test_argumento_extra_tipo_ruta_se_rechaza` ran `entrar algo-mas` expecting a usage rejection --
+`"algo-mas"` matches `ID_FUENTE_RE`, so after this slice it is a VALID id and the old assertion would
+have been wrong. Fixed to `entrar algo-mas otro-extra` (two arguments, still invalid for a subcommand
+that takes at most one), preserving the test's actual intent (an extra/unexpected argument is rejected).
+
+### Tests, measured
+
+4 new test functions (8 collected items: two parametrized, two single), covering a valid id, an invalid
+id (refused with usage), no id (unchanged), and that the id only reaches python inside the `if`-branch's
+own `--fuente "$1"` and never the inner script string itself:
+
+    git diff b3456b0 HEAD -- tests/test_host_deploy_entry_script.py | grep -c '^+def test_'
+    4
+
+### Gate, measured
+
+Run on this slice's own final tree (before the merge; the merge is tree-identical to this commit -- see
+"Tree identity" below):
+
+    uv run pytest -q
+    961 passed, 10 skipped in 283.88s (0:04:43)
+
+Reconciled against this slice's own base (`main` at `b3456b0`, which `BUZON-REENVIO-RUNBOOK-FIX-1`'s own
+entry recorded as 963 collected / 953 passed + 10 skipped): 971 - 963 = 8 new collected and 961 - 953 = 8
+new passed, matching the 8 collected items above exactly -- no drift, 0 new skips, nothing pre-existing
+broke.
+
+### Tree identity
+
+Slice commit `3400df0ce445cab47fb17dd08948d330a5f1d38d` on `feat/buzon-entrar-fuente-1`. Merged `--no-ff`
+into `main` as `2cf1a89c6c8e5ef20417f96920cbd9b25993ae03`; `git rev-parse HEAD^{tree}` on both the slice
+branch and the merge commit equal `365281984db94cc9c29f49d6222ff288546d660a` -- proven tree-identical,
+not re-run.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; the only on-disk shapes touched are a root-
+owned bash script, its own documentation, and a test file. No customer-facing bytes: every string
+changed is read only by Carlos himself acting as this system's own administrator over a root-owned host
+script reachable only by his own `sudo -n` -- the same classification `BUZON-REENVIO-RUNBOOK-FIX-1` and
+`BUZON-REENVIO-RECEPTOR-1` already gave this kind of operator documentation, never an end customer. No
+cross-repo contract or DTO change: `--fuente <id>` is an argument shape `src/duna_buzon/__main__.py`
+already accepted before this slice (BUZON-FUENTES-ESQUEMA-1) -- nothing on any wire to Finanzas or
+Cuenta Duna moved. All three conditions clear, so this slice merges on green without waiting for
+approval, per the dispatch's own "MERGE IS APPROVED on GREEN."
+
+### How the host picks this up
+
+`deploy/host/duna-deploy-buzon` and its sudoers fragment are installed at `/usr/local/sbin/` and
+`/etc/sudoers.d/` respectively, and `HOST-AUTOACTUALIZAR-BUZON-1`'s `autoactualizar` step (inside
+`cmd_deploy`) compares the just-pulled copies against what is installed and reinstalls whichever
+changed, automatically, as the first step of the NEXT `sudo -n /usr/local/sbin/duna-deploy-buzon deploy`
+run -- no manual install step needed this time, since a version of this script is already installed on
+`duna-prod-1` and autoactualizar has already taken over from the second `deploy` onward. The sudoers
+fragment itself is unchanged (see "The fix" above), so autoactualizar's own diff of it will report no
+change. Main: tell the desk the next scheduled or manual `deploy` on `duna-prod-1` picks this up on its
+own; no separate host step is needed.
+
+### Open follow-ups, ranked
+
+Unchanged from `BUZON-REENVIO-RUNBOOK-FIX-1`'s own four, carried forward as-is (see that entry).
