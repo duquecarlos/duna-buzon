@@ -6887,3 +6887,172 @@ building the fix, and confirmed why Gmail and Zoho are each structurally unaffec
    real provider response, a bug report) to believe any of them actually sends one. A future slice that finds
    such a reason should fix that call site specifically, the way this slice and `-A` each fixed one concrete,
    verified gap rather than guarding every decode in the codebase at once.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-C -- a non-numeric Zoho `attachmentSize` no longer crashes every source's pass (2026-12-03)
+
+### Why
+
+Carlos's standing direction (`ORCH-CARLOS-DELEGATES-TIER-1-1`): keep every queue moving, pick the most
+valuable OPEN follow-up this repository names, preferring a real defect that would stop a person's bank mail
+reaching Finanzas over hygiene. This dispatch's own spec named
+`BUZON-ZOHO-ATTACHMENTSIZE-NUMERIC-GUARD-1` as a candidate -- the item `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-03-B`'s own ranked list (above, follow-up 7) had recorded as a design note, NOT built, reasoning that
+it would be a speculative guard absent a concrete reason to believe Zoho ever sends a non-numeric
+`attachmentSize`. This slice re-verified that call site against the code, rather than take either sentence on
+faith, and found `-B`'s own design-note judgment was wrong about the IMPACT, even if right that no live
+traffic has shown a malformed value yet: this is not a speculative hardening but the identical SHAPE of
+defect `-A` and `-B` each already fixed for IMAP/`reenvio`/Graph -- an external, unvalidated provider value
+parsed without a guard, sitting inside the one loop (`sincronizar.ejecutar_pasada`) that has no `except` for
+anything but `ProveedorAutenticacionError`/`ProveedorErrorTransitorio`.
+
+The other six items on `-B`'s own ranked list were re-checked and found unchanged: follow-ups 1-2 are still
+outside this worker's own filesystem access or judged a design note, not a defect; follow-ups 3-5 are still
+cross-repo, outside this repository's own `touches:`; follow-up 6
+(`BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1`) is still blocked -- this session's own
+grant list carries no `npm`/`node`, the same gap five prior slices have now hit, re-confirmed rather than
+assumed stale. `BUZON-REENVIO-REMITENTE-VERIFICAR-1`, named by this dispatch's own spec as explicitly NOT to
+take, needs a live forward this worker cannot run. With every other named follow-up exhausted or disqualified,
+this slice built the one real defect this repository's own ledger had already identified and then set aside.
+
+### What this slice found, verified against the code
+
+`zoho.py`'s `ZohoMailClient.listar_adjuntos_metadata` (before this slice) called
+`int(fila.get("attachmentSize") or 0)` on `attachmentinfo`'s own `attachmentSize` field, with no guard.
+Traced the propagation path read end to end: this call sits inside `listar_adjuntos_metadata`, called from
+`sincronizar.ejecutar_pasada` (sincronizar.py:127) inside the SAME `try` block whose own `except` (:202, :210)
+names only `ProveedorAutenticacionError`/`ProveedorErrorTransitorio` -- a `ValueError` (confirmed live:
+`.venv/Scripts/python.exe -c "int('no-numerico' or 0)"` raises `ValueError: invalid literal for int() with
+base 10: 'no-numerico'`) propagates straight out of `ejecutar_pasada`, through `cli.py`'s `_ejecutar_una_
+fuente` (no `try`/`except` wraps its own call to `ejecutar_pasada`), and out of `comando_sincronizar`'s own
+`for fuente in activas:` loop (no `try`/`except` around `_ejecutar_una_fuente` at all) -- crashing the ENTIRE
+`sincronizar` invocation, for EVERY source still left in `activas` after the Zoho source in iteration order,
+not just the Zoho source's own pass. This is the SAME shape of defect `-B` fixed for Graph's `contentBytes`,
+and the SAME higher-impact instance (crashes every source queued behind it, not only the one whose message
+triggered it) -- confirmed by reading `sincronizar.py` and `cli.py` fresh rather than assumed from `-B`'s own
+entry.
+
+Confirmed `tamano` (the field this call populates) is pure, never-consulted metadata: grepped every `.tamano`
+read in `src/` and found none in `sincronizar.py`, `limites.py`, or anywhere outside the three providers' own
+construction of `AdjuntoMetadata` -- no caller anywhere in this codebase reads it to decide anything. This
+means the SAFEST fix is not to drop the attachment (as `-B` did for Graph, where the field in question WAS
+the attachment's own content) but to default the unparseable value to `0`: the attachment's real bytes are
+still fetched normally afterward, by `metadato.id`, through a call this field never influences, so nothing a
+person's bank mail depends on is lost over a field nothing reads.
+
+Checked `listar_mensajes`'s own existing per-row isolation (`_mensaje_resumen_desde_fila`, caught by
+`_ERRORES_DE_FILA_AISLABLES = (LookupError, ValueError, TypeError)`) and confirmed it does NOT cover this
+risk: that isolation wraps only the SUMMARY row's own parse, called once per listing; `listar_adjuntos_metadata`
+is a SEPARATE network call (`/attachmentinfo`), made later, only once a message has already matched a rule,
+inside `ejecutar_pasada`'s own try block -- outside `listar_mensajes`'s own isolated loop entirely. Also
+confirmed Gmail's structurally identical `int(cuerpo.get("size") or 0)` (gmail.py:256) is NOT the same live
+risk: it runs inside `_mensaje_completo_crudo`, which `listar_mensajes` already calls and isolates per-message
+(`BUZON-GMAIL-MENSAJE-AISLADO-1`, `_ERRORES_DE_CONTENIDO_AISLABLES`) BEFORE a message is ever yielded, and the
+parsed result is cached -- `listar_adjuntos_metadata`'s own later call just reads that cache, never re-parsing,
+so there is no second parse to guard there. Graph's own `tamano=fila.get("size", 0)` (graph.py:607) never
+calls `int()` at all, so it has no parse to guard either. Zoho's shape is the only one of the three REST/API
+providers where the size parse sits unguarded, outside any existing per-item isolation, inside the full-fetch
+path.
+
+### What changed
+
+`zoho.py`: a new helper, `_tamano_entero_desde_fila`, wraps the `int(valor or 0)` parse in a
+`try`/`except (TypeError, ValueError)` and returns `0` on failure; `listar_adjuntos_metadata` now calls it
+instead of parsing inline. No change to `AdjuntoMetadata`'s shape, to `sincronizar.ejecutar_pasada`'s or
+`cli.py`'s own control flow, to `Contadores`, to the cursor, or to the wire -- this is entirely a parse that
+used to sometimes raise and now never does, falling back to a value no caller ever reads.
+
+### Tests
+
+`tests/test_zoho.py`, one new: `test_listar_adjuntos_metadata_tamano_no_numerico_no_crashea` -- an
+`attachmentinfo` row whose `attachmentSize` is `"no-numerico"` (confirmed live, above, to raise `ValueError`);
+`listar_adjuntos_metadata` no longer raises, and the returned `AdjuntoMetadata` carries `tamano=0` with its
+`id`/`nombre`/`es_en_linea` intact.
+
+Every pre-existing test in `test_zoho.py` continues to pass unchanged, including `test_listar_adjuntos_
+metadata` (a valid `attachmentSize: 42`) -- the new `except` is never taken for it.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1020 tests collected in 3.80s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1009 passed, 11 skipped in 211.09s (0:03:31)
+
+1009 + 11 = 1020, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`964beba` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-B`'s own entry recorded 1008 passed + 11 skipped = 1019
+collected): 1020 - 1019 = 1 new collected and 1009 - 1008 = 1 new passed, matching the 1 new `def test_`
+function above exactly -- no drift, 0 new skips, nothing pre-existing broke. Targeted run first, on the same
+tree, for a faster signal before the full gate: `.venv/Scripts/python.exe -m pytest -q tests/test_zoho.py` --
+`28 passed`.
+
+### Tree identity
+
+Slice commit `30c96803cca0b55a54a3acef1bc81d83c637a97d` on `feat/buzon-siguiente-seguimiento-2026-12-03-c`,
+branched from `main` at `964bebafe10428b63152c273499a9e97e520743f` (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-03-c main` equals `main`'s own HEAD exactly, so the branch carries no
+other change). Merged `--no-ff` into `main`; see the merge commit's own sha recorded by the next ledger entry
+in this file.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed:
+`cursor.json`/`historial.jsonl`/`estado.json`/every R2 object's own location are all untouched by this diff,
+which is entirely a decode's own fallback behavior inside one already-existing function. No customer-facing
+bytes -- no new field, no new stdout/stderr line, no new `estado`/`alertas --json` shape; the only observable
+difference is that a Zoho `attachmentinfo` row whose `attachmentSize` is not a clean integer now reaches
+Finanzas with that one attachment's `tamano` recorded as `0` (a field nothing reads) instead of crashing the
+whole pass -- a correction to existing behavior under a condition this connector never exercised correctly
+before, never a new kind of output, and Carlos is this connector's only person either way. No cross-repo
+contract or DTO change -- nothing here touches the Finanzas or Cuenta Duna wire, or any provider's own request
+shape; `MetaEntrada`/`FuenteEstadoWire` gained no field, lost no field, changed no field's name or type. All
+three conditions clear, so this slice merges on green without waiting for approval, inside the standing deploy
+go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, under his own standing
+direction (relayed 28 Nov ~00:35) to keep every queue moving. This dispatch's own spec named
+`BUZON-ZOHO-ATTACHMENTSIZE-NUMERIC-GUARD-1` as a candidate; this slice re-verified it against the code rather
+than take either the spec's naming or `-B`'s own prior design-note judgment on faith, found the prior
+judgment right that no live traffic had shown the value malformed yet but wrong that the fix would be
+speculative -- the IMPACT (every source queued behind Zoho crashes, not just Zoho's own pass) matches the
+exact shape of defect `-A` and `-B` already treated as worth fixing without waiting for a live incident --
+traced the propagation path end to end before building the fix, and chose the least destructive repair
+(default the unread field to `0` rather than drop the attachment) by first confirming no caller anywhere in
+this codebase ever consults it.
+
+### Open follow-ups, ranked
+
+1. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2, re-verified this slice and still
+   judged a design note, not a defect.
+2. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not re-read --
+   outside this worker's own filesystem access again this slice.
+3. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): cross-repo, outside this
+   repository's own `touches:`.
+4. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): a separate repository's own work.
+5. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): a cross-repo contract
+   question.
+6. `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1` (`worker/src/token.test.ts`,
+   unchanged): still never run -- re-verified live this slice (this session's own grant list carries no
+   `npm`/`node`), the same gap five prior slices have now hit.
+7. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
+   worker cannot run -- explicitly excluded by this dispatch's own spec, not re-attempted.
+
+Checked, closed by construction, not a follow-up: `cliente_imap.py`'s own BODYSTRUCTURE size parse
+(`int(valor[6]) if len(valor) > 6 and valor[6] is not None else 0`, inside `_particionar_bodystructure`) is
+already covered by TWO existing fixes, confirmed by reading both this slice: `listar_mensajes`'s own
+per-message isolation (`BUZON-IMAP-MENSAJE-AISLADO-1`, `_ERRORES_DE_CONTENIDO_AISLABLES` at line 293-299,
+which includes `ValueError`) catches it on the FIRST parse, and `_obtener_hojas` (the call
+`listar_adjuntos_metadata`/`obtener_mensaje_completo` actually use) never re-parses BODYSTRUCTURE for a
+message already listed -- it reuses the cached `hojas` list `listar_mensajes` already built successfully
+(`BUZON-IMAP-BODYSTRUCTURE-CACHE-1`, re-confirmed by `-B`'s own entry above and by this slice's own reading of
+`self._cache_hojas`). Recorded only so a future reader does not go looking for a second gap this slice's own
+census already closed, not left open.
