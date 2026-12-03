@@ -680,6 +680,7 @@ cmd_deploy() {
         echo "+ systemctl enable --now $TIMER"
         echo "+ $(_desc_estado_health)"
         echo "+ $(_desc_revertir_despliegue)"
+        echo "+ $(_desc_head_as_owner "$REPO")  # prints: deployed <sha>"
         return 0
     fi
 
@@ -728,6 +729,16 @@ cmd_deploy() {
         echo "duna-deploy-buzon: deploy health check failed (python -m duna_buzon estado exited $estado_salida)" >&2
         revertir_despliegue "$owner" "$before"
     fi
+
+    # BUZON-DEPLOY-IMPRIME-SHA-1: the desk had to run `deploy` TWICE to learn
+    # the live sha -- it only ever showed up as the NEXT run's own
+    # `before=`. One more line, matching duna-pagos's own wording
+    # (PAGOS-DEPLOY-IMPRIME-SHA-1), printed only once the health check above
+    # has already exited 0, as the repository's owner via runuser, same as
+    # every other read of HEAD in this script.
+    local despues
+    despues="$(runuser -u "$owner" -- git -C "$REPO" rev-parse HEAD)"
+    echo "deployed $despues"
 }
 
 # BUZON-CARPETAS-MICROSOFT-CLI-1 -- `fuente.json` carries no secret (see

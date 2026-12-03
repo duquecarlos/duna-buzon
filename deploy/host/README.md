@@ -75,6 +75,15 @@ exactly as this run left them. This rollback only undoes a bad CODE change; a ba
 a source that read garbage) is `rebobinar-cursor`'s job (see "Re-reading a source from an earlier date"
 below), not this one's.
 
+## Deploy's own last line (BUZON-DEPLOY-IMPRIME-SHA-1)
+
+A successful `deploy`'s last line is always `deployed <full sha>` -- the checkout's own `HEAD` after
+the pull, read via `runuser` as the repository's owner, same wording as duna-pagos's own
+`PAGOS-DEPLOY-IMPRIME-SHA-1` -- so reading that output answers "is it live?" without running `deploy`
+a second time just to see it show up as the next run's own `before=`. This prints once per `deploy`,
+from whichever run actually finishes -- the first one when autoactualizar found nothing to update, or
+the re-exec'd copy when it did.
+
 ## Remove
 
 ```
