@@ -9,7 +9,7 @@ from email.mime.text import MIMEText
 import httpx
 
 from duna_buzon.config import Config
-from duna_buzon.cuenta import CuentaPullError
+from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO, CuentaPullError
 from duna_buzon.finanzas import FinanzasClient
 from duna_buzon.r2 import ObjetoR2
 from duna_buzon.reenvio import (
@@ -19,6 +19,7 @@ from duna_buzon.reenvio import (
     extraer_codigo_confirmacion_gmail,
     extraer_enlace_confirmacion_gmail,
     extraer_origen,
+    extraer_remitente_reenvio,
 )
 from duna_buzon.reglas import Reglas
 
@@ -53,14 +54,29 @@ class FakeR2:
 
 
 class FakeCuenta:
-    def __init__(self, *, falla: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        falla: bool = False,
+        estado_remitente: str = ESTADO_REMITENTE_CONFIRMADO,
+        falla_remitente: bool = False,
+    ) -> None:
         self.llamadas: list[tuple[str, str]] = []
+        self.llamadas_remitente: list[str] = []
         self._falla = falla
+        self._estado_remitente = estado_remitente
+        self._falla_remitente = falla_remitente
 
     def enviar_confirmacion_reenvio(self, *, codigo: str, desde: str) -> None:
         self.llamadas.append((codigo, desde))
         if self._falla:
             raise CuentaPullError(paso="confirmacion", http_status=500)
+
+    def consultar_remitente_reenvio(self, *, remitente: str) -> str:
+        self.llamadas_remitente.append(remitente)
+        if self._falla_remitente:
+            raise CuentaPullError(paso="remitente", http_status=503)
+        return self._estado_remitente
 
 
 def _config(tmp_path) -> Config:
@@ -164,15 +180,22 @@ def test_bloque_citado_usa_los_adjuntos_del_mensaje_exterior() -> None:
     assert [a.nombre for a in origen.adjuntos] == ["recibo.pdf"]
 
 
-def _correo_reenvio_automatico() -> bytes:
+def _correo_reenvio_automatico(remitente_reenvio: str = "carlos@gmail.com") -> bytes:
     """Tier 3: Gmail's/Outlook's own AUTO-forward, which keeps the
     original sender's own headers on the message it actually delivers --
-    no nested structure, no quoted block needed."""
+    no nested structure, no quoted block needed. Carries Gmail's own
+    `X-Forwarded-For` (BUZON-REENVIO-REMITENTE-1's own forwarding-mailbox
+    signal, `extraer_remitente_reenvio`) so every test built on this
+    fixture has an identifiable forwarding mailbox to check against
+    Cuenta Duna's own gate -- `remitente_reenvio=""` omits the header
+    entirely, for the tests that need that absence."""
     mensaje = MIMEMultipart()
     mensaje["From"] = "Banco Ejemplo <alertas@banco-ejemplo.com>"
     mensaje["Subject"] = "Aviso de cargo"
     mensaje["Date"] = "Tue, 01 Dec 2026 10:00:00 +0000"
     mensaje["Message-ID"] = "<original-789@banco-ejemplo.com>"
+    if remitente_reenvio:
+        mensaje["X-Forwarded-For"] = remitente_reenvio
     mensaje.attach(MIMEText("Se realizo un cargo de $100.", "plain"))
     return mensaje.as_bytes()
 
@@ -190,6 +213,56 @@ def test_sin_message_id_usa_la_clave_del_objeto_como_id_externo() -> None:
     mensaje["Subject"] = "sin id"
     origen = extraer_origen(mensaje.as_bytes(), clave_objeto="pendientes/x/unico.eml")
     assert origen.id_externo == "pendientes/x/unico.eml"
+
+
+# ---------------------------------------------------------------------------
+# `extraer_remitente_reenvio` -- the forwarding mailbox, never the bank
+# (BUZON-REENVIO-REMITENTE-1)
+# ---------------------------------------------------------------------------
+
+
+def test_extrae_remitente_reenvio_de_resent_from() -> None:
+    mensaje = MIMEText("cuerpo")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Resent-From"] = "Carlos <carlos@gmail.com>"
+    assert extraer_remitente_reenvio(mensaje.as_bytes()) == "carlos@gmail.com"
+
+
+def test_extrae_remitente_reenvio_de_x_forwarded_for_si_no_hay_resent_from() -> None:
+    mensaje = MIMEText("cuerpo")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["X-Forwarded-For"] = "carlos@gmail.com"
+    assert extraer_remitente_reenvio(mensaje.as_bytes()) == "carlos@gmail.com"
+
+
+def test_extrae_remitente_reenvio_del_return_path_como_ultimo_recurso() -> None:
+    mensaje = MIMEText("cuerpo")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Return-Path"] = "<carlos@gmail.com>"
+    assert extraer_remitente_reenvio(mensaje.as_bytes()) == "carlos@gmail.com"
+
+
+def test_resent_from_tiene_prioridad_sobre_los_otros_dos() -> None:
+    mensaje = MIMEText("cuerpo")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Resent-From"] = "carlos@gmail.com"
+    mensaje["X-Forwarded-For"] = "otra-cuenta@gmail.com"
+    mensaje["Return-Path"] = "<otra-mas@gmail.com>"
+    assert extraer_remitente_reenvio(mensaje.as_bytes()) == "carlos@gmail.com"
+
+
+def test_x_forwarded_for_tiene_prioridad_sobre_return_path() -> None:
+    mensaje = MIMEText("cuerpo")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["X-Forwarded-For"] = "carlos@gmail.com"
+    mensaje["Return-Path"] = "<otra-cuenta@gmail.com>"
+    assert extraer_remitente_reenvio(mensaje.as_bytes()) == "carlos@gmail.com"
+
+
+def test_sin_ningun_encabezado_de_reenvio_devuelve_cadena_vacia() -> None:
+    mensaje = MIMEText("cuerpo")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    assert extraer_remitente_reenvio(mensaje.as_bytes()) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -305,14 +378,16 @@ def test_sin_enlace_de_confirmacion_devuelve_none() -> None:
 def test_un_mensaje_que_coincide_se_reenvia_y_se_mueve_a_procesados(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
     r2 = FakeR2({clave: _correo_reenvio_automatico()})
+    cuenta = FakeCuenta()
     finanzas = _finanzas(
         lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
     )
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=cuenta, reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 
+    assert cuenta.llamadas_remitente == ["carlos@gmail.com"]
     assert resultado.contadores.vistos == 1
     assert resultado.contadores.reenviados == 1
     assert resultado.motivo is None
@@ -327,7 +402,7 @@ def test_un_mensaje_duplicado_tambien_se_mueve_a_procesados(tmp_path) -> None:
         lambda request: httpx.Response(200, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
     )
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 
@@ -363,7 +438,7 @@ def test_un_error_transitorio_de_finanzas_detiene_la_pasada_y_no_mueve_el_objeto
     r2 = FakeR2({clave: _correo_reenvio_automatico()})
     finanzas = _finanzas(lambda request: httpx.Response(503), tmp_path)
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 
@@ -378,7 +453,7 @@ def test_un_rechazo_permanente_detiene_la_pasada(tmp_path) -> None:
     r2 = FakeR2({clave: _correo_reenvio_automatico()})
     finanzas = _finanzas(lambda request: httpx.Response(403), tmp_path)
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 
@@ -397,7 +472,7 @@ def test_varios_objetos_se_procesan_en_la_misma_pasada(tmp_path) -> None:
         lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
     )
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 
@@ -417,12 +492,109 @@ def test_solo_lista_el_prefijo_del_propio_token(tmp_path) -> None:
         lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
     )
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 
     assert resultado.contadores.vistos == 1
     assert f"pendientes/{otro_token}/1.eml" in r2.objetos
+
+
+# ---------------------------------------------------------------------------
+# The "who may post" gate (BUZON-REENVIO-REMITENTE-1) --
+# `/servicio/fuentes/{sub}/reenvio/remitente`
+# ---------------------------------------------------------------------------
+
+
+def test_remitente_por_confirmar_no_postea_y_el_objeto_queda_pendiente(tmp_path) -> None:
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico("otra-cuenta@gmail.com")})
+    cuenta = FakeCuenta(estado_remitente="por_confirmar")
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request.method)
+        return httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0})
+
+    finanzas = _finanzas(handler, tmp_path)
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=cuenta, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert cuenta.llamadas_remitente == ["otra-cuenta@gmail.com"]
+    assert llamadas == []  # never reaches Finanzas
+    assert resultado.contadores.omitidos_por_confirmar == 1
+    assert resultado.contadores.reenviados == 0
+    assert resultado.motivo is None
+    assert r2.movimientos == []
+    assert clave in r2.objetos  # left pending, never discarded
+
+
+def test_cuenta_inalcanzable_en_el_gate_de_remitente_detiene_la_pasada_sin_postear(tmp_path) -> None:
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico("carlos@gmail.com")})
+    cuenta = FakeCuenta(falla_remitente=True)
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request.method)
+        return httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0})
+
+    finanzas = _finanzas(handler, tmp_path)
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=cuenta, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert llamadas == []
+    assert resultado.detenida_por_error_transitorio is True
+    assert resultado.motivo == "cuenta remitente http=503"
+    assert r2.movimientos == []
+    assert clave in r2.objetos
+
+
+def test_sin_cliente_cuenta_un_mensaje_que_coincide_no_postea_y_queda_pendiente(tmp_path) -> None:
+    """A `reenvio` source with no Cuenta Duna configured at all cannot
+    check the gate -- fails exactly as closed as an unreachable Cuenta."""
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico("carlos@gmail.com")})
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request.method)
+        return httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0})
+
+    finanzas = _finanzas(handler, tmp_path)
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert llamadas == []
+    assert resultado.detenida_por_error_transitorio is True
+    assert resultado.motivo == "cuenta remitente error=no_configurado"
+    assert r2.movimientos == []
+    assert clave in r2.objetos
+
+
+def test_sin_remitente_de_reenvio_identificable_queda_pendiente_sin_llamar_a_cuenta(tmp_path) -> None:
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico("")})  # no forwarding header at all
+    cuenta = FakeCuenta()
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=cuenta, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert cuenta.llamadas_remitente == []  # never called with an empty remitente
+    assert resultado.contadores.omitidos_por_confirmar == 1
+    assert r2.movimientos == []
+    assert clave in r2.objetos
 
 
 # ---------------------------------------------------------------------------
@@ -536,7 +708,7 @@ def test_reprocesar_tras_un_movimiento_parcial_nunca_reenvia_dos_veces(tmp_path)
         lambda request: httpx.Response(200, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
     )
     resultado = ejecutar_pasada_reenvio(
-        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
     )
     finanzas.cerrar()
 

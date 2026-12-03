@@ -58,6 +58,21 @@ def test_omitidos_por_fecha_y_por_error_proveedor_conviven_en_ese_orden() -> Non
     )
 
 
+def test_omitidos_por_confirmar_ausente_cuando_es_cero() -> None:
+    # Every non-`reenvio` source, and every `reenvio` pass with nothing
+    # held, never had anything to report here.
+    linea = linea_resumen(Contadores())
+    assert "omitidos_por_confirmar" not in linea
+
+
+def test_omitidos_por_confirmar_aparece_cuando_no_es_cero() -> None:
+    linea = linea_resumen(Contadores(omitidos_por_confirmar=2))
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 omitidos_por_confirmar=2"
+    )
+
+
 def test_marca_buzon_fallo_ausente_cuando_es_cero() -> None:
     # Every pass that measured its marker fine, and every pass before
     # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1, never had anything to report here.

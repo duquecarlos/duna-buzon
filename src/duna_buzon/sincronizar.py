@@ -60,6 +60,13 @@ class Contadores:
     # permanent, cursor-advancing skip a 413/422 from Finanzas gets.
     omitidos_por_413_422: int = 0
     adjuntos_descartados: int = 0
+    # BUZON-REENVIO-REMITENTE-1 -- a `reenvio` source only: the message's own
+    # forwarding mailbox was not the one Cuenta Duna already has on file (or
+    # could not be checked at all -- Cuenta unreachable, or no identifiable
+    # forwarding mailbox on the message). Never moved, never posted: the
+    # object stays in `pendientes/` for the next pass. Always 0 for every
+    # other source kind.
+    omitidos_por_confirmar: int = 0
 
 
 @dataclass(frozen=True)

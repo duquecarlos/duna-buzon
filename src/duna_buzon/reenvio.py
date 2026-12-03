@@ -65,6 +65,20 @@ label at all). `extraer_enlace_confirmacion_gmail` extracts the
 confirmation LINK the same email carries, but this slice does not thread
 it onto the wire to Cuenta Duna -- see that function's own docstring and
 this slice's own ledger entry for why, and for the follow-up it leaves.
+
+BUZON-REENVIO-REMITENTE-1 -- a bank-sender match alone was never the full
+gate: `contracts/reenvio-entrada-v1.md`'s own "who may post" rule is who did
+the FORWARDING, checked against Cuenta Duna (`cuenta.CuentaClient.
+consultar_remitente_reenvio`, `/servicio/fuentes/{sub}/reenvio/remitente`)
+for every message that already matched a bank rule, before it is ever
+packed for Finanzas. `extraer_remitente_reenvio`'s own docstring names the
+three headers checked and why; a `"por_confirmar"` answer, an
+unidentifiable forwarding mailbox, or Cuenta Duna itself being unreachable
+all hold the message the SAME way -- never moved, never posted, counted in
+`Contadores.omitidos_por_confirmar`, left in `pendientes/` for the next
+pass. Gmail's own confirmation message is untouched by this gate: it is
+recognised and routed to `/confirmacion` BEFORE the bank-rule matcher ever
+runs, exactly as before this slice.
 """
 
 from __future__ import annotations
@@ -79,7 +93,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
-from duna_buzon.cuenta import CuentaClient, CuentaPullError
+from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO, CuentaClient, CuentaPullError
 from duna_buzon.finanzas import FinanzasClient, MetaEntrada, ResultadoEnvio
 from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
 from duna_buzon.r2 import ObjetoR2, R2Client, R2Error
@@ -196,6 +210,45 @@ class ResultadoPasadaReenvio:
 
 def _direccion(valor: str | None) -> str:
     return email.utils.parseaddr(valor or "")[1]
+
+
+# BUZON-REENVIO-REMITENTE-1 -- `contracts/reenvio-entrada-v1.md` names three
+# places, verbatim, with no ordering: "the envelope / X-Forwarded-For /
+# Resent-From". Checked here most-specific first: `Resent-From` (a mail
+# client's own explicit "resend" -- a person or client chose to set it),
+# then `X-Forwarded-For` (Gmail's own documented auto-forward header, which
+# names the forwarding account itself), then `Return-Path` for "the
+# envelope" (the SMTP envelope's own MAIL FROM, reflected onto the message
+# by the last MTA before Cloudflare handed it to the Worker -- the floor
+# every forward can fall back to, when present). UNVERIFIED against a real
+# Cloudflare Email Routing delivery, same as `worker/src/index.ts`'s own
+# UNVERIFIED note -- this slice had no live message to confirm `Return-
+# Path`'s presence or content against; see this slice's own ledger entry
+# for the follow-up. A wrong guess here only ever moves a message from
+# "confirmado" to "por_confirmar" (Cuenta's own `registrar_remitente_
+# reenvio` never confirms an address it has not already recorded), so the
+# fail mode is the safe one -- a held message, never a wrongly-posted one.
+_ENCABEZADOS_REMITENTE_REENVIO: Final[tuple[str, ...]] = ("Resent-From", "X-Forwarded-For", "Return-Path")
+
+
+def extraer_remitente_reenvio(mensaje_crudo: bytes) -> str:
+    """The mailbox that did the FORWARDING -- never the bank inside, which
+    `extraer_origen` already reads for rule matching. Checked on the OUTER
+    message's own headers only (never the nested/attached original, nor
+    the quoted block): the forwarding step is what put this message on the
+    wire to `<token>@entrada.duna.solutions`, so its own identity lives on
+    the OUTER message, whatever the bank's own mail looks like inside it.
+    `""` when none of `_ENCABEZADOS_REMITENTE_REENVIO` carries a usable
+    address -- `ejecutar_pasada_reenvio` never calls Cuenta Duna with that;
+    an unidentifiable forwarding mailbox is held exactly like a
+    `"por_confirmar"` answer, never sent as an empty string (Cuenta's own
+    wire requires at least one character)."""
+    mensaje = email.message_from_bytes(mensaje_crudo)
+    for encabezado in _ENCABEZADOS_REMITENTE_REENVIO:
+        remitente = _direccion(mensaje.get(encabezado))
+        if remitente:
+            return remitente
+    return ""
 
 
 def _decodificar_texto_encabezado(valor: str | None) -> str | None:
@@ -480,6 +533,40 @@ def ejecutar_pasada_reenvio(
             if not coincide(candidato, reglas):
                 contadores.omitidos_por_reglas += 1
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
+                continue
+
+            # BUZON-REENVIO-REMITENTE-1 -- the surface this slice fixes: a
+            # bank-sender match alone was never enough, the contract's own
+            # "who may post" gate must confirm the FORWARDING mailbox too,
+            # before anything reaches Finanzas. Every held-pending outcome
+            # below leaves the object exactly where it was, under
+            # `pendientes/` -- this module's own docstring on why that is
+            # always safe for this source (no cursor, nothing to lose).
+            remitente_reenvio = extraer_remitente_reenvio(crudo)
+            if not remitente_reenvio:
+                contadores.omitidos_por_confirmar += 1
+                continue
+
+            if cliente_cuenta is None:
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_error_transitorio=True,
+                    motivo="cuenta remitente error=no_configurado",
+                )
+
+            try:
+                estado_remitente = cliente_cuenta.consultar_remitente_reenvio(remitente=remitente_reenvio)
+            except CuentaPullError as exc:
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_error_transitorio=True,
+                    motivo=str(exc),
+                )
+
+            if estado_remitente != ESTADO_REMITENTE_CONFIRMADO:
+                contadores.omitidos_por_confirmar += 1
                 continue
 
             if excede_limites_no_truncables(id_externo=origen.id_externo, remitente=origen.remitente):
