@@ -575,6 +575,23 @@ def _decodificar_contenido(crudo: bytes, codificacion: str) -> bytes:
     return crudo
 
 
+def _decodificar_cuerpo_con_resguardo(crudo: bytes, charset: str) -> str:
+    """`charset` is the sender's own BODYSTRUCTURE `CHARSET` parameter,
+    never validated by the server or by this client's own BODYSTRUCTURE
+    parser -- a value that is not a codec Python recognises (a typo, a
+    made-up name) raised `LookupError` straight out of `obtener_mensaje_
+    completo`, uncaught by `sincronizar.ejecutar_pasada`'s own loop, which
+    stopped the WHOLE pass on this one message's body and, because
+    nothing ever counted or skipped it, retried and failed identically on
+    every future pass. Falls back to UTF-8 (with `errors="replace"`,
+    already lossy by design) exactly like every other decode in this
+    module that does not depend on a sender-named charset at all."""
+    try:
+        return crudo.decode(charset, errors="replace")
+    except LookupError:
+        return crudo.decode("utf-8", errors="replace")
+
+
 def _formato_fecha_imap(momento: datetime.datetime) -> str:
     momento_utc = (
         momento.astimezone(datetime.UTC) if momento.tzinfo else momento.replace(tzinfo=datetime.UTC)
@@ -1081,7 +1098,7 @@ class ClienteImap:
         if cuerpo_elegido is not None:
             _, literal = self._fetch_uno(uid, f"BODY.PEEK[{cuerpo_elegido.numero}]")
             crudo = _decodificar_contenido(literal or b"", cuerpo_elegido.codificacion)
-            cuerpo_html = crudo.decode(cuerpo_elegido.charset, errors="replace")
+            cuerpo_html = _decodificar_cuerpo_con_resguardo(crudo, cuerpo_elegido.charset)
 
         adjuntos: list[AdjuntoDescargado] = []
         for metadato in metadatos_adjuntos:
