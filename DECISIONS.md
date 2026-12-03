@@ -6043,3 +6043,159 @@ waiting for approval, per the dispatch's own "MERGE IS APPROVED on GREEN."
    been run for real; the Email Routing worker's silent-drop behaviour still needs verifying against
    a real Cloudflare deployment; `extraer_remitente_reenvio`'s header-based detection is still
    UNVERIFIED against a real Cloudflare Email Routing delivery.
+
+## BUZON-ENTRAR-ESPERA-1 -- `entrar` now waits for the device code, not for msal's own clock (2026-12-03)
+
+### Why
+
+Carlos's Hotmail source went down after his password changed (2 Dec). On the host, `sudo -n
+/usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos` (at `381e110`) printed the `microsoft.com/link`
+code and then died before he had typed it: `RuntimeError: AADSTS70016: The provided request has not
+yet been authorized by the user...`, raised from `auth.py`'s `entrar` (the plain `raise
+RuntimeError(descripcion)` that was there before this slice), 2026-12-03 19:04:51Z, reported by the
+desk. The desk measured the code appeared ~18:49Z -- about 15 minutes before the die, which is this
+flow's own device-code lifetime, not a crash.
+
+### Starting state
+
+Base `main` at `b9b3db487dea2eec894c16dbb4bf0abdaf4253a1` (`BUZON-REMEDIO-COMANDO-HOST-1`'s own ledger
+entry commit). Clean tree, confirmed before writing anything.
+
+### The cause, read from the installed msal source, not guessed
+
+`msal==1.39.0` (`.venv/Lib/site-packages/msal`), the version this repository's lockfile actually
+resolves:
+
+- `msal/application.py:2567` -- `PublicClientApplication.acquire_token_by_device_flow(flow,
+  claims_challenge=None, **kwargs)` forwards `**kwargs` straight through to
+  `self.client.obtain_token_by_device_flow(flow, data=..., headers=..., **kwargs)` -- so a caller CAN
+  pass its own `exit_condition` here; `auth.entrar` (before this slice) passed none.
+- `msal/oauth2cli/oauth2.py:362-391` -- `initiate_device_flow` invents `flow["expires_at"] =
+  time.time() + flow["expires_in"]` itself; Microsoft's own device-code lifetime for this flow is
+  what populated `expires_in` (~900s, matching the desk's measured ~15 minutes).
+- `msal/oauth2cli/oauth2.py:393-411` -- `_obtain_token_by_device_flow` makes ONE poll and, on a
+  `"slow_down"` answer, bumps `flow["interval"]` by 5 right there (`flow["interval"] =
+  flow.get("interval", 5) + 5`) -- msal already does the "respect interval, add 5s on slow_down" part
+  correctly, by itself.
+- `msal/oauth2cli/oauth2.py:413-449` -- `obtain_token_by_device_flow`'s own loop:
+  ```
+  while True:
+      result = self._obtain_token_by_device_flow(flow, **kwargs)
+      if result.get("error") not in self.DEVICE_FLOW_RETRIABLE_ERRORS:  # authorization_pending, slow_down
+          return result
+      for i in range(flow.get("interval", 5)):
+          if exit_condition(flow):
+              return result
+          time.sleep(1)
+  ```
+  The DEFAULT `exit_condition` (used because `auth.entrar` passed none) is `lambda flow:
+  flow.get("expires_at", 0) < time.time()` -- a pure wall-clock check against the SAME `expires_at`
+  the first bullet invented. Once that clock trips, the loop returns immediately inside the `for`,
+  handing back whatever `result` the LAST poll happened to be -- almost always still
+  `"authorization_pending"` (AADSTS70016), because that poll ran up to `interval` seconds before the
+  clock crossed `expires_at`, never Microsoft's own distinct "expired" answer. `entrar` then saw no
+  `"access_token"` and raised the pending result's own `error_description` as a bare `RuntimeError` --
+  exactly the traceback the desk reported, exactly 15 minutes in. Named per the spec's own two
+  candidates: it is the exit_condition case, and it is "the code simply expired after ~15 min" --
+  the same mechanism, since the default exit_condition IS the 15-minute expiry, read off the wrong
+  clock reading (the last poll's, not a fresh one).
+
+`msal`'s own retry of `authorization_pending`/`slow_down` was never broken (`BUZON-ENTRAR-ESPERA-1`'s
+own dispatch had already measured this); the single gap was returning a stale pending result silently
+as the loop's exit value, instead of a clean "expired" signal, and `entrar()` turning that stale
+result into an opaque crash.
+
+### The fix
+
+`src/duna_buzon/auth.py`'s `entrar` now drives its own small polling loop around msal's documented,
+NON-blocking single-attempt form: `app.acquire_token_by_device_flow(flujo, exit_condition=lambda flow:
+True)` -- msal's own docstring names this exact pattern ("to make the loop run only once, i.e. no
+polling, hence non-block"). `entrar` itself sleeps `flujo.get("interval", 5)` seconds between
+attempts, reading the field back rather than re-implementing the `slow_down` +5s bump -- that already
+happens inside `_obtain_token_by_device_flow`, the same one call, for both the real `msal` object and
+the test double standing in for it. The loop keeps going on `"authorization_pending"` and
+`"slow_down"` until `ahora() >= flujo["expires_at"]` (Carlos's own expiry, not Microsoft's), at which
+point it raises a new `FlujoExpiradoError("el codigo expiro: ejecute el mismo comando otra vez")`
+instead of the stale pending result. `"authorization_declined"` raises a new `FlujoRechazadoError`
+carrying Microsoft's own `error_description`. Any OTHER error -- a real bug, never seen in this
+incident -- still raises a plain `RuntimeError`, traceback and all.
+
+Right after `initiate_device_flow`, alongside Microsoft's own `message`, `entrar` now also prints the
+code's local expiry clock time (`El codigo vence a las HH:MM`, from `flujo["expires_at"]`), so Carlos
+knows the deadline before he goes to type the code.
+
+`cli.py`'s `comando_entrar` catches both new exceptions for a `microsoft` source exactly like it
+already caught `credencial_imap.VerificacionLoginError` for an `imap` one: a one-line `error: ...` to
+stderr and exit 1 -- never a Python traceback for a pending code that simply ran out, or a code someone
+declined. `AplicacionMSAL`'s Protocol gained `**kwargs` on `acquire_token_by_device_flow` to carry the
+new `exit_condition` argument through the seam.
+
+### Tests
+
+`tests/test_auth.py` -- extended the `_AppMSALFalsa` seam with a `resultados_device_flow` queue (so a
+test can shape "pending twice then success" without any real sleeping) and `campos_flujo_extra` (so a
+test can set `interval`/`expires_at` on the fake's own `initiate_device_flow` return), plus an injected
+`dormir`/`ahora` pair on `entrar` itself:
+
+- `test_entrar_imprime_la_hora_local_en_que_vence_el_codigo` -- the new expiry-time line.
+- `test_entrar_reintenta_en_authorization_pending_hasta_tener_exito` -- pending twice, then success;
+  asserts both the sleep durations and the call count (3).
+- `test_entrar_en_slow_down_respeta_el_intervalo_y_le_suma_5s` -- one `slow_down`, asserts the slept
+  duration is the BUMPED interval (10, not 5), proving `entrar` reads msal's own bump back rather than
+  adding its own.
+- `test_entrar_sobre_codigo_vencido_no_es_runtimeerror_generico` -- `ahora()` already past
+  `expires_at` on the very first pending poll raises `FlujoExpiradoError`, not `RuntimeError`.
+- `test_entrar_rechazado_no_es_runtimeerror_generico` -- `authorization_declined` raises
+  `FlujoRechazadoError` carrying Microsoft's own description.
+- `test_entrar_sobre_error_real_sigue_siendo_runtimeerror` -- any other error code is still a bare
+  `RuntimeError`, traceback intact, confirming this slice narrowed the catch rather than swallowing
+  real failures.
+
+`tests/test_cli.py` -- `test_entrar_sobre_microsoft_con_codigo_vencido_es_error_sin_traceback` and
+`test_entrar_sobre_microsoft_rechazado_es_error_sin_traceback` confirm `comando_entrar` turns both new
+exceptions into a one-line stderr message and exit 1, the same shape as the existing IMAP
+`VerificacionLoginError` handling right above it.
+
+### Gate
+
+Run once, on this slice's own final tree (before the merge; the merge is tree-identical to this
+commit -- see "Tree identity" below):
+
+    .venv/Scripts/python.exe -m pytest -q
+    989 passed, 10 skipped in 91.79s (0:01:31)
+
+Reconciled against this slice's own base (`main` at `b9b3db4`, which `BUZON-REMEDIO-COMANDO-HOST-1`'s
+own entry recorded as 991 collected / 981 passed + 10 skipped): 999 - 991 = 8 new collected and 989 -
+981 = 8 new passed, matching the 8 new test functions above exactly (6 in `test_auth.py`, 2 in
+`test_cli.py`) -- no drift, 0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `68f6524e81da47af069c37b7df28c3f2f801ec7e` on `feat/buzon-entrar-espera-1`. Merged
+`--no-ff` into `main` as `61005a47be783ae35b0e4dd4477611ede7aaba18`; `git rev-parse HEAD^{tree}` on
+both the slice branch and the merge commit equal `c5ea10b22227f005cb16ceb3c4c4a671fbceaf26` -- proven
+tree-identical, not re-run.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; nothing on disk changed shape, only
+Python control flow, two new exception types, and string literals. No customer-facing bytes: every
+string touched (the new expiry-time line, the two new one-line error messages) is read only by Carlos
+himself acting as this system's own administrator, typing a device code on the host he runs `entrar`
+from -- the same classification `BUZON-ENTRAR-FUENTE-1` and `BUZON-REMEDIO-COMANDO-HOST-1` already gave
+this exact kind of operator-facing text. No cross-repo contract or DTO change: nothing here is sent
+over any wire to Finanzas or Cuenta Duna, and Graph/MSAL's own request shape (scopes, authority) is
+unchanged. All three conditions clear, so this slice merges on green without waiting for approval, per
+the dispatch's own "MERGE IS APPROVED on GREEN."
+
+### Open follow-ups, ranked
+
+1. This slice's own `exit_condition=lambda flow: True` and manual sleep loop means `entrar` no longer
+   relies on msal's internal blocking wait AT ALL for the device-flow poll -- if a future `msal` major
+   version changes what `obtain_token_by_device_flow` does with that exact `exit_condition` value, this
+   loop's assumption (one real HTTP attempt per call, no internal sleep) should be re-checked against
+   that version's own `oauth2cli/oauth2.py`.
+2. Not reproduced against a REAL Microsoft device-code flow in this slice, per the dispatch's own "no
+   live host, no live Microsoft call" -- the fix is proven against the installed `msal` source and a
+   fake seam, not against Carlos actually re-running `entrar hotmail-carlos` on the host. That real
+   run is still outstanding and is the only way to confirm this incident is actually closed for him.
