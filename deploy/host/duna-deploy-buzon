@@ -7,7 +7,7 @@
 #
 #   sudo -n /usr/local/sbin/duna-deploy-buzon status
 #   sudo -n /usr/local/sbin/duna-deploy-buzon deploy [--dry-run]
-#   sudo -n /usr/local/sbin/duna-deploy-buzon entrar
+#   sudo -n /usr/local/sbin/duna-deploy-buzon entrar [<id>]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script
 #   sudo -n /usr/local/sbin/duna-deploy-buzon carpetas <id>
 #   sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>...
@@ -108,6 +108,13 @@
 # his own SSH terminal (not over a batch/no-tty session) -- it signs in
 # interactively, printing Microsoft's device-code URL to whatever terminal
 # called it, and so is the one subcommand that never uses systemd-run.
+# BUZON-ENTRAR-FUENTE-1 -- `entrar` now also takes one OPTIONAL `<id>`
+# (checked against ID_FUENTE_RE, same as every other subcommand's own id
+# argument, before anything runs), forwarded to python as its own
+# `--fuente <id>` argv element, never interpolated into the inner shell
+# string; required the moment a second source is configured, since
+# `python -m duna_buzon entrar` with no `--fuente` only works while exactly
+# one source exists. No id: today's behaviour exactly.
 #
 # `deploy` self-updates (HOST-AUTOACTUALIZAR-BUZON-1): right after the pull
 # and before anything that depends on the new code, it compares the pulled
@@ -192,7 +199,7 @@ DENYLIST_SECRETO_RE='(TOKEN|SECRET|PASSWORD|CLAVE|_KEY|CIFRADO|CLIENT_ID|DSN|PRI
 LIMITE_REGLAS_BYTES=65536
 
 usage() {
-    echo "usage: duna-deploy-buzon {status|deploy [--dry-run]|entrar|rollback-script|" \
+    echo "usage: duna-deploy-buzon {status|deploy [--dry-run]|entrar [<id>]|rollback-script|" \
         "carpetas <id>|fijar-carpetas <id> <carpeta>...|fijar-carpetas <id> --todas|" \
         "registros <unidad> [n]|rebobinar-cursor <id> <fecha> [--aplicar]|" \
         "reglas-ver <fuente>|reglas <fuente> [--aplicar]|" \
@@ -225,13 +232,21 @@ parse_args() {
     REGLAS_VER_ID=""
     REGLAS_ID=""
     REGLAS_APLICAR=0
+    ENTRAR_ID=""
     ENV_TIENE_CLAVE=""
     ENV_SET_CLAVE=""
     ENV_SET_VALOR=""
     ENV_SET_APLICAR=0
     case "$SUBCOMMAND" in
-        status | entrar | rollback-script | alertas)
+        status | rollback-script | alertas)
             [[ $# -eq 0 ]] || usage
+            ;;
+        entrar)
+            [[ $# -eq 0 || $# -eq 1 ]] || usage
+            if [[ $# -eq 1 ]]; then
+                ENTRAR_ID="$1"
+                [[ "$ENTRAR_ID" =~ $ID_FUENTE_RE ]] || usage
+            fi
             ;;
         deploy)
             local arg
@@ -1071,19 +1086,28 @@ cmd_rebobinar_cursor() {
 # Finanzas token. Refuses, before any of that, if `deploy` has never created
 # the venv.
 cmd_entrar() {
+    local id="$1"
     if [[ ! -x "$REPO/.venv/bin/python" ]]; then
         echo "duna-deploy-buzon: refusing: run \`duna-deploy-buzon deploy\` first" >&2
         exit 1
     fi
 
+    # "$id" reaches the inner bash as its own positional argument ($1 of
+    # that bash -c invocation, passed after the closing quote below) --
+    # never interpolated into the single-quoted script string itself,
+    # same convention as every other id this script forwards to python.
     exec runuser -u duna -- /bin/bash -c '
         set -a
         . /dev/fd/3
         . /dev/fd/4
         set +a
         exec 3<&- 4<&-
-        exec "'"$REPO"'/.venv/bin/python" -m duna_buzon entrar
-    ' 3<"$ENV_CLIENTE" 4<"$ENV_TOKEN"
+        if [[ -n "$1" ]]; then
+            exec "'"$REPO"'/.venv/bin/python" -m duna_buzon entrar --fuente "$1"
+        else
+            exec "'"$REPO"'/.venv/bin/python" -m duna_buzon entrar
+        fi
+    ' bash "$id" 3<"$ENV_CLIENTE" 4<"$ENV_TOKEN"
 }
 
 # Restores the installed entry script and/or sudoers fragment from the
@@ -1113,7 +1137,7 @@ dispatch() {
     case "$subcommand" in
         status) cmd_status "$dry_run" ;;
         deploy) cmd_deploy "$dry_run" "$reexec" ;;
-        entrar) cmd_entrar ;;
+        entrar) cmd_entrar "$ENTRAR_ID" ;;
         rollback-script) cmd_rollback_script ;;
         carpetas) cmd_carpetas "$CARPETA_ID" ;;
         fijar-carpetas) cmd_fijar_carpetas "$FIJAR_ID" "$FIJAR_TODAS" "${FIJAR_CARPETAS[@]+"${FIJAR_CARPETAS[@]}"}" ;;

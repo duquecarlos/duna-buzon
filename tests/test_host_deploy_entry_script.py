@@ -97,7 +97,7 @@ def test_argumento_extra_tipo_ruta_se_rechaza() -> None:
     assert resultado.returncode == 2
     assert "usage" in resultado.stderr.lower()
 
-    resultado = _run("entrar", "algo-mas")
+    resultado = _run("entrar", "algo-mas", "otro-extra")
     assert resultado.returncode == 2
     assert "usage" in resultado.stderr.lower()
 
@@ -242,6 +242,64 @@ def test_entrar_rechaza_si_falta_el_venv_antes_de_runuser() -> None:
     assert indice_check < indice_exec_runuser
     assert "deploy" in bloque_entrar[indice_check:indice_exec_runuser]
     assert "$REPO/.venv/bin/python" in bloque_entrar[indice_check:indice_exec_runuser]
+
+
+# ---------------------------------------------------------------------------
+# `entrar [<id>]` (BUZON-ENTRAR-FUENTE-1) -- an optional source id, so Carlos
+# can target one source when more than one is configured.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("entrar", "Mayusculas-No-Validas"),
+        ("entrar", "con espacio"),
+        ("entrar", "con;punto-y-coma"),
+        ("entrar", "../etc/passwd"),
+    ],
+)
+def test_entrar_id_invalido_se_rechaza_con_uso(argumentos: tuple[str, ...]) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 2
+    assert "usage" in resultado.stderr.lower()
+
+
+@pytest.mark.parametrize("argumentos", [("entrar",), ("entrar", "hotmail-carlos")])
+def test_entrar_sin_id_o_con_id_valido_pasa_el_chequeo_de_forma_y_solo_falla_por_euid(
+    argumentos: tuple[str, ...],
+) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 1
+    assert "root" in resultado.stderr.lower()
+    assert "usage" not in resultado.stderr.lower()
+
+
+def test_entrar_fuente_se_traduce_a_la_bandera_python_solo_cuando_hay_id() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_entrar() {") : contenido.index("dispatch() {")]
+    assert '--fuente "$1"' in bloque
+    indice_if = bloque.index('if [[ -n "$1" ]]')
+    indice_fuente = bloque.index('--fuente "$1"')
+    indice_else = bloque.index("else", indice_if)
+    assert indice_if < indice_fuente < indice_else
+    # The no-id branch keeps calling python with no --fuente at all.
+    bloque_else = bloque[indice_else : bloque.index("fi", indice_else)]
+    assert "duna_buzon entrar" in bloque_else
+    assert "--fuente" not in bloque_else
+
+
+def test_entrar_id_nunca_se_interpola_directamente_en_el_script() -> None:
+    # The id reaches the inner bash as its own positional argument ($1,
+    # passed as an argv element AFTER the closing quote below) -- never
+    # spliced into the single-quoted script string itself the way $REPO
+    # is (safe only because REPO is a fixed constant, never from argv).
+    contenido = _contenido()
+    bloque_entrar = contenido[contenido.index("cmd_entrar() {") : contenido.index("dispatch() {")]
+    indice_cierre_comilla = bloque_entrar.rindex("'")
+    linea_final = bloque_entrar[indice_cierre_comilla:]
+    assert '"$id"' in linea_final
+    assert "eval" not in bloque_entrar
 
 
 def test_status_y_deploy_nunca_usan_pty() -> None:

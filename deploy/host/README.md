@@ -88,7 +88,7 @@ sudo visudo -c
 ```
 sudo -n /usr/local/sbin/duna-deploy-buzon status
 sudo -n /usr/local/sbin/duna-deploy-buzon deploy [--dry-run]
-sudo -n /usr/local/sbin/duna-deploy-buzon entrar
+sudo -n /usr/local/sbin/duna-deploy-buzon entrar [<id>]
 sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script
 sudo -n /usr/local/sbin/duna-deploy-buzon carpetas <id>
 sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>...
@@ -113,9 +113,12 @@ by `duna`) if it does not already exist -- and never deletes it -- then, for eac
 `duna-buzon.service`/`duna-buzon.timer`, diffs the repository's own copy against what is installed
 under `/etc/systemd/system/`, installs only the ones that differ, and prints each as `sin cambios` or
 `actualizada` (`BUZON-ENTRADA-UNIDADES-REGISTROS-1`) -- then runs exactly one `systemctl daemon-reload`,
-`systemctl enable --now duna-buzon.timer`, and finishes with the same health check. `entrar` is the one
-subcommand for CARLOS HIMSELF, run directly in his own SSH terminal (never through an automated, no-tty
-session): it signs in interactively and prints Microsoft's own device-code URL to that terminal.
+`systemctl enable --now duna-buzon.timer`, and finishes with the same health check. `entrar [<id>]` is the
+one subcommand for CARLOS HIMSELF, run directly in his own SSH terminal (never through an automated, no-tty
+session): it signs in interactively and prints Microsoft's own device-code URL to that terminal. `<id>` is
+optional while exactly one source is configured (`BUZON-ENTRAR-FUENTE-1`) -- the moment a second source
+exists, name the one to sign in: `sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos`, which
+forwards straight to `python -m duna_buzon entrar --fuente hotmail-carlos`.
 `rollback-script` restores this entry script and its sudoers fragment from the `.prev` copies
 autoactualizar kept, undoing its most recent install. `carpetas <id>` and `fijar-carpetas <id> ...` are
 `BUZON-CARPETAS-MICROSOFT-CLI-1`'s operator tooling over an existing source's `carpetas` setting -- see
@@ -414,8 +417,11 @@ forever) -- and `remedio` pointing only at the source id (check the mailbox is s
 an auth problem. `remedio` for a `"tipo": "auth"` entry is specific to the source: `entrar --fuente <id>` for a
 `local`-origen microsoft source, a new app password followed by the same `entrar` for `local`-origen
 imap, and reconnecting in Cuenta Duna for a `origen="cuenta"` source (this connector never holds that
-credential itself). `status`'s own health check does not run this -- `alertas` is its own call, meant for
-Main's session-start hub check to relay a dead credential or a gone-quiet source to Carlos's own desk. A
+credential itself). That `entrar --fuente <id>` is python's own command, run as `duna` -- Carlos reaches
+it through the host entry script instead (`BUZON-ENTRAR-FUENTE-1`):
+`sudo -n /usr/local/sbin/duna-deploy-buzon entrar <id>`. `status`'s own health check does not run this --
+`alertas` is its own call, meant for Main's session-start hub check to relay a dead credential or a
+gone-quiet source to Carlos's own desk. A
 console line surfacing the same thing in the admin UI needs a Buzón-to-console read that does not exist
 yet (a named follow-up, not built by this slice). `estado` also prints the same ALERTA per affected
 source, and `sincronizar`'s own journal line for a pass that stops on auth gains `alerta=si` once past
