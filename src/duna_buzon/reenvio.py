@@ -56,9 +56,15 @@ matcher ever sees it -- it never matches a bank rule itself, so it always
 ends up in `descartados/`, but only AFTER the code was either posted or
 (this pass) could not be -- in which case the object is left in
 `pendientes/` for the next pass to retry, rather than discarding a code
-that was never delivered. UNVERIFIED against a real Gmail confirmation
-email (this slice had none to read): `_extraer_codigo_confirmacion_gmail`'s
-own docstring names exactly what is and is not confirmed.
+that was never delivered. BUZON-REENVIO-VERIFICAR-1 -- `_PATRON_CODIGO_
+ETIQUETADO`'s own docstring names what is confirmed about this email's
+shape (Gmail's own 9-digit code after an explicit "Confirmation code:"/
+"Código de confirmación:" label) and what is still a best-effort fallback
+for a forward this slice had no real sample of (any digit run with no
+label at all). `extraer_enlace_confirmacion_gmail` extracts the
+confirmation LINK the same email carries, but this slice does not thread
+it onto the wire to Cuenta Duna -- see that function's own docstring and
+this slice's own ledger entry for why, and for the follow-up it leaves.
 """
 
 from __future__ import annotations
@@ -93,12 +99,42 @@ _CARPETA_DESCARTADOS = "descartados"
 
 _REMITENTE_CONFIRMACION_GMAIL = "forwarding-noreply@google.com"
 
-# Best-effort: Gmail's own forwarding-confirmation email was not available
-# to this slice to read directly, so this looks for a long run of digits --
-# observed, across widely-documented examples of that email, to be how its
-# own confirmation code is shown in the body. See this function's own
-# docstring for what this slice could and could not confirm.
-_PATRON_CODIGO_CONFIRMACION_GMAIL = re.compile(r"\b(\d{10,20})\b")
+# BUZON-REENVIO-VERIFICAR-1 -- Gmail's own forwarding-confirmation email
+# shows its code after an explicit label, "Confirmation code:" (English)
+# or "Código de confirmación:" (Spanish; matched with or without the
+# accents, since a mail client's own text extraction can drop them), as a
+# 6-12 digit number -- never fewer (too easy to guess) nor more (Gmail's
+# own codes are documented to be 9 digits; a wider range is kept here only
+# as slack against a future length change, never to swallow an unrelated
+# long number). `\b` on both sides -- never a PREFIX of a longer digit
+# run, which `{6,12}` alone would quietly accept.
+_PATRON_CODIGO_ETIQUETADO = re.compile(
+    r"(?:confirmation\s+code|c[oó]digo\s+de\s+confirmaci[oó]n)\s*:?\s*\b(\d{6,12})\b",
+    re.IGNORECASE,
+)
+
+# Fallback only -- no label found. The longest digit run in the text,
+# picked from whatever is left AFTER every URL has been stripped out (see
+# `_sin_urls`), so a tracking id or a verification token embedded in a
+# link is never mistaken for the code itself.
+_PATRON_CODIGO_FALLBACK = re.compile(r"\d{6,}")
+
+# Any URL at all -- stripped from the text before either pattern above
+# ever runs over it, so neither a labeled nor a fallback match can land
+# on digits that are actually part of a link.
+_PATRON_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+
+# Gmail's own forwarding-confirmation LINK -- always on one of these two
+# hosts (`mail-settings.google.com`, or `mail.google.com/mail/...` with a
+# `vf-` path segment for "verify forwarding"). Trailing sentence
+# punctuation a plain-text body tacks on (`.`, `,`, `)`, closing quotes)
+# is stripped by the caller, never matched into the link itself.
+_PATRON_ENLACE_CONFIRMACION_GMAIL = re.compile(
+    r"https?://(?:mail-settings\.google\.com|mail\.google\.com/mail)/\S+",
+    re.IGNORECASE,
+)
+
+_PUNTUACION_FINAL = ".,;:)>]\"'"
 
 # Gmail's "---------- Forwarded message ---------" block and Outlook's own
 # "From: ... Sent: ... To: ... Subject: ..." block both put `From:` on its
@@ -304,19 +340,61 @@ def es_confirmacion_gmail(mensaje_crudo: bytes) -> bool:
     return _direccion(mensaje.get("From")).strip().casefold() == _REMITENTE_CONFIRMACION_GMAIL
 
 
-def extraer_codigo_confirmacion_gmail(mensaje_crudo: bytes) -> str | None:
-    """Best-effort -- see this module's own docstring. Returns the first
-    run of 10-20 digits found in the plain-text body, or (failing that) the
-    HTML body stripped to text; `None` when neither carries one."""
-    mensaje = email.message_from_bytes(mensaje_crudo)
+def _sin_urls(texto: str) -> str:
+    """`texto` with every `http(s)://...` run replaced by a single space
+    -- never simply deleted, so a label and a code that a URL happened to
+    sit between do not get spliced into one new, spurious digit run."""
+    return _PATRON_URL.sub(" ", texto)
+
+
+def _cuerpo_de_confirmacion(mensaje: email.message.Message) -> str | None:
     texto = _primer_cuerpo(mensaje, "text/plain")
     if texto is None:
         html = _primer_cuerpo(mensaje, "text/html")
         texto = html_a_texto(html) if html is not None else None
-    if not texto:
+    return texto
+
+
+def extraer_codigo_confirmacion_gmail(mensaje_crudo: bytes) -> str | None:
+    """`reenvio-entrada-v1.md`'s own wording, restated by
+    `BUZON-REENVIO-VERIFICAR-1`: the code after Gmail's own label
+    (`_PATRON_CODIGO_ETIQUETADO`), checked in the body first and then the
+    subject -- a manually-forwarded confirmation sometimes carries the
+    label only in one or the other. Falls back to the longest digit run
+    in the body ONLY when no label matched anywhere, and never over a
+    URL's own digits either way (`_sin_urls`)."""
+    mensaje = email.message_from_bytes(mensaje_crudo)
+    cuerpo = _sin_urls(_cuerpo_de_confirmacion(mensaje) or "")
+    asunto = _sin_urls(_decodificar_texto_encabezado(mensaje.get("Subject")) or "")
+
+    for texto in (cuerpo, asunto):
+        coincidencia = _PATRON_CODIGO_ETIQUETADO.search(texto)
+        if coincidencia is not None:
+            return coincidencia.group(1)
+
+    coincidencias_fallback = _PATRON_CODIGO_FALLBACK.findall(cuerpo)
+    if not coincidencias_fallback:
         return None
-    coincidencia = _PATRON_CODIGO_CONFIRMACION_GMAIL.search(texto)
-    return coincidencia.group(1) if coincidencia else None
+    return max(coincidencias_fallback, key=len)
+
+
+def extraer_enlace_confirmacion_gmail(mensaje_crudo: bytes) -> str | None:
+    """The confirmation LINK Gmail's own email carries alongside the code
+    -- `None` when neither the body nor the subject has one.
+    BUZON-REENVIO-VERIFICAR-1's own follow-up: `cuenta.
+    enviar_confirmacion_reenvio`'s wire (`contracts/reenvio-entrada-v1.md`)
+    has no field for this link, and this slice does not add one -- doing
+    so would be a cross-repo contract change this slice's own `touches:`
+    was never approved for. See this slice's own ledger entry for the
+    follow-up this leaves for Cuenta Duna."""
+    mensaje = email.message_from_bytes(mensaje_crudo)
+    cuerpo = _cuerpo_de_confirmacion(mensaje) or ""
+    asunto = _decodificar_texto_encabezado(mensaje.get("Subject")) or ""
+    for texto in (cuerpo, asunto):
+        coincidencia = _PATRON_ENLACE_CONFIRMACION_GMAIL.search(texto)
+        if coincidencia is not None:
+            return coincidencia.group(0).rstrip(_PUNTUACION_FINAL)
+    return None
 
 
 def _ruta_destino(clave_pendiente: str, carpeta: str) -> str:

@@ -16,6 +16,7 @@ from duna_buzon.reenvio import (
     ejecutar_pasada_reenvio,
     es_confirmacion_gmail,
     extraer_codigo_confirmacion_gmail,
+    extraer_enlace_confirmacion_gmail,
     extraer_origen,
 )
 from duna_buzon.reglas import Reglas
@@ -207,20 +208,92 @@ def test_un_remitente_distinto_no_es_confirmacion_de_gmail() -> None:
     assert es_confirmacion_gmail(mensaje.as_bytes()) is False
 
 
-def test_extrae_el_codigo_de_confirmacion_del_cuerpo() -> None:
+def test_extrae_el_codigo_de_confirmacion_del_cuerpo_en_espanol() -> None:
     mensaje = MIMEText(
         "Se solicito reenviar correo a tu direccion. "
-        "Codigo de confirmacion: 12345678901234. "
+        "Codigo de confirmacion: 123456789. "
         "Si no reconoces esto, ignora este mensaje."
     )
     mensaje["From"] = "forwarding-noreply@google.com"
-    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) == "12345678901234"
+    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) == "123456789"
+
+
+def test_extrae_el_codigo_de_confirmacion_del_cuerpo_en_espanol_con_tildes() -> None:
+    mensaje = MIMEText("Código de confirmación: 123456789.")
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) == "123456789"
+
+
+def test_extrae_el_codigo_de_confirmacion_del_cuerpo_en_ingles() -> None:
+    mensaje = MIMEText(
+        "You requested to forward your mail. "
+        "Confirmation code: 987654321. "
+        "If you did not request this, ignore this email."
+    )
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) == "987654321"
+
+
+def test_extrae_el_codigo_de_confirmacion_del_asunto_si_no_esta_en_el_cuerpo() -> None:
+    mensaje = MIMEText("ver el enlace para confirmar el reenvio")
+    mensaje["From"] = "forwarding-noreply@google.com"
+    mensaje["Subject"] = "Confirmation code: 123456789"
+    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) == "123456789"
+
+
+def test_un_numero_largo_dentro_de_una_url_nunca_se_toma_como_codigo() -> None:
+    mensaje = MIMEText(
+        "Confirma el reenvio visitando "
+        "https://mail-settings.google.com/mail/vf-123456789012345 "
+        "en los proximos tres dias."
+    )
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) is None
+
+
+def test_fallback_al_digito_mas_largo_fuera_de_una_url_si_no_hay_etiqueta() -> None:
+    mensaje = MIMEText(
+        "Visita https://mail-settings.google.com/mail/vf-123456789012345 "
+        "o usa este numero sin etiqueta: 987654321 para confirmar."
+    )
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) == "987654321"
 
 
 def test_sin_codigo_en_el_cuerpo_devuelve_none() -> None:
     mensaje = MIMEText("no hay ningun codigo aqui")
     mensaje["From"] = "forwarding-noreply@google.com"
     assert extraer_codigo_confirmacion_gmail(mensaje.as_bytes()) is None
+
+
+def test_extrae_el_enlace_de_confirmacion_mail_settings() -> None:
+    mensaje = MIMEText(
+        "Confirmation code: 123456789. "
+        "Click here to confirm: https://mail-settings.google.com/mail/vf-abc123."
+    )
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert (
+        extraer_enlace_confirmacion_gmail(mensaje.as_bytes())
+        == "https://mail-settings.google.com/mail/vf-abc123"
+    )
+
+
+def test_extrae_el_enlace_de_confirmacion_mail_google_com() -> None:
+    mensaje = MIMEText(
+        "Codigo de confirmacion: 123456789. "
+        "Confirma aqui: https://mail.google.com/mail/vf-xyz789?hl=es"
+    )
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert (
+        extraer_enlace_confirmacion_gmail(mensaje.as_bytes())
+        == "https://mail.google.com/mail/vf-xyz789?hl=es"
+    )
+
+
+def test_sin_enlace_de_confirmacion_devuelve_none() -> None:
+    mensaje = MIMEText("Codigo de confirmacion: 123456789. Sin ningun enlace aqui.")
+    mensaje["From"] = "forwarding-noreply@google.com"
+    assert extraer_enlace_confirmacion_gmail(mensaje.as_bytes()) is None
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +431,7 @@ def test_solo_lista_el_prefijo_del_propio_token(tmp_path) -> None:
 
 def test_confirmacion_de_gmail_se_posta_a_cuenta_y_se_descarta(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
-    mensaje = MIMEText("Codigo de confirmacion: 98765432109876.")
+    mensaje = MIMEText("Codigo de confirmacion: 987654321.")
     mensaje["From"] = "forwarding-noreply@google.com"
     r2 = FakeR2({clave: mensaje.as_bytes()})
     cuenta = FakeCuenta()
@@ -374,7 +447,7 @@ def test_confirmacion_de_gmail_se_posta_a_cuenta_y_se_descarta(tmp_path) -> None
     )
     finanzas.cerrar()
 
-    assert cuenta.llamadas == [("98765432109876", _TOKEN)]
+    assert cuenta.llamadas == [("987654321", _TOKEN)]
     assert llamadas == []  # never reaches Finanzas -- it is not a bank entry
     assert resultado.confirmaciones_gmail == 1
     assert r2.movimientos == [(clave, f"descartados/{_TOKEN}/1.eml")]
@@ -382,7 +455,7 @@ def test_confirmacion_de_gmail_se_posta_a_cuenta_y_se_descarta(tmp_path) -> None
 
 def test_si_cuenta_rechaza_la_confirmacion_el_objeto_queda_pendiente_para_reintentar(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
-    mensaje = MIMEText("Codigo de confirmacion: 98765432109876.")
+    mensaje = MIMEText("Codigo de confirmacion: 987654321.")
     mensaje["From"] = "forwarding-noreply@google.com"
     r2 = FakeR2({clave: mensaje.as_bytes()})
     cuenta = FakeCuenta(falla=True)
@@ -393,7 +466,7 @@ def test_si_cuenta_rechaza_la_confirmacion_el_objeto_queda_pendiente_para_reinte
     )
     finanzas.cerrar()
 
-    assert cuenta.llamadas == [("98765432109876", _TOKEN)]
+    assert cuenta.llamadas == [("987654321", _TOKEN)]
     assert resultado.confirmaciones_gmail == 0
     assert r2.movimientos == []
     assert clave in r2.objetos  # left for the next pass to retry
@@ -401,7 +474,7 @@ def test_si_cuenta_rechaza_la_confirmacion_el_objeto_queda_pendiente_para_reinte
 
 def test_sin_cliente_cuenta_la_confirmacion_se_descarta_sin_postear(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
-    mensaje = MIMEText("Codigo de confirmacion: 98765432109876.")
+    mensaje = MIMEText("Codigo de confirmacion: 987654321.")
     mensaje["From"] = "forwarding-noreply@google.com"
     r2 = FakeR2({clave: mensaje.as_bytes()})
     finanzas = _finanzas(lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path)
