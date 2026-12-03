@@ -815,30 +815,67 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     return tokens
 
 
-def _estado_wire_para(
-    config: Config, fuente: FuenteConfig, ahora: datetime.datetime
-) -> FuenteEstadoWire | None:
-    """This source's own heartbeat row for `enviar_estado`, or `None` when
-    it has never completed a single pass yet (no `historial.jsonl` to read
-    `ultimo_paso_en`/`vistos`/`reenviados` from -- there is nothing true to
-    report yet, so it is simply left out of THIS heartbeat; it joins the
-    next one, the moment its first pass finishes).
+# BUZON-ESTADO-REAL-1 -- the three stop reasons `_agregar_historial` ever
+# records for a pass that stopped BEFORE it ever reached `listar_mensajes`
+# (microsoft/imap/google) or the R2 `pendientes/<token>/` listing (reenvio):
+# an auth failure raised before a provider is even built (`_ejecutar_una_
+# fuente`'s own first `except`), a `reglas.json` that failed to parse
+# (either runner's own `reglas error=...` bail-out), or -- `reenvio` only --
+# no R2 client configured at all. Every OTHER `errors` value, including
+# `None` (a clean pass), means this pass DID reach the mailbox, whatever
+# happened to the mail it found afterwards (a mid-pass auth failure, a
+# transient Finanzas error, a permanent rejection) -- `_leyo_buzon` below is
+# the one place that tells the two apart, from `historial.jsonl` alone,
+# without widening `RegistroPasada`'s own schema.
+_PREFIJOS_PASADA_SIN_LECTURA = (
+    "auth error=",
+    "reglas error=",
+    "r2 error=no_configurado",
+)
 
-    `vistos`/`reenviados` come from the LATEST recorded pass -- this run's
-    own fresh numbers for a source that just ran (`_agregar_historial`
-    already wrote them, earlier in this same pass), or the previous run's
-    for one that did not run this time (inactive, or a Cuenta pull that
-    came back without it) -- never fabricated as zero, which would read as
-    "checked, found nothing" rather than "did not run".
+
+def _leyo_buzon(pasada: modulo_historial.RegistroPasada) -> bool:
+    """Whether `pasada` actually reached this source's own mailbox (or, for
+    `reenvio`, its own R2 bucket) -- see `_PREFIJOS_PASADA_SIN_LECTURA`
+    above for the full, closed list of stop reasons that mean it did not."""
+    return pasada.errors is None or not pasada.errors.startswith(_PREFIJOS_PASADA_SIN_LECTURA)
+
+
+def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire | None:
+    """This source's own heartbeat row for `enviar_estado`, or `None` when
+    no recorded pass ever reached the mailbox (`_leyo_buzon`) -- either
+    because it has never completed a single pass yet (no `historial.jsonl`
+    at all), or because every pass retained in it (`historial.CAPACIDAD`,
+    the most recent 20) stopped before reaching the mailbox. Either way
+    there is nothing true to report for `ultimo_paso_en`/`vistos`/
+    `reenviados` -- a REQUIRED field on the wire (`cuenta.FuenteEstadoWire.
+    ultimo_paso_en: str`, never `| None`) -- so the source is simply left
+    out of THIS heartbeat; it joins the next one the moment a pass of its
+    own reaches the mailbox again (BUZON-ESTADO-REAL-1).
+
+    `ultimo_paso_en`/`vistos`/`reenviados` come from the LATEST pass that
+    reached the mailbox, never the latest ATTEMPT regardless of outcome
+    (BUZON-ESTADO-REAL-1, fixing the false "ultimo paso hoy" a purely
+    auth-failing source used to show): this run's own fresh numbers for a
+    source that just ran and reached it, or an earlier run's for one that
+    did not reach it again this time (inactive, a Cuenta pull that came
+    back without it, or one whose most recent passes are all auth
+    failures) -- never fabricated as zero, which would read as "checked,
+    found nothing" rather than "did not check".
 
     `alerta="reingreso_requerido"` for exactly the two reconnect-needed
     cases this connector already tracks: an `origen="cuenta"` source Cuenta
-    Duna no longer returns (`activa=False`), or a `local` source whose own
-    auth has been failing past `BUZON_ALERTA_AUTH_HORAS` (the same
-    `_estado_alerta` threshold `estado`/`alertas` already use). `None`
-    otherwise -- this connector has no other failure it can attribute to a
-    single source today, so `"error"` is named by the contract but never
-    sent here.
+    Duna no longer returns (`activa=False`), or ANY source (local or
+    Cuenta-sourced) whose own auth is failing RIGHT NOW
+    (`alerta.cargar_auth_fallando_desde` -- set the moment a pass fails on
+    auth, cleared the moment one authenticates again). Unlike `estado`/
+    `alertas`' own operator-facing ALERTA, this reads that marker with NO
+    hour threshold at all (BUZON-ESTADO-REAL-1): `BUZON_ALERTA_AUTH_HORAS`
+    is a noise control for the operator's own console, never a reason to
+    tell the person on Cuenta's screen their mail is flowing when it is
+    not. `None` otherwise -- this connector has no other failure it can
+    attribute to a single source today, so `"error"` is named by the
+    contract but never sent here.
 
     `fuente_conectada_id` (`CUENTA-BUZON-FUENTE-ID-ECO-2`) is the Cuenta
     Duna id Cuenta itself sent for this mailbox, echoed back so Cuenta can
@@ -857,14 +894,14 @@ def _estado_wire_para(
 
     directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
     registros, _ = modulo_historial.leer_historial(directorio)
-    if not registros:
+    ultimo_exitoso = next((pasada for pasada in reversed(registros) if _leyo_buzon(pasada)), None)
+    if ultimo_exitoso is None:
         return None
-    ultimo = registros[-1]
 
     alerta: str | None = None
     if fuente.origen == "cuenta" and not fuente.activa:
         alerta = "reingreso_requerido"
-    elif _estado_alerta(config, fuente, ahora) is not None:
+    elif modulo_alerta.cargar_auth_fallando_desde(directorio) is not None:
         alerta = "reingreso_requerido"
 
     return FuenteEstadoWire(
@@ -873,9 +910,9 @@ def _estado_wire_para(
         direccion=fuente.direccion,
         etiqueta=fuente.etiqueta or None,
         origen="cuenta" if fuente.origen == "cuenta" else "buzon",
-        ultimo_paso_en=ultimo.finalizado_en,
-        vistos=ultimo.vistos,
-        reenviados=ultimo.reenviados,
+        ultimo_paso_en=ultimo_exitoso.finalizado_en,
+        vistos=ultimo_exitoso.vistos,
+        reenviados=ultimo_exitoso.reenviados,
         alerta=alerta,
         # CUENTA-BUZON-FUENTE-ID-ECO-2 -- `id_fuente_conectada_efectiva`
         # already returns `None` for a local source, so this is correct
@@ -905,7 +942,7 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
     fuentes_wire = [
         wire
         for fuente in modulo_fuentes.listar_fuentes(config.directorio_datos)
-        if (wire := _estado_wire_para(config, fuente, ahora)) is not None
+        if (wire := _estado_wire_para(config, fuente)) is not None
     ]
 
     cliente = _construir_cliente_cuenta(config)

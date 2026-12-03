@@ -551,18 +551,25 @@ heartbeat, `POST {BUZON_CUENTA_URL}/servicio/buzon/estado/{BUZON_CUENTA_SUB}`, c
 this connector's own sources -- local and Cuenta-sourced alike, per `../dev-protocol/contracts/buzon-estado-a-
 cuenta-v1.md`: each source's own id, provider, a MASKED address (`c***@hotmail.com`, never the real one), its
 label, who holds the connection (`"buzon"` for a `local`-origen source, `"cuenta"` for one Cuenta Duna connected),
-the latest recorded pass's own finish time and vistos/reenviados, and `"reingreso_requerido"` when that source
-needs reconnecting (an `origen="cuenta"` source Cuenta Duna no longer returns, or a `local` one past its own
-`BUZON_ALERTA_AUTH_HORAS` threshold), and -- for an `origen="cuenta"` source only, `null` for a local one --
+the finish time and vistos/reenviados of the LATEST pass that actually reached the mailbox (`BUZON-ESTADO-REAL-1`
+-- never the latest attempt regardless of outcome, so a source stuck failing on auth never shows a fresh-looking
+"último paso" for a pass that never read anything), and `"reingreso_requerido"` when that source needs
+reconnecting: an `origen="cuenta"` source Cuenta Duna no longer returns, or ANY source (local or Cuenta-sourced)
+whose own auth is failing RIGHT NOW. Unlike the operator-facing `estado`/`alertas` ALERTA, this reads with NO
+`BUZON_ALERTA_AUTH_HORAS` threshold at all (`BUZON-ESTADO-REAL-1`) -- that threshold stays exactly as it was for
+the operator's own console, but the person looking at Cuenta's screen is never told their mail is flowing when
+it has in fact been failing to sign in since the very first failed pass. A source whose every retained pass
+(the most recent `historial.CAPACIDAD`, 20) failed before ever reaching the mailbox has nothing true to report
+for the wire's own required `ultimo_paso_en` and is left out of that pass's heartbeat entirely, same as one that
+has never completed a single pass yet; either way it joins the next heartbeat the moment a pass of its own
+reaches the mailbox again. And -- for an `origen="cuenta"` source only, `null` for a local one --
 `fuente_conectada_id` (`CUENTA-BUZON-FUENTE-ID-ECO-2`): the exact Cuenta Duna `id` this mailbox was pulled
 under, echoed back per `buzon-estado-a-cuenta-v1.md` so Cuenta can link this row to the `fuente_conectada` it
 already knows about. Never a subject, a sender, a token, or the unmasked address. A value that fails a local
 uuid check is sent as `null` instead (never itself -- Cuenta would reject the whole heartbeat with a 422 over
 one bad field) and logged as one count-only line (`cuenta: fuente_conectada_id invalido omitidos=<n>`), never
-the id itself. A source that has never completed a single pass yet is left out of that pass's heartbeat; it
-joins the next one the moment its first pass finishes. A failed or unconfigured push is never an error for the
-pass: logged as one count-only line (`cuenta: cuenta estado http=...` / `error=...`) and the pass's own exit
-code is unaffected.
+the id itself. A failed or unconfigured push is never an error for the pass: logged as one count-only line
+(`cuenta: cuenta estado http=...` / `error=...`) and the pass's own exit code is unaffected.
 
 ### Receiving forwarded mail instead of an OAuth connection (BUZON-REENVIO-RECEPTOR-1)
 
