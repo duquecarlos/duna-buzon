@@ -197,6 +197,30 @@ def _tiene_adjuntos_desde_fila(valor: Any) -> bool:
     return str(valor) == "1"
 
 
+def _tamano_entero_desde_fila(valor: Any) -> int:
+    """BUZON-ZOHO-ATTACHMENTSIZE-NUMERIC-GUARD-1 -- `attachmentinfo`'s own
+    `attachmentSize` is parsed with a bare `int(...)` call before this
+    slice; a value that is not a clean integer (Zoho sends something other
+    than the numeric-string sample its own docs show, a future API change)
+    raised `ValueError` straight out of `listar_adjuntos_metadata`, UNCAUGHT
+    by `sincronizar.ejecutar_pasada`'s own try/except (`ProveedorAutenticacion
+    Error`/`ProveedorErrorTransitorio` only, same gap `BUZON-SIGUIENTE-
+    SEGUIMIENTO-2026-12-03-B` fixed for Graph's `contentBytes`) and by
+    `cli.py`'s per-source loop (no try/except around a source's own pass at
+    all) -- crashing not just this source's pass but every OTHER source
+    still queued behind it in the same run, repeating identically on every
+    future pass since nothing ever counts or skips past it. `tamano` is
+    carried on `AdjuntoMetadata` purely as information -- no caller in this
+    codebase ever reads it to decide anything -- so a value this cannot
+    parse falls back to `0` rather than dropping the attachment itself: the
+    real bytes are still fetched normally, by `metadato.id`, in a later
+    call this field never influences."""
+    try:
+        return int(valor or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _mensaje_resumen_desde_fila(fila: dict) -> MensajeResumen:
     message_id = str(fila["messageId"])
     # `sender` is a DISPLAY NAME, never an address -- the address is
@@ -338,7 +362,7 @@ class ZohoMailClient:
             AdjuntoMetadata(
                 id=str(fila.get("attachmentId") or ""),
                 nombre=fila.get("attachmentName") or "",
-                tamano=int(fila.get("attachmentSize") or 0),
+                tamano=_tamano_entero_desde_fila(fila.get("attachmentSize")),
                 es_en_linea=bool(fila.get("isInline")),
                 tipo_odata="",
             )
