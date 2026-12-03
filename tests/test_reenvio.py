@@ -13,6 +13,7 @@ from duna_buzon.cuenta import CuentaPullError
 from duna_buzon.finanzas import FinanzasClient
 from duna_buzon.r2 import ObjetoR2
 from duna_buzon.reenvio import (
+    TOKEN_PRUEBA_RESERVADO,
     ejecutar_pasada_reenvio,
     es_confirmacion_gmail,
     extraer_codigo_confirmacion_gmail,
@@ -491,6 +492,35 @@ def test_sin_cliente_cuenta_la_confirmacion_se_descarta_sin_postear(tmp_path) ->
 # ---------------------------------------------------------------------------
 # Idempotency on re-run
 # ---------------------------------------------------------------------------
+
+
+def test_el_token_de_prueba_reservado_nunca_llega_a_finanzas(tmp_path) -> None:
+    """BUZON-REENVIO-RUNBOOK-FIX-1 -- the runbook's own manual-test
+    address uses this exact token; whatever lands under its own
+    `pendientes/` must never reach Finanzas, even though it would match
+    every rule."""
+    clave = f"pendientes/{TOKEN_PRUEBA_RESERVADO}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico()})
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request.method)
+        return httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0})
+
+    finanzas = _finanzas(handler, tmp_path)
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=None,
+        reglas=_reglas(),
+        token=TOKEN_PRUEBA_RESERVADO,
+    )
+    finanzas.cerrar()
+
+    assert llamadas == []
+    assert resultado.contadores.vistos == 0
+    assert r2.movimientos == []
+    assert clave in r2.objetos
 
 
 def test_reprocesar_tras_un_movimiento_parcial_nunca_reenvia_dos_veces(tmp_path) -> None:
