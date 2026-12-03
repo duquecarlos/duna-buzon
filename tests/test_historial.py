@@ -122,3 +122,108 @@ def test_archivo_de_historial_es_modo_0600(tmp_path: Path, no_es_windows: None) 
     historial.agregar_pasada(str(tmp_path), _registro(1))
     ruta = tmp_path / historial.NOMBRE_ARCHIVO
     assert cripto.modo_octal(ruta) == 0o600
+
+
+# ---------------------------------------------------------------------------
+# `leyo_buzon` persisted on the pass record (BUZON-ESTADO-REAL-2)
+# ---------------------------------------------------------------------------
+
+
+def test_leyo_buzon_ausente_en_una_linea_legada_es_none(tmp_path: Path) -> None:
+    """A line with no `leyo_buzon` key at all -- exactly what every line
+    written before this slice looks like -- deserializes to `None`, never
+    to `False`: the absence itself must survive the round trip, so
+    `cli._leyo_buzon` can tell "never recorded" apart from "recorded as not
+    having read the mailbox"."""
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO
+    ruta.write_text(
+        json.dumps(
+            {
+                "finalizado_en": "2026-11-01T10:00:00Z",
+                "vistos": 1,
+                "reenviados": 1,
+                "duplicados": 0,
+                "omitidos": 0,
+                "errors": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    registros, descartadas = historial.leer_historial(str(tmp_path))
+    assert descartadas == 0
+    assert registros[0].leyo_buzon is None
+
+
+def test_leyo_buzon_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
+    con_lectura = historial.RegistroPasada(
+        finalizado_en="2026-12-01T10:00:00Z",
+        vistos=1,
+        reenviados=1,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        leyo_buzon=True,
+    )
+    sin_lectura = historial.RegistroPasada(
+        finalizado_en="2026-12-02T10:00:00Z",
+        vistos=0,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        errors="auth error=x",
+        leyo_buzon=False,
+    )
+    historial.agregar_pasada(str(tmp_path), con_lectura)
+    historial.agregar_pasada(str(tmp_path), sin_lectura)
+
+    registros, _ = historial.leer_historial(str(tmp_path))
+    assert [r.leyo_buzon for r in registros] == [True, False]
+
+
+# ---------------------------------------------------------------------------
+# `ultimo_exito.json`, outside `historial.jsonl`'s own bound (BUZON-ESTADO-REAL-2)
+# ---------------------------------------------------------------------------
+
+
+def test_ultimo_exito_sin_archivo_es_none(tmp_path: Path) -> None:
+    assert historial.cargar_ultimo_exito(str(tmp_path)) is None
+
+
+def test_ultimo_exito_guardar_y_cargar_ida_y_vuelta(tmp_path: Path) -> None:
+    historial.guardar_ultimo_exito(
+        str(tmp_path), historial.UltimoExito(finalizado_en="2026-11-10T09:00:00Z", vistos=5, reenviados=5)
+    )
+
+    cargado = historial.cargar_ultimo_exito(str(tmp_path))
+    assert cargado == historial.UltimoExito(finalizado_en="2026-11-10T09:00:00Z", vistos=5, reenviados=5)
+
+
+def test_ultimo_exito_se_sobrescribe_sin_condicion(tmp_path: Path) -> None:
+    historial.guardar_ultimo_exito(
+        str(tmp_path), historial.UltimoExito(finalizado_en="2026-11-10T09:00:00Z", vistos=5, reenviados=5)
+    )
+    historial.guardar_ultimo_exito(
+        str(tmp_path), historial.UltimoExito(finalizado_en="2026-12-01T09:00:00Z", vistos=9, reenviados=1)
+    )
+
+    cargado = historial.cargar_ultimo_exito(str(tmp_path))
+    assert cargado == historial.UltimoExito(finalizado_en="2026-12-01T09:00:00Z", vistos=9, reenviados=1)
+
+
+def test_ultimo_exito_archivo_corrupto_es_none(tmp_path: Path) -> None:
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO_ULTIMO_EXITO
+    ruta.write_text("esto no es json", encoding="utf-8")
+
+    assert historial.cargar_ultimo_exito(str(tmp_path)) is None
+
+
+def test_ultimo_exito_archivo_es_modo_0600(tmp_path: Path, no_es_windows: None) -> None:
+    from duna_buzon import cripto
+
+    historial.guardar_ultimo_exito(
+        str(tmp_path), historial.UltimoExito(finalizado_en="2026-11-10T09:00:00Z", vistos=1, reenviados=1)
+    )
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO_ULTIMO_EXITO
+    assert cripto.modo_octal(ruta) == 0o600

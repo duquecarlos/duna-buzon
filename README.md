@@ -558,11 +558,17 @@ reconnecting: an `origen="cuenta"` source Cuenta Duna no longer returns, or ANY 
 whose own auth is failing RIGHT NOW. Unlike the operator-facing `estado`/`alertas` ALERTA, this reads with NO
 `BUZON_ALERTA_AUTH_HORAS` threshold at all (`BUZON-ESTADO-REAL-1`) -- that threshold stays exactly as it was for
 the operator's own console, but the person looking at Cuenta's screen is never told their mail is flowing when
-it has in fact been failing to sign in since the very first failed pass. A source whose every retained pass
-(the most recent `historial.CAPACIDAD`, 20) failed before ever reaching the mailbox has nothing true to report
-for the wire's own required `ultimo_paso_en` and is left out of that pass's heartbeat entirely, same as one that
-has never completed a single pass yet; either way it joins the next heartbeat the moment a pass of its own
-reaches the mailbox again. And -- for an `origen="cuenta"` source only, `null` for a local one --
+it has in fact been failing to sign in since the very first failed pass. A source never vanishes from the
+heartbeat while it is failing (`BUZON-ESTADO-REAL-2`): when the retained window (the most recent
+`historial.CAPACIDAD`, 20) holds no pass that reached the mailbox, the finish time/vistos/reenviados fall back
+to the latest one that DID, persisted outside that bound (`$BUZON_DATOS/fuentes/<id>/ultimo_exito.json`) --
+however long the failing streak has run since. A source that has NEVER once reached the mailbox but is failing
+on auth RIGHT NOW is still sent, WITH the alert: `ultimo_paso_en` names the one real instant this connector can,
+the moment its current unbroken run of auth failures began, with `vistos`/`reenviados` both `0` (true, never
+fabricated, since nothing has ever been read). Only a source with no success anywhere AND not currently failing
+on auth either has nothing true to report at all, and stays out of that pass's heartbeat, same as one that has
+never completed a single pass yet; it joins the next heartbeat the moment a pass of its own reaches the mailbox,
+or starts failing on auth, again. And -- for an `origen="cuenta"` source only, `null` for a local one --
 `fuente_conectada_id` (`CUENTA-BUZON-FUENTE-ID-ECO-2`): the exact Cuenta Duna `id` this mailbox was pulled
 under, echoed back per `buzon-estado-a-cuenta-v1.md` so Cuenta can link this row to the `fuente_conectada` it
 already knows about. Never a subject, a sender, a token, or the unmasked address. A value that fails a local

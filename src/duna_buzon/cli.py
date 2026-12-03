@@ -413,6 +413,7 @@ def _agregar_historial(
     motivo: str | None,
     finalizado_en: datetime.datetime,
     *,
+    leyo_buzon: bool,
     omitidos_por_error_proveedor: int = 0,
     omitidos_por_fecha_proveedor: int = 0,
 ) -> None:
@@ -426,24 +427,40 @@ def _agregar_historial(
     BUZON-IMAP-FECHA-DROP-VISIBLE-1, and -- for a `reenvio` source --
     `omitidos_por_confirmar`, BUZON-REENVIO-REMITENTE-1): the compact table
     is a trend view, not the full breakdown `estado.json` and
-    `registro.linea_resumen` still carry for the latest pass."""
-    modulo_historial.agregar_pasada(
-        directorio,
-        modulo_historial.RegistroPasada(
-            finalizado_en=registro.formato_fecha_utc(finalizado_en),
-            vistos=contadores.vistos,
-            reenviados=contadores.reenviados,
-            duplicados=contadores.duplicados,
-            omitidos=(
-                contadores.omitidos_por_reglas
-                + contadores.omitidos_por_413_422
-                + contadores.omitidos_por_confirmar
-                + omitidos_por_error_proveedor
-                + omitidos_por_fecha_proveedor
-            ),
-            errors=motivo,
+    `registro.linea_resumen` still carry for the latest pass.
+
+    `leyo_buzon` (BUZON-ESTADO-REAL-2) is THIS pass's own answer to "did it
+    reach the mailbox" -- the caller is the only place that knows, so this
+    persists it directly rather than making `_estado_wire_para` infer it
+    later from `errors`' own prefix. `True` also overwrites `ultimo_exito.
+    json` with this same pass's numbers, so a source whose retained window
+    eventually becomes entirely failures still has a true last-success time
+    to report."""
+    registro_pasada = modulo_historial.RegistroPasada(
+        finalizado_en=registro.formato_fecha_utc(finalizado_en),
+        vistos=contadores.vistos,
+        reenviados=contadores.reenviados,
+        duplicados=contadores.duplicados,
+        omitidos=(
+            contadores.omitidos_por_reglas
+            + contadores.omitidos_por_413_422
+            + contadores.omitidos_por_confirmar
+            + omitidos_por_error_proveedor
+            + omitidos_por_fecha_proveedor
         ),
+        errors=motivo,
+        leyo_buzon=leyo_buzon,
     )
+    modulo_historial.agregar_pasada(directorio, registro_pasada)
+    if leyo_buzon:
+        modulo_historial.guardar_ultimo_exito(
+            directorio,
+            modulo_historial.UltimoExito(
+                finalizado_en=registro_pasada.finalizado_en,
+                vistos=registro_pasada.vistos,
+                reenviados=registro_pasada.reenviados,
+            ),
+        )
 
 
 def _ejecutar_una_fuente(
@@ -487,7 +504,7 @@ def _ejecutar_una_fuente(
         linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
         cripto.asegurar_directorio_datos(Path(directorio))
         cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-        _agregar_historial(directorio, Contadores(), motivo, momento)
+        _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
         return linea, motivo, False
 
     try:
@@ -655,6 +672,7 @@ def _ejecutar_una_fuente(
         resultado.contadores,
         resultado.motivo,
         momento,
+        leyo_buzon=True,
         omitidos_por_error_proveedor=omitidos_proveedor,
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
     )
@@ -683,7 +701,7 @@ def _ejecutar_una_fuente_reenvio(
         linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
         cripto.asegurar_directorio_datos(Path(directorio))
         cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-        _agregar_historial(directorio, Contadores(), motivo, momento)
+        _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
         return linea, motivo, False
 
     if cliente_r2 is None:
@@ -725,7 +743,7 @@ def _ejecutar_una_fuente_reenvio(
     linea = registro.linea_resumen(resultado.contadores, resultado.motivo, finalizado_en=momento, reintentos=0)
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-    _agregar_historial(directorio, resultado.contadores, resultado.motivo, momento)
+    _agregar_historial(directorio, resultado.contadores, resultado.motivo, momento, leyo_buzon=True)
     return linea, resultado.motivo, False
 
 
@@ -824,9 +842,16 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
 # no R2 client configured at all. Every OTHER `errors` value, including
 # `None` (a clean pass), means this pass DID reach the mailbox, whatever
 # happened to the mail it found afterwards (a mid-pass auth failure, a
-# transient Finanzas error, a permanent rejection) -- `_leyo_buzon` below is
-# the one place that tells the two apart, from `historial.jsonl` alone,
-# without widening `RegistroPasada`'s own schema.
+# transient Finanzas error, a permanent rejection).
+#
+# BUZON-ESTADO-REAL-2 -- every pass written by THIS connector from here on
+# carries `RegistroPasada.leyo_buzon` directly (set at the one place that
+# actually knows, `_agregar_historial`'s own caller), so `_leyo_buzon` below
+# reads that first and never needs this list extended for a future stop
+# reason. This prefix match survives ONLY as the fallback for a line written
+# BEFORE this slice (`leyo_buzon is None`) -- read-only, never rewritten, and
+# never extended again: a stop reason added after this slice is a `leyo_
+# buzon` value set at the call site, not a new prefix here.
 _PREFIJOS_PASADA_SIN_LECTURA = (
     "auth error=",
     "reglas error=",
@@ -836,32 +861,54 @@ _PREFIJOS_PASADA_SIN_LECTURA = (
 
 def _leyo_buzon(pasada: modulo_historial.RegistroPasada) -> bool:
     """Whether `pasada` actually reached this source's own mailbox (or, for
-    `reenvio`, its own R2 bucket) -- see `_PREFIJOS_PASADA_SIN_LECTURA`
-    above for the full, closed list of stop reasons that mean it did not."""
+    `reenvio`, its own R2 bucket). The persisted `leyo_buzon` is authoritative
+    whenever it is present; only a legacy line that predates it (`leyo_buzon
+    is None`) falls back to the closed, hand-maintained prefix list in
+    `_PREFIJOS_PASADA_SIN_LECTURA` above."""
+    if pasada.leyo_buzon is not None:
+        return pasada.leyo_buzon
     return pasada.errors is None or not pasada.errors.startswith(_PREFIJOS_PASADA_SIN_LECTURA)
 
 
 def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire | None:
-    """This source's own heartbeat row for `enviar_estado`, or `None` when
-    no recorded pass ever reached the mailbox (`_leyo_buzon`) -- either
-    because it has never completed a single pass yet (no `historial.jsonl`
-    at all), or because every pass retained in it (`historial.CAPACIDAD`,
-    the most recent 20) stopped before reaching the mailbox. Either way
-    there is nothing true to report for `ultimo_paso_en`/`vistos`/
-    `reenviados` -- a REQUIRED field on the wire (`cuenta.FuenteEstadoWire.
-    ultimo_paso_en: str`, never `| None`) -- so the source is simply left
-    out of THIS heartbeat; it joins the next one the moment a pass of its
-    own reaches the mailbox again (BUZON-ESTADO-REAL-1).
+    """This source's own heartbeat row for `enviar_estado`, or `None` only
+    when there is NOTHING true at all to report: no pass of this source's
+    own has ever reached the mailbox (`_leyo_buzon`), there is no earlier
+    success persisted outside `historial.jsonl`'s own bound either
+    (`historial.cargar_ultimo_exito`, BUZON-ESTADO-REAL-2), and it is not
+    currently failing on auth. Even then it joins the next heartbeat the
+    moment a pass of its own reaches the mailbox, or starts failing on
+    auth, again.
 
-    `ultimo_paso_en`/`vistos`/`reenviados` come from the LATEST pass that
-    reached the mailbox, never the latest ATTEMPT regardless of outcome
-    (BUZON-ESTADO-REAL-1, fixing the false "ultimo paso hoy" a purely
-    auth-failing source used to show): this run's own fresh numbers for a
-    source that just ran and reached it, or an earlier run's for one that
-    did not reach it again this time (inactive, a Cuenta pull that came
-    back without it, or one whose most recent passes are all auth
-    failures) -- never fabricated as zero, which would read as "checked,
-    found nothing" rather than "did not check".
+    `ultimo_paso_en`/`vistos`/`reenviados` come from, in order:
+
+    1. The LATEST pass still retained in `historial.jsonl` that reached the
+       mailbox (BUZON-ESTADO-REAL-1, fixing the false "ultimo paso hoy" a
+       purely auth-failing source used to show) -- this run's own fresh
+       numbers for a source that just ran and reached it, or an earlier
+       run's for one that did not reach it again this time.
+    2. `historial.cargar_ultimo_exito` (BUZON-ESTADO-REAL-2) when (1) found
+       none in the retained window -- a source whose last TRUE success fell
+       off the 20-pass cap keeps reporting it, however long the failing
+       streak since has run; closes BUZON-ESTADO-REAL-1-2 (Carlos's own
+       `hotmail-carlos`, failing every retained pass since 3 Dec ~17:20Z,
+       used to simply vanish here).
+    3. `alerta.cargar_auth_fallando_desde` (BUZON-ESTADO-REAL-2) when NEITHER
+       (1) nor (2) exists at all -- a source that has NEVER once succeeded
+       but is failing on auth right now is still sent, WITH the alert, never
+       dropped: `cuenta.FuenteEstadoWire.ultimo_paso_en` is a REQUIRED wire
+       field (`str`, never `| None` -- `buzon-estado-a-cuenta-v1.md`'s own
+       contract gives no nullable form to fall back to, restated verbatim in
+       `cuenta.py`'s own module docstring), so this sends the one real,
+       non-fabricated instant this connector can name for a source with no
+       success ever recorded: the moment its CURRENT unbroken run of auth
+       failures began, with `vistos`/`reenviados` both `0` -- true, not a
+       fabricated zero, since nothing has ever been read.
+
+    When none of the three exists, there is genuinely nothing true to send
+    (never synced, and not currently auth-failing either) -- `None`, same as
+    before this slice; never fabricated as zero, which would read as
+    "checked, found nothing" rather than "did not check".
 
     `alerta="reingreso_requerido"` for exactly the two reconnect-needed
     cases this connector already tracks: an `origen="cuenta"` source Cuenta
@@ -895,8 +942,6 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
     registros, _ = modulo_historial.leer_historial(directorio)
     ultimo_exitoso = next((pasada for pasada in reversed(registros) if _leyo_buzon(pasada)), None)
-    if ultimo_exitoso is None:
-        return None
 
     alerta: str | None = None
     if fuente.origen == "cuenta" and not fuente.activa:
@@ -904,15 +949,33 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     elif modulo_alerta.cargar_auth_fallando_desde(directorio) is not None:
         alerta = "reingreso_requerido"
 
+    if ultimo_exitoso is not None:
+        ultimo_paso_en = ultimo_exitoso.finalizado_en
+        vistos = ultimo_exitoso.vistos
+        reenviados = ultimo_exitoso.reenviados
+    else:
+        persistido = modulo_historial.cargar_ultimo_exito(directorio)
+        if persistido is not None:
+            ultimo_paso_en = persistido.finalizado_en
+            vistos = persistido.vistos
+            reenviados = persistido.reenviados
+        else:
+            auth_fallando_desde = modulo_alerta.cargar_auth_fallando_desde(directorio)
+            if auth_fallando_desde is None:
+                return None
+            ultimo_paso_en = registro.formato_fecha_utc(auth_fallando_desde)
+            vistos = 0
+            reenviados = 0
+
     return FuenteEstadoWire(
         fuente_id=fuente.id,
         proveedor=fuente.proveedor,
         direccion=fuente.direccion,
         etiqueta=fuente.etiqueta or None,
         origen="cuenta" if fuente.origen == "cuenta" else "buzon",
-        ultimo_paso_en=ultimo_exitoso.finalizado_en,
-        vistos=ultimo_exitoso.vistos,
-        reenviados=ultimo_exitoso.reenviados,
+        ultimo_paso_en=ultimo_paso_en,
+        vistos=vistos,
+        reenviados=reenviados,
         alerta=alerta,
         # CUENTA-BUZON-FUENTE-ID-ECO-2 -- `id_fuente_conectada_efectiva`
         # already returns `None` for a local source, so this is correct
