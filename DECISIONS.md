@@ -7262,3 +7262,123 @@ sweep to find it by hand.
    prior slices have now hit.
 8. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
    worker cannot run -- explicitly excluded by this dispatch's own spec, not re-attempted.
+
+## BUZON-DEPLOY-IMPRIME-SHA-1 -- `deploy` names the sha it just checked out, instead of making the desk run it twice (2026-12-03)
+
+### Why
+
+The desk deploys buzon several times a day and had to run `duna-deploy-buzon deploy` TWICE to learn the
+live sha: a successful run ended silently, and the sha it had just checked out only ever showed up as
+the NEXT run's own `deploy: before=<sha>` line -- the exact gap duna-pagos closed for itself under
+`PAGOS-DEPLOY-IMPRIME-SHA-1` and duna-cuenta-api already had. Dispatched under
+`ORCH-CARLOS-DELEGATES-TIER-1-1`; the spec's own approval reason: "One output line on the host entry
+script; reversible."
+
+### What changed
+
+`deploy/host/duna-deploy-buzon`'s `cmd_deploy`: right after the health check already exited 0 (the
+branch that calls `revertir_despliegue` on failure already `exit`s non-zero before this point is ever
+reached, so the two paths never both print), one more line --
+
+    despues="$(runuser -u "$owner" -- git -C "$REPO" rev-parse HEAD)"
+    echo "deployed $despues"
+
+-- read as the repository's OWNER via `runuser`, same convention as every other read of `HEAD` in this
+script, and worded exactly `deployed <full sha>`, matching duna-pagos's own wording for
+`PAGOS-DEPLOY-IMPRIME-SHA-1` (read from the sibling checkout, read-only, before writing this). `owner`
+and `$REPO` are both fixed/already-measured values already in scope at that point in the function --
+nothing new is read from argv or the environment. This prints exactly once per top-level `deploy`
+invocation: when autoactualizar found nothing to install, `cmd_deploy` runs this line once, itself;
+when it DID install a newer script, autoactualizar's own `exec` replaces this process entirely before
+reaching this line, and the re-exec'd copy (`reexec=1`) is the one that falls through to it -- so the
+line is never printed twice and never skipped, mirroring how `deploy: before=` already handles the same
+re-exec exactly once.
+
+On a refused or failed deploy, which sha stays live was already answered before this slice: a failed
+health check's own `revertir_despliegue` already prints `rolled back to <sha>: healthy` or `rolled back
+to <sha>: STILL UNHEALTHY` and exits non-zero, naming the sha that is live either way; any failure
+BEFORE the pull (autoactualizar refusing a malformed sudoers fragment, `git pull --ff-only` itself
+failing) leaves the earlier `deploy: before=<sha>` line as the live sha, since nothing advanced past it.
+Neither path needed a change.
+
+`cmd_deploy`'s own `--dry-run` branch gains one matching `echo` line (`+ runuser ... rev-parse HEAD  #
+prints: deployed <sha>`, reusing the existing `_desc_head_as_owner` helper) so the dry-run plan still
+describes every real step the non-dry-run path takes, the same convention `test_deploy_dry_run_no_
+ejecuta_nada_real` already checks for the rest of this function.
+
+`deploy/host/README.md` gains a short "Deploy's own last line" section, between the existing automatic-
+rollback section and "Remove", stating the exact wording and that it prints once per `deploy` regardless
+of whether autoactualizar re-exec'd.
+
+No change to any subcommand's argument shape, to any fixed path/constant, to the sudoers fragment, to
+`env-permitidas.json`, or to anything under `src/duna_buzon/` -- this is the host entry script and its
+own README only.
+
+### Tests
+
+`tests/test_host_deploy_entry_script.py`, four new, all text/structure assertions over the script
+itself (the same technique this suite already uses throughout, since exercising `cmd_deploy` for real
+needs root, `systemd-run` and a live Finanzas, none of which this suite ever has):
+`test_cmd_deploy_imprime_el_sha_desplegado_solo_tras_un_chequeo_de_salud_exitoso` -- the new
+`echo "deployed $despues"` appears exactly once, positioned textually AFTER the health-check `if` block
+(so it can only be reached once that block's own `revertir_despliegue` call, on failure, would already
+have exited), and after the `despues=` assignment that computes it.
+`test_cmd_deploy_mide_el_sha_desplegado_como_propietario_via_runuser` -- that one assignment line itself
+runs `runuser -u ...` and `git -C "$REPO" rev-parse HEAD`, never git bare (consistent with
+`test_ninguna_llamada_a_git_es_sin_runuser`, which already covers the whole file including this new
+line, since it passed on the final gate below).
+`test_dry_run_de_deploy_menciona_la_linea_final_deployed` -- the `--dry-run` branch's own text mentions
+`deployed <sha>` (re-checked by the pre-existing `test_deploy_dry_run_no_ejecuta_nada_real` and
+`test_dry_run_incluye_el_plan_de_autoactualizar_y_sigue_sin_ejecutar_nada`, which already assert every
+line in that branch is an `echo`).
+`test_readme_documenta_la_linea_final_deployed` -- the README names `deployed <full sha>` and
+`BUZON-DEPLOY-IMPRIME-SHA-1`.
+
+### Gate, measured
+
+Run once, on this slice's own final tree, before merging:
+
+    uv run pytest
+    1020 passed, 11 skipped in 124.01s (0:02:04)
+
+1020 + 11 = 1031, matching `collected 1031 items` in the same run's own header. No `--collect-only`
+cross-check was run separately; the header's own collected count inside this one invocation already
+reconciles against the pass+skip total exactly, and this is the only gate run this slice made. Four new
+`def test_` functions above account for the only new collected tests; nothing pre-existing failed, 0 new
+skips.
+
+### Tree identity
+
+Slice commit `2c7eb707f227352f6559dfbcc9b28aede0227b46` on `feat/buzon-deploy-imprime-sha-1`, branched
+from `main` at `c3a023ca190175890de4ea8254fc95115c1e9a19` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`'s
+own ledger entry) -- confirmed: `main`'s own HEAD measured both before any edit and again immediately
+before the merge was `c3a023c` unchanged, so the branch carried no other change and the gate above was
+run on exactly the tree being merged. Merged `--no-ff` into `main` as
+`ddfd56cc661ef59a859ec366edfbea3eb5228e18`; `git rev-parse HEAD^{tree}` on both the slice branch and the
+merge commit equal `6f2db257d5030cc617683e476eb21c140c5ecf65` exactly -- proven tree-identical, the gate
+above carries forward without re-running for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- no on-disk file's shape changed; this diff touches only a shell script and two
+Markdown files. No cross-repo contract or DTO change -- nothing here touches the Finanzas or Cuenta Duna
+wire, or any provider's own request shape. Customer-facing bytes DID change, honestly: the new
+`echo "deployed $despues"` line is a byte Carlos (this connector's only operator) reads from a root
+terminal, so `customer_bytes.changed` is `true` here even though no end customer of Duna is affected --
+that is exactly the one-line, reversible change this dispatch's own spec named and explicitly approved
+in words: "MERGE IS APPROVED on GREEN." Approval covers exactly this diff's own scope (the one line named
+in the spec, its `--dry-run` mirror, and the matching README sentence), and the merge above proceeded on
+that explicit authorization rather than stopping for `AWAITING_APPROVAL`.
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`. The spec read
+duna-pagos's own sibling script (read-only, `C:\Duna\duna-pagos`) for the exact wording before writing
+anything, confirming its final line is `deployed <full sha>` with no `(antes ...)` suffix in either the
+script or its own README -- this slice matched that literal form rather than inventing the spec's own
+suggested `(antes <sha>)` alternative, since the sibling's own precedent was the more conservative,
+already-proven choice and the spec explicitly allowed either.
+
+### Open follow-ups
+
+None raised by this slice.
