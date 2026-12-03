@@ -394,6 +394,34 @@ def test_entrar_delega_en_auth_entrar_con_la_sola_fuente(
     assert llamado_con == [(config, str(directorio))]
 
 
+def test_entrar_sobre_microsoft_con_codigo_vencido_es_error_sin_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path)
+
+    def falso_entrar(cfg: Config, directorio_fuente: str) -> None:
+        raise auth.FlujoExpiradoError("el codigo expiro: ejecute el mismo comando otra vez")
+
+    monkeypatch.setattr(auth, "entrar", falso_entrar)
+    assert cli.comando_entrar(config, None) == 1
+    assert "el codigo expiro" in capsys.readouterr().err
+
+
+def test_entrar_sobre_microsoft_rechazado_es_error_sin_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path)
+
+    def falso_entrar(cfg: Config, directorio_fuente: str) -> None:
+        raise auth.FlujoRechazadoError("AADSTS70015: this request was denied")
+
+    monkeypatch.setattr(auth, "entrar", falso_entrar)
+    assert cli.comando_entrar(config, None) == 1
+    assert "AADSTS70015" in capsys.readouterr().err
+
+
 def test_entrar_sin_fuente_y_varias_configuradas_es_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -388,7 +388,11 @@ def comando_entrar(config: Config, id_fuente: str | None) -> int:
     directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
 
     if fuente.proveedor == "microsoft":
-        auth.entrar(config, directorio)
+        try:
+            auth.entrar(config, directorio)
+        except (auth.FlujoExpiradoError, auth.FlujoRechazadoError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         return 0
 
     assert fuente.proveedor == "imap"
