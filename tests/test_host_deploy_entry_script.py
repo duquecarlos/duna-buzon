@@ -568,6 +568,13 @@ def test_readme_documenta_autoactualizar_y_el_bootstrap_manual() -> None:
     assert "bootstrap" in contenido.lower() or "manual" in contenido.lower()
 
 
+def test_readme_documenta_la_linea_final_deployed() -> None:
+    # BUZON-DEPLOY-IMPRIME-SHA-1
+    contenido = HOST_README.read_text(encoding="utf-8")
+    assert "deployed <full sha>" in contenido
+    assert "BUZON-DEPLOY-IMPRIME-SHA-1" in contenido
+
+
 # ---------------------------------------------------------------------------
 # `carpetas <id>` / `fijar-carpetas <id> ...` (BUZON-CARPETAS-MICROSOFT-CLI-1)
 # ---------------------------------------------------------------------------
@@ -971,6 +978,55 @@ def test_cmd_deploy_llama_a_revertir_solo_cuando_el_chequeo_de_salud_falla() -> 
     # revertir_despliegue is called ONLY inside that failure branch -- never
     # unconditionally alongside the health check.
     assert bloque_real.count("revertir_despliegue") == 1
+
+
+# ---------------------------------------------------------------------------
+# BUZON-DEPLOY-IMPRIME-SHA-1 -- a successful `deploy` ends with one line
+# naming the sha now live, the same wording duna-pagos's own
+# PAGOS-DEPLOY-IMPRIME-SHA-1 uses, so the desk never has to run `deploy`
+# twice just to learn what is live.
+# ---------------------------------------------------------------------------
+
+
+def test_cmd_deploy_imprime_el_sha_desplegado_solo_tras_un_chequeo_de_salud_exitoso() -> None:
+    contenido = _contenido()
+    bloque_cmd_deploy = contenido[contenido.index("cmd_deploy() {") : contenido.index("cmd_entrar() {")]
+    bloque_real = bloque_cmd_deploy[bloque_cmd_deploy.index('owner="$(_owner_of "$REPO")"') :]
+
+    indice_if = bloque_real.index('if [[ "$estado_salida" -ne 0 ]]')
+    indice_fin_if = bloque_real.index("fi", indice_if)
+    indice_echo_deployed = bloque_real.index('echo "deployed $despues"')
+
+    # The new line comes AFTER the health-check branch (which exits via
+    # revertir_despliegue on failure), so it can only ever print once the
+    # health check has already succeeded -- never unconditionally alongside
+    # it, and never before revertir_despliegue would have exited.
+    assert indice_fin_if < indice_echo_deployed
+    assert bloque_real.count('echo "deployed $despues"') == 1
+
+    indice_despues = bloque_real.index(
+        'despues="$(runuser -u "$owner" -- git -C "$REPO" rev-parse HEAD)"'
+    )
+    assert indice_despues < indice_echo_deployed
+
+
+def test_cmd_deploy_mide_el_sha_desplegado_como_propietario_via_runuser() -> None:
+    contenido = _contenido()
+    bloque_cmd_deploy = contenido[contenido.index("cmd_deploy() {") : contenido.index("cmd_entrar() {")]
+    bloque_real = bloque_cmd_deploy[bloque_cmd_deploy.index('owner="$(_owner_of "$REPO")"') :]
+    indice_linea = bloque_real.index("despues=")
+    linea = bloque_real[indice_linea : bloque_real.index("\n", indice_linea)]
+    assert "runuser -u " in linea
+    assert 'git -C "$REPO" rev-parse HEAD' in linea
+
+
+def test_dry_run_de_deploy_menciona_la_linea_final_deployed() -> None:
+    contenido = _contenido()
+    bloque_cmd_deploy = contenido[contenido.index("cmd_deploy() {") : contenido.index("cmd_entrar() {")]
+    indice_dry_run = bloque_cmd_deploy.index('if [[ "$dry_run" == "1" ]]')
+    indice_fin_dry_run = bloque_cmd_deploy.index("return 0", indice_dry_run)
+    bloque_dry_run = bloque_cmd_deploy[indice_dry_run : indice_fin_dry_run + len("return 0")]
+    assert "deployed <sha>" in bloque_dry_run
 
 
 def test_revertir_despliegue_revierte_resincroniza_y_reejecuta_el_chequeo() -> None:
