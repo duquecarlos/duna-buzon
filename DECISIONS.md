@@ -7060,3 +7060,201 @@ message already listed -- it reuses the cached `hojas` list `listar_mensajes` al
 (`BUZON-IMAP-BODYSTRUCTURE-CACHE-1`, re-confirmed by `-B`'s own entry above and by this slice's own reading of
 `self._cache_hojas`). Recorded only so a future reader does not go looking for a second gap this slice's own
 census already closed, not left open.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- a census of every per-message parse site, and one structural guarantee instead of a fourth one-off fix (2026-12-03)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: keep every queue moving, let nothing get caught, put work in
+every queue (`ORCH-CARLOS-DELEGATES-TIER-1-1`). Sweeps `-A`, `-B` and `-C` each found ONE way a single
+malformed message crashes the whole sync pass for every source -- an unknown charset (`-A`), Graph's own
+`contentBytes` not being valid base64 (`-B`), a non-numeric Zoho `attachmentSize` (`-C`) -- and `-C`'s own
+entry already noted that `-B`'s design-note judgment on one of these had been wrong about the impact, not
+just the likelihood. This dispatch's own spec said stop finding them one at a time: do a FRESH census of
+every place the pass parses provider or message data, table it, and make the guarantee structural rather
+than patch the next specific site.
+
+### Census -- every place a pass parses provider or message data, and what catches it
+
+| Site | Reads | Can raise | Caught before this slice? |
+|---|---|---|---|
+| `graph.py` `_listar_mensajes_de` row parse | `receivedDateTime` (`fromisoformat`), `from.emailAddress.address` | `ValueError`, `AttributeError`, `LookupError` | Yes -- `_ERRORES_DE_FILA_AISLABLES` |
+| `gmail.py` `_mensaje_resumen_desde_json` | `internalDate` (`fromtimestamp`), headers | `ValueError`/`LookupError` (non-numeric); **`OverflowError`/`OSError`** (numeric, out of range) | Partial -- `_ERRORES_DE_CONTENIDO_AISLABLES` caught the first, not the second |
+| `zoho.py` `_mensaje_resumen_desde_fila` | `receivedTime` (`fromtimestamp`), `fromAddress` | `ValueError`/`LookupError`/`TypeError` (non-numeric); **`OverflowError`/`OSError`** (numeric, out of range) | Partial -- `_ERRORES_DE_FILA_AISLABLES` caught the first, not the second |
+| `cliente_imap.py` `listar_mensajes`/`_parsear_internaldate` | BODYSTRUCTURE, headers, INTERNALDATE (`datetime(...)` constructor, never `fromtimestamp`) | `ValueError`, `IndexError`, `LookupError`, `UnicodeError`, `email.errors.MessageError` | Yes -- `_ERRORES_DE_CONTENIDO_AISLABLES`; confirmed no `fromtimestamp`-style overflow risk (the constructor only ever raises `ValueError` for an out-of-range component) |
+| `graph.py`/`gmail.py`/`zoho.py`/`cliente_imap.py` `listar_adjuntos_metadata` | attachment metadata (name/size/inline) | low residual risk; Graph never calls `int()`, Gmail's parse is cached from `listar_mensajes`'s own isolated fetch, IMAP reuses the same cached `hojas`, Zoho's own `attachmentSize` parse already guarded (`-C`) | Yes, by construction or by `-C` |
+| `graph.py` `obtener_mensaje_completo` `contentBytes` | base64 | `binascii.Error`/`ValueError` | Yes -- fixed by `-B` |
+| `cliente_imap.py`/`gmail.py` body/attachment charset decode | sender-named charset | `LookupError` | Yes -- fixed by `-A` (IMAP), always UTF-8 by construction (Gmail) |
+| **`sincronizar.ejecutar_pasada`'s own per-message body** (`listar_adjuntos_metadata`, `obtener_mensaje_completo`, `html_a_texto`, `truncar_asunto`, `MetaEntrada`/`empacar`) -- called AFTER `listar_mensajes` already yielded the message, so OUTSIDE every one of the per-row isolations above | everything the table lists, PLUS anything not yet discovered | ANY exception, by any provider, known or not | **No** -- this function's own `try` named only `ProveedorAutenticacionError`/`ProveedorErrorTransitorio`; this is the single site every one of `-A`/`-B`/`-C`'s own fixes actually propagated through |
+| **`reenvio.ejecutar_pasada_reenvio`'s own per-object body** (`es_confirmacion_gmail`, `extraer_codigo_confirmacion_gmail`, `extraer_origen`, `extraer_remitente_reenvio`, `truncar_asunto`, `MetaEntrada`/`empacar`) | an R2 object's raw `.eml` bytes | ANY exception not `R2Error`/`CuentaPullError` (both already handled) | **No** -- this loop's own `try` named only `R2Error`; `-A`'s own fix (the charset case) closed ONE call site inside `extraer_origen`, not this loop's own boundary |
+| `cliente_finanzas.enviar_entrada` / Finanzas' own response shape | Finanzas' own JSON (`cuerpo["id"]`, `cuerpo["adjuntos_omitidos"]`) | in principle, `KeyError` on a malformed 200/201 body | No, but deliberately OUT of this slice's own two new `try` blocks (below) -- Finanzas' own wire contract, Tier 1, this slice does not touch; `enviar_entrada` itself never raises today (its own `except httpx.TransportError` already converts a transport failure into a `ResultadoEnvio`) |
+
+The two rows in bold are the real finding: `-A`, `-B` and `-C` each fixed the call that happened to be
+unguarded at THEIR OWN moment, but the thing that actually turned a one-message defect into a whole-pass
+crash, every time, for every provider, was never any one provider's own parse -- it was these two
+call-sites' total absence of any boundary around "this message's own data" at all. The OverflowError/OSError
+row is this slice's own new finding, confirmed live:
+
+    .venv/Scripts/python.exe -c "
+    import datetime
+    datetime.datetime.fromtimestamp(10**20, tz=datetime.UTC)"
+    OverflowError: timestamp out of range for platform time_t
+
+`gmail.py`'s `internalDate` and `zoho.py`'s `receivedTime` both feed a provider-supplied, unvalidated
+millisecond epoch straight into `fromtimestamp`; a NUMERIC-but-out-of-range value (not merely a non-numeric
+one, which the existing `ValueError`/`TypeError` catch already handled) raises `OverflowError` or `OSError`
+depending on the exact magnitude -- confirmed with `10**20` (`OverflowError`) and `99999999999999999`
+(`OSError`) -- neither of which either provider's own isolation tuple named, so this was a live, unguarded
+crash site identical in shape to `-A`/`-B`/`-C`'s own findings, just not yet hit by a real message.
+
+### What changed
+
+**The structural fix (the primary one):** `sincronizar.ejecutar_pasada` gains its own inner `try` around
+everything from `listar_adjuntos_metadata` through `empacar` (sincronizar.py:164-203) -- deliberately
+stopping BEFORE `cliente_finanzas.enviar_entrada` (see the census table's own last row for why). It
+re-raises `ProveedorAutenticacionError`/`ProveedorErrorTransitorio` unchanged (sincronizar.py:204-205) --
+those mean the PROVIDER is unreachable or unauthenticated, not that one message's data is bad, and must
+still stop the whole pass exactly as before. Any OTHER exception (sincronizar.py:206-209) means only THIS
+message could not be turned into a postable entry: counted in `Contadores.omitidos_por_413_422` (reused,
+never a new field -- see that field's own docstring, extended by this slice), the cursor still advances past
+it via `_avanzar` (its own `recibido_en` is already known-good, since `listar_mensajes` already yielded it --
+this is a deliberate, permanent skip, not a guess), and the loop moves to the next message in the SAME pass.
+
+`reenvio.ejecutar_pasada_reenvio` gains the identical shape: a sibling `except Exception` (reenvio.py:643)
+after its own existing `except R2Error` (reenvio.py:636), for its per-object `try`. An object whose bytes
+cannot be turned into a postable entry is moved to `descartados/` (never retried -- the same permanent,
+deliberate skip `omitidos_por_reglas` already gets) and counted the same way; a FAILURE of that move itself
+still stops the pass as transient (reenvio.py:667), never silently drops the object with nothing moved. This
+closes the loop's own boundary gap `-A`'s per-call fix did not reach: the NEXT charset-shaped (or anything-
+shaped) surprise in `extraer_origen`/`extraer_remitente_reenvio` no longer wedges a token's whole queue
+behind it forever, the exact failure mode `_decodificar_bytes_con_resguardo`'s own docstring already warned
+about for the one case `-A` fixed.
+
+**The two confirmed point fixes (from the census, not the main deliverable):** `gmail.py`'s
+`_ERRORES_DE_CONTENIDO_AISLABLES` and `zoho.py`'s `_ERRORES_DE_FILA_AISLABLES` each gain `OverflowError`,
+`OSError` -- closing the live gap the census found in each provider's own per-row LISTING isolation (a
+different code path from the two `try` blocks above: a row `listar_mensajes` itself cannot parse has an
+UNKNOWN date, so it is isolated at listing time with the cursor capped for the whole pass, never advanced
+blindly past it -- see `sincronizar.py`'s own module docstring on `omitidos_por_error_proveedor`).
+
+No change to `Contadores`'s own shape, to any wire field, to `cli.py`'s per-source loop, or to Finanzas'
+own contract. `Contadores.omitidos_por_413_422`'s docstring is extended (never renamed, never split) to
+name this new scope explicitly, so a future reader finds the reasoning in one place.
+
+### Tests
+
+`tests/test_sincronizar.py`, four new: a fake `Proveedor` (`_ProveedorFalsoQueFallaUnMensaje`) whose
+`obtener_mensaje_completo` raises an arbitrary, unclassified exception for one named message id --
+standing in for ANY provider-data parse bug, named or not, since the fix lives in `ejecutar_pasada` itself.
+`test_mensaje_con_dato_ilegible_se_omite_sin_bloquear_los_demas` -- two messages, the LATER one unreadable:
+both are seen, the readable one forwards, the unreadable one is counted in `omitidos_por_413_422`, and the
+cursor still advances to the unreadable message's own (known-good) date, not just the earlier good one's.
+`test_varios_mensajes_ilegibles_no_se_acumulan_mas_de_lo_real` -- three messages, one unreadable in the
+middle: exactly one skip counted, the other two forward. `test_errores_de_proveedor_siguen_deteniendo_la_
+pasada_sin_ser_absorbidos` (parametrized over `ProveedorAutenticacionError`/`ProveedorErrorTransitorio`) --
+proves the new `except Exception` never swallows either: the pass still stops, the cursor still does not
+persist, with zero messages counted as the new kind of skip.
+
+`tests/test_gmail.py`, one new: `test_internal_date_numerico_fuera_de_rango_se_omite_y_no_bloquea_el_resto`
+-- `internalDate` set to `str(10**20)` (confirmed above to raise `OverflowError`); the message is skipped
+and counted in `omitidos_por_error_proveedor`, the other message in the same page is unaffected. Every
+pre-existing test, including the sibling non-numeric-string case this one is deliberately paired with,
+continues to pass unchanged.
+
+`tests/test_zoho.py`, one new: `test_receivedtime_numerico_fuera_de_rango_se_omite_sin_matar_las_demas` --
+the identical shape for `receivedTime`, confirming the same fix for Zoho's own row parse.
+
+`tests/test_reenvio.py`, one new: `test_objeto_con_dato_ilegible_se_descarta_sin_bloquear_los_demas` -- two
+pending objects; `extraer_remitente_reenvio` is monkeypatched to raise for the one whose forwarding address
+contains a marker string, leaving the real function in place for the other. The bad object is moved to
+`descartados/`, counted, and the good object still forwards and moves to `procesados/` in the SAME pass.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1027 tests collected in 4.25s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1016 passed, 11 skipped in 163.85s (0:02:43)
+
+1016 + 11 = 1027, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`f213ad0` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-C`'s own entry recorded 1009 passed + 11 skipped = 1020
+collected): 1027 - 1020 = 7 new collected and 1016 - 1009 = 7 new passed, matching the 7 new `def test_`
+functions above exactly (4 + 1 + 1 + 1) -- no drift, 0 new skips, nothing pre-existing broke. Targeted runs
+first, on the same tree, for a faster signal before the full gate:
+`.venv/Scripts/python.exe -m pytest -q tests/test_sincronizar.py tests/test_gmail.py tests/test_zoho.py
+tests/test_reenvio.py` -- `138 passed`.
+
+### Tree identity
+
+Slice commit `04a68ef2e723a32cdd2c1d9e783f3eef842e031e` on `feat/buzon-siguiente-seguimiento-2026-12-03-d`, branched from `main` at
+`f213ad0a01d0ccb955da1733ecacbe548195ee43` (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-03-d main` equalled `main`'s own HEAD exactly before the merge, so
+the branch carried no other change). Merged `--no-ff` into `main`; see the merge commit's own sha recorded
+by the next ledger entry in this file.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed:
+`cursor.json`/`historial.jsonl`/`estado.json`/every R2 object's own location are all untouched by this
+diff's own structure; an R2 object that used to wedge a pass forever in `pendientes/` now moves to
+`descartados/` instead, the SAME move-on-permanent-skip mechanism `omitidos_por_reglas` already uses, never
+a new one. No customer-facing bytes -- no new field, no new stdout/stderr line, no new `estado`/`alertas
+--json` shape: `Contadores.omitidos_por_413_422` is the SAME counter, in the SAME always-printed position in
+`registro.linea_resumen`, under a deliberately widened meaning (documented on the field itself); the only
+observable difference is that a message or forwarded object whose own data this pass cannot parse now shows
+up counted there, under a condition that used to crash the whole pass instead of ever reaching a log line at
+all -- a correction to existing behavior, never a new kind of output, and Carlos is this connector's only
+person either way. No cross-repo contract or DTO change -- nothing here touches the Finanzas or Cuenta Duna
+wire, or any provider's own request shape; `MetaEntrada`/`FuenteEstadoWire` gained no field, lost no field,
+changed no field's name or type, and the `cliente_finanzas.enviar_entrada` call itself is untouched, left
+deliberately outside both new `try` blocks (see the census table's own last row). All three conditions
+clear, so this slice merges on green without waiting for approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, under his own standing
+direction (relayed 28 Nov ~00:35) to keep every queue moving. This dispatch's own spec asked for a FRESH
+census rather than a fourth one-off fix, explicitly naming that `-A`/`-B`/`-C` had each found one way a
+single malformed message crashes the whole pass and asking to stop finding them one at a time. This slice
+built that census (tabled above), found ONE new confirmed live gap (`OverflowError`/`OSError` from
+`fromtimestamp` on a numeric-but-out-of-range timestamp, in both Gmail's and Zoho's own row parse) and, more
+to the point, found that the thing actually propagating every one of `-A`/`-B`/`-C`'s own fixes into a
+whole-pass crash was never any one provider's call -- it was `ejecutar_pasada`'s and `ejecutar_pasada_
+reenvio`'s own total absence of a boundary around "this one message's data" -- and closed THAT, so the next
+not-yet-discovered parse bug, in any provider, is contained by construction rather than waiting for a fifth
+sweep to find it by hand.
+
+### Open follow-ups, ranked
+
+1. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2, re-verified this slice and still
+   judged a design note, not a defect.
+2. `cli.py`'s own `for fuente in activas:` loop (`comando_sincronizar`) still has NO `try`/`except` around
+   its own call to `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` -- a DIFFERENT, broader boundary
+   than the two this slice closed (auth, rules-loading, cursor I/O, not message-data parsing), and `_ejecutar_
+   una_fuente`'s own docstring already CLAIMS "one source's trouble never stops another's" without this
+   slice making that fully true for every possible failure, only for the message-parsing one the census was
+   scoped to. Deliberately NOT built this slice: deciding what `estado.json`/`historial.jsonl` should say for
+   a source that fails in a way nobody has named yet is a different, broader question (whether to write a
+   stale-looking state file at all, versus a visible crash an operator would at least notice) than "make one
+   message's parse failure not block the rest" -- a RULING, not a parse-site fix, if Carlos wants it built.
+3. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not re-read --
+   outside this worker's own filesystem access again this slice.
+4. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): cross-repo, outside this
+   repository's own `touches:`.
+5. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): a separate repository's own work.
+6. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): a cross-repo contract
+   question.
+7. `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1` (`worker/src/token.test.ts`,
+   unchanged): still never run -- this session's own grant list carries no `npm`/`node`, the same gap six
+   prior slices have now hit.
+8. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
+   worker cannot run -- explicitly excluded by this dispatch's own spec, not re-attempted.
