@@ -255,12 +255,16 @@ failure does, whether caught before a provider is even built (`SinCuentaError`/`
 
 Once in alerta, it surfaces three ways: `estado` prints a line per affected source; `sincronizar`'s own
 journal line for a pass that stops on auth gains `alerta=si` once past the threshold, so it greps; and
-`alertas --json` (above) lists it for a script to read. The remedy named is specific to the source: `entrar
---fuente <id>` for a `local`-origen microsoft source, a new app password followed by the same `entrar` for
-`local`-origen imap, and "reconnect in Cuenta Duna" for a `origen="cuenta"` source -- Cuenta Duna owns that
-reconnect, never this connector. Main relays an `alertas --json` result to Carlos's own desk at session
-start; a console line surfacing the same thing in the admin UI needs a Buzón-to-console read that does not
-exist yet, named as a follow-up rather than built here.
+`alertas --json` (above) lists it for a script to read. The remedy named is specific to the source: the
+exact host command (`sudo -n /usr/local/sbin/duna-deploy-buzon entrar <id>`) with a short why -- the
+sign-in expired for a `local`-origen microsoft source, the password changed for a `local`-origen imap
+source (generate a new app password first) -- and "reconnect in Cuenta Duna" for a `origen="cuenta"`
+source -- Cuenta Duna owns that reconnect, never this connector. One shared `_remedio_credencial` builds
+every one of these from the same `_comando_entrar_host` helper (`BUZON-REMEDIO-COMANDO-HOST-1`), so the
+command named is always the one that can actually be typed on the host, never python's own unreachable
+`entrar --fuente <id>`. Main relays an `alertas --json` result to Carlos's own desk at session start; a
+console line surfacing the same thing in the admin UI needs a Buzón-to-console read that does not exist
+yet, named as a follow-up rather than built here.
 
 ### A mailbox gone quiet becomes visible (BUZON-ALERTA-SILENCIO-1)
 

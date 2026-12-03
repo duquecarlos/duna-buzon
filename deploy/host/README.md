@@ -406,7 +406,7 @@ not already an auth alert -- whose own last sighting of mail is older than `BUZO
 
 ```
 [{"fuente": "hotmail-carlos", "tipo": "auth", "desde": "2026-11-19T08:00:00Z", "horas": 30,
-  "remedio": "ejecute 'entrar --fuente hotmail-carlos' para firmar"}]
+  "remedio": "el inicio de sesion expiro: ejecute 'sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos' para firmar"}]
 ```
 
 A `"tipo": "silencio"` entry has the same shape, `desde` naming when that source last saw mail -- or, for a
@@ -414,12 +414,14 @@ source that has NEVER once seen mail, when this connector first started watching
 (`BUZON-CARPETAS-CONTEO-1`, so such a source can still raise this alert instead of staying invisible
 forever) -- and `remedio` pointing only at the source id (check the mailbox is still receiving mail, check
 `reglas.json` is not excluding everything) -- never a credential, since a quiet source is not necessarily
-an auth problem. `remedio` for a `"tipo": "auth"` entry is specific to the source: `entrar --fuente <id>` for a
-`local`-origen microsoft source, a new app password followed by the same `entrar` for `local`-origen
-imap, and reconnecting in Cuenta Duna for a `origen="cuenta"` source (this connector never holds that
-credential itself). That `entrar --fuente <id>` is python's own command, run as `duna` -- Carlos reaches
-it through the host entry script instead (`BUZON-ENTRAR-FUENTE-1`):
-`sudo -n /usr/local/sbin/duna-deploy-buzon entrar <id>`. `status`'s own health check does not run this --
+an auth problem. `remedio` for a `"tipo": "auth"` entry is specific to the source: the exact host command
+Carlos can type as-is, `sudo -n /usr/local/sbin/duna-deploy-buzon entrar <id>`, with a short why -- the
+sign-in expired for a `local`-origen microsoft source, the password changed for `local`-origen imap
+(generate a new app password first) -- or reconnecting in Cuenta Duna for a `origen="cuenta"` source
+(this connector never holds that credential itself). `_remedio_credencial` builds this from the same
+`_comando_entrar_host` helper `BUZON-ENTRAR-FUENTE-1`'s own `entrar <id>` reachable form uses
+(`BUZON-REMEDIO-COMANDO-HOST-1`), so the text Carlos sees here and in `status`'s own `ALERTA` line is
+never python's own unreachable `entrar --fuente <id>`. `status`'s own health check does not run this --
 `alertas` is its own call, meant for Main's session-start hub check to relay a dead credential or a
 gone-quiet source to Carlos's own desk. A
 console line surfacing the same thing in the admin UI needs a Buzón-to-console read that does not exist

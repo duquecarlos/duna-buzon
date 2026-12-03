@@ -2982,7 +2982,10 @@ def test_remedio_credencial_microsoft_local(tmp_path: Path) -> None:
         token_finanzas_ref="carlos",
         activa=True,
     )
-    assert cli._remedio_credencial(fuente) == "ejecute 'entrar --fuente hotmail-carlos' para firmar"
+    assert cli._remedio_credencial(fuente) == (
+        "el inicio de sesion expiro: ejecute "
+        "'sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos' para firmar"
+    )
 
 
 def test_remedio_credencial_imap_menciona_contrasena_de_aplicacion(tmp_path: Path) -> None:
@@ -2998,7 +3001,7 @@ def test_remedio_credencial_imap_menciona_contrasena_de_aplicacion(tmp_path: Pat
     )
     remedio = cli._remedio_credencial(fuente)
     assert "contrasena de aplicacion" in remedio
-    assert "entrar --fuente legal-duna" in remedio
+    assert "sudo -n /usr/local/sbin/duna-deploy-buzon entrar legal-duna" in remedio
 
 
 def test_remedio_credencial_fuente_cuenta_menciona_cuenta_duna() -> None:
@@ -3012,6 +3015,47 @@ def test_remedio_credencial_fuente_cuenta_menciona_cuenta_duna() -> None:
         origen="cuenta",
     )
     assert cli._remedio_credencial(fuente) == "reconecte en Cuenta Duna"
+
+
+def test_comando_entrar_host_nombra_el_comando_reconocible() -> None:
+    # BUZON-REMEDIO-COMANDO-HOST-1 -- the one helper every "sign in again"
+    # remedy builds its command from, so the two can never drift apart.
+    assert cli._comando_entrar_host("hotmail-carlos") == (
+        "sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos"
+    )
+
+
+def test_remedio_credencial_microsoft_usa_el_mismo_comando_que_el_helper() -> None:
+    fuente = FuenteConfig(
+        id="gmail-carlos",
+        proveedor="microsoft",
+        direccion="carlos@outlook.com",
+        etiqueta="Outlook",
+        token_finanzas_ref="carlos",
+        activa=True,
+    )
+    remedio = cli._remedio_credencial(fuente)
+    assert cli._comando_entrar_host("gmail-carlos") in remedio
+    assert "el inicio de sesion expiro" in remedio
+    # Never python's own unreachable form.
+    assert "--fuente" not in remedio
+
+
+def test_remedio_credencial_imap_usa_el_mismo_comando_que_el_helper() -> None:
+    fuente = FuenteConfig(
+        id="legal-duna",
+        proveedor="imap",
+        direccion="legal@duna.solutions",
+        etiqueta="Legal",
+        token_finanzas_ref="carlos",
+        activa=True,
+        host="imap.zoho.com",
+        port=993,
+    )
+    remedio = cli._remedio_credencial(fuente)
+    assert cli._comando_entrar_host("legal-duna") in remedio
+    assert "la contrasena cambio" in remedio
+    assert "--fuente" not in remedio
 
 
 def test_estado_sin_pasar_el_umbral_no_muestra_alerta(
@@ -3041,7 +3085,7 @@ def test_estado_pasado_el_umbral_muestra_alerta_con_remedio(
     assert (
         "fuente=hotmail-carlos ALERTA credencial caida desde 2026-11-19T08:00:00Z (25 h)" in salida
     )
-    assert "entrar --fuente hotmail-carlos" in salida
+    assert "sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos" in salida
 
 
 def test_estado_en_el_umbral_exacto_muestra_alerta(
@@ -3186,7 +3230,10 @@ def test_alertas_json_lista_la_fuente_en_alerta(
             "tipo": "auth",
             "desde": "2026-11-19T08:00:00Z",
             "horas": 30,
-            "remedio": "ejecute 'entrar --fuente hotmail-carlos' para firmar",
+            "remedio": (
+                "el inicio de sesion expiro: ejecute "
+                "'sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos' para firmar"
+            ),
         }
     ]
 

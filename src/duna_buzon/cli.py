@@ -108,17 +108,30 @@ def _ahora() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
 
 
+def _comando_entrar_host(id_fuente: str) -> str:
+    """The one command a person can actually TYPE on the host to re-run
+    `entrar` for one source -- `BUZON-ENTRAR-FUENTE-1`'s own reachable
+    form, never python's own `entrar --fuente <id>`. Every remedy that
+    asks someone to sign a source in again builds its text from this, so
+    the two can never drift apart (BUZON-REMEDIO-COMANDO-HOST-1)."""
+    return f"sudo -n /usr/local/sbin/duna-deploy-buzon entrar {id_fuente}"
+
+
 def _remedio_credencial(fuente: FuenteConfig) -> str:
     """How to reconnect ONE source whose credential has died
     (BUZON-ALERTA-AUTH-1) -- never a token, password or address, only the
     next command to run or where to go. `origen="cuenta"` has no `entrar`
-    step here at all: Cuenta Duna owns that reconnect."""
+    step here at all: Cuenta Duna owns that reconnect. For a `local`
+    source, the command named is `_comando_entrar_host`'s own host form
+    (BUZON-REMEDIO-COMANDO-HOST-1), alongside a short why: the sign-in
+    expired (microsoft) or the password changed (imap)."""
     if fuente.origen == "cuenta":
         return "reconecte en Cuenta Duna"
+    comando = _comando_entrar_host(fuente.id)
     if fuente.proveedor == "microsoft":
-        return f"ejecute 'entrar --fuente {fuente.id}' para firmar"
+        return f"el inicio de sesion expiro: ejecute '{comando}' para firmar"
     assert fuente.proveedor == "imap"
-    return f"genere una nueva contrasena de aplicacion, luego ejecute 'entrar --fuente {fuente.id}'"
+    return f"la contrasena cambio: genere una nueva contrasena de aplicacion, luego ejecute '{comando}'"
 
 
 def _estado_alerta(
