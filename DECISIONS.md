@@ -6347,3 +6347,173 @@ in-words authorization to merge past this tripped condition once the gate is gre
    rolled over entirely, this is moot; for one left broken for a very long time, Cuenta would see it
    simply vanish rather than keep alerting. Carried forward, not fixed here, per the spec's own "keep
    today's rule of leaving it out ... [since] the contract requires a value" for `ultimo_paso_en`.
+
+## BUZON-ESTADO-REAL-2 -- closing both holes BUZON-ESTADO-REAL-1 named (2026-12-03)
+
+### Why
+
+`BUZON-ESTADO-REAL-1` (`e552c3c`, merged as `62e4f9a`) made the Cuenta heartbeat tell the truth about a
+dead credential, but its own worker named two holes left open (ranked above, as follow-ups 1 and 2):
+(a) `BUZON-ESTADO-REAL-1-2` -- a source whose retained 20-pass history holds NO success at all (every
+kept pass an auth failure) vanishes from the heartbeat instead of alerting -- exactly Carlos's own
+`hotmail-carlos`, failing every run since 3 Dec ~17:20Z, whose row would go silent rather than say "Hay
+que volver a entrar"; (b) `BUZON-ESTADO-REAL-1-1` -- "did this pass read the mailbox" was INFERRED from a
+hand-kept prefix list over `historial.jsonl`'s own `errors` field (`_PREFIJOS_PASADA_SIN_LECTURA`), which
+would silently misclassify any future stop reason nobody remembered to add to that list.
+
+### Starting state
+
+Base `main` at `e919e8f099ee8181d5ea4bd6da1b06df3ccbe148` (`BUZON-ESTADO-REAL-1`'s own ledger entry
+commit). Clean tree, confirmed before writing anything.
+
+### The fix
+
+`src/duna_buzon/historial.py`:
+
+- `RegistroPasada` gained one new field, `leyo_buzon: bool | None = None` -- whether THIS pass actually
+  reached the mailbox (or, for `reenvio`, its own R2 bucket), persisted directly by the one caller that
+  knows (`cli.py`'s own `_agregar_historial`), rather than inferred later from `errors`' own prefix.
+  `None` for every line written before this slice (`.get("leyo_buzon")`, never a plain index, so the
+  absence itself survives the round trip) -- `cli._leyo_buzon` falls back to the old prefix rule for
+  those, read-only, never rewriting them. Closes `BUZON-ESTADO-REAL-1-1`: a future stop reason only ever
+  needs a `leyo_buzon` value at its own call site, never a new prefix in `cli.py`.
+- A new per-source file, `ultimo_exito.json`, beside `historial.jsonl`, carrying the LATEST pass whose
+  `leyo_buzon` was `True` -- `finalizado_en`/`vistos`/`reenviados` only, the same three numbers the
+  heartbeat reports. Two new functions, `cargar_ultimo_exito`/`guardar_ultimo_exito`; the write goes
+  through a new `_escribir_atomico_bytes` helper factored out of the existing `_escribir_atomico` (same
+  temp-file-in-the-same-directory-then-`os.replace` pattern `historial.jsonl` itself already uses, never
+  `cripto.escribir_archivo_sensible`'s own in-place write, per the spec's own "written atomically the way
+  the repo already writes such files"). Overwritten UNCONDITIONALLY on every pass that reads the mailbox,
+  exactly like `alerta.marcar_ultimo_visto`'s own latest-sighting marker. Kept OUTSIDE `historial.jsonl`'s
+  own `CAPACIDAD` (20) bound, so a source whose retained window eventually becomes entirely failures still
+  has a true, non-fabricated last-success time to report. A missing or corrupt file reads as `None`, never
+  raised -- a derived convenience file, not `historial.jsonl`'s own record of truth.
+
+`src/duna_buzon/cli.py`:
+
+- `_agregar_historial` takes a new required keyword, `leyo_buzon: bool`, passed at each of its four call
+  sites: `False` at both `_detenida` closures (the pre-provider auth/reglas bail-out in `_ejecutar_una_
+  fuente`, and the no-R2-configured/reglas bail-out in `_ejecutar_una_fuente_reenvio`) -- a provider is
+  never built on either path, so there is nothing to read yet, mirroring exactly the three prefixes
+  `_PREFIJOS_PASADA_SIN_LECTURA` already named; `True` at both of this pass's own success paths (after
+  `ejecutar_pasada`/`ejecutar_pasada_reenvio` actually ran against a live provider/R2 client), whatever
+  happened to the mail found afterwards. When `leyo_buzon` is `True`, `_agregar_historial` also calls
+  `historial.guardar_ultimo_exito` with this same pass's own numbers.
+- `_leyo_buzon(pasada)` now reads `pasada.leyo_buzon` first, when it is not `None`; only a legacy line
+  (`leyo_buzon is None`) falls back to the old `_PREFIJOS_PASADA_SIN_LECTURA` prefix match.
+  `_PREFIJOS_PASADA_SIN_LECTURA` itself is unchanged (still the exact three prefixes `BUZON-ESTADO-REAL-1`
+  named) but is now documented as a closed, read-only fallback for pre-slice data, never to be extended
+  again.
+- `_estado_wire_para` tries, in order, for `ultimo_paso_en`/`vistos`/`reenviados`: (1) the latest pass
+  still retained in `historial.jsonl` that `_leyo_buzon` accepts (unchanged from `BUZON-ESTADO-REAL-1`);
+  (2) `historial.cargar_ultimo_exito` when (1) found none -- closes `BUZON-ESTADO-REAL-1-2`, the
+  `hotmail-carlos` case named above; (3) `alerta.cargar_auth_fallando_desde` when NEITHER (1) nor (2)
+  exists -- a source that has NEVER once succeeded but is failing on auth right now is still sent, WITH
+  the alert, `vistos`/`reenviados` both `0` (true, since nothing has ever been read, never the forbidden
+  fabricated zero that would read as "checked, found nothing"). `cuenta.FuenteEstadoWire.ultimo_paso_en`
+  is still the wire's own REQUIRED `str` field (never `| None` -- `cuenta.py`'s own module docstring
+  restates `buzon-estado-a-cuenta-v1.md` verbatim on this; the contract file itself was not re-read in
+  this slice -- see "Unknowns" below), so branch (3) sends `registro.formato_fecha_utc(auth_fallando_
+  desde)`: the one real, non-fabricated instant this connector can name for a source with no success ever
+  recorded, the moment its CURRENT unbroken run of auth failures began. Only when none of the three exists
+  -- never synced, and not currently failing on auth either -- does the function still return `None`,
+  exactly `BUZON-ESTADO-REAL-1`'s own follow-up 2 said to carry forward, not fixed here: that source
+  genuinely has nothing true to send.
+- No field added, removed, or renamed on `cuenta.FuenteEstadoWire`/the wire body -- only the VALUES this
+  connector computes for the three already-existing fields, same as `BUZON-ESTADO-REAL-1` and
+  `BUZON-ESTADO-A-CUENTA-1` before it.
+
+`README.md`'s `BUZON_ENVIAR_ESTADO_CUENTA` section rewritten to describe the fallback chain (retained
+history, then the persisted last success, then the auth-failure-start time) and that only a source with
+no success anywhere AND no current auth failure now has nothing to report.
+
+### Tests
+
+`tests/test_historial.py`, seven new: round-trip of `leyo_buzon` (present `True`/`False`, and absent ->
+`None` for a hand-written legacy line with no such key); `cargar_ultimo_exito`/`guardar_ultimo_exito`
+round trip, unconditional overwrite, missing file -> `None`, corrupt file -> `None`, and (POSIX only,
+skipped here) mode `0600`.
+
+`tests/test_cli.py`, four new:
+
+- `test_estado_wire_para_25_fallos_de_auth_tras_un_exito_sigue_mandando_el_exito_viejo` -- one success
+  persisted via `historial.guardar_ultimo_exito`, then 25 consecutive auth failures (so the retained
+  20-pass window holds nothing but failures, confirmed by asserting `leer_historial` returns exactly
+  `CAPACIDAD` entries all with `errors is not None`): the heartbeat still reports the OLD success's finish
+  time/vistos/reenviados, WITH `alerta="reingreso_requerido"`.
+- `test_estado_wire_para_fuente_nunca_exitosa_fallando_auth_se_envia_con_alerta` -- every retained pass an
+  auth failure, no `ultimo_exito.json` ever written (because none ever succeeded): the heartbeat still
+  sends the row, `alerta="reingreso_requerido"`, `ultimo_paso_en` equal to the recorded
+  `auth_fallando_desde`, `vistos`/`reenviados` both `0`.
+- `test_estado_wire_para_fuente_nunca_exitosa_y_sin_fallo_de_auth_se_omite` -- never succeeded and NOT
+  currently auth-failing (a `reglas error=...` stop instead): `wire is None`, unchanged from before this
+  slice -- proves the fix does not widen beyond what the spec asked.
+- `test_leyo_buzon_linea_legada_cae_al_prefijo_pero_la_persistida_manda` -- a legacy `RegistroPasada`
+  (`leyo_buzon=None`) still reads through the old prefix rule; one carrying an EXPLICIT `leyo_buzon` that
+  disagrees with what the prefix guess would have said is read directly instead -- proving the persisted
+  value is authoritative, not merely coincidental with the heuristic.
+
+Three pre-existing tests (`test_estado_wire_para_auth_fallando_alerta_sin_esperar_el_umbral`,
+`..._recuperacion_limpia_la_alerta`, `..._fuente_nunca_exitosa_se_omite`) re-read and left unchanged --
+each still exercises exactly the branch it did before (branch 1's historial scan, or the genuine-`None`
+case with no `ultimo_exito.json` and no auth failure), so none needed updating.
+
+### Gate
+
+Run once, on this slice's own final tree:
+
+    uv run pytest -q
+    1004 passed, 11 skipped in 152.83s (0:02:32)
+
+Reconciled against this slice's own base (`main` at `e919e8f`, which `BUZON-ESTADO-REAL-1`'s own entry
+recorded as 994 passed + 10 skipped): 1004 - 994 = 10 new passed, 11 - 10 = 1 new skipped. 11 new test
+functions were added (7 in `test_historial.py`, 4 in `test_cli.py`); one of them
+(`test_ultimo_exito_archivo_es_modo_0600`) carries the repo's own `no_es_windows` fixture and is skipped on
+this Windows worker -- 10 passed + 1 skipped = 11 new, matching exactly. No drift, nothing pre-existing
+broke.
+
+### Unknowns
+
+This worker's filesystem access is scoped to `C:\Duna\duna-buzon` alone; `../dev-protocol/contracts/
+buzon-estado-a-cuenta-v1.md` itself could not be re-read directly in this slice (the Read tool refused it
+as outside the allowed working directory). The claim that `ultimo_paso_en` is a required, non-nullable
+`str` on that contract is therefore NOT independently re-verified against the contract file here -- it is
+carried forward from `BUZON-ESTADO-REAL-1`'s own verified citation, restated verbatim in `cuenta.py`'s
+module docstring and `cli.py`'s own `_estado_wire_para` docstring, both already in this repository before
+this slice touched them. A future slice with contract access should confirm this directly rather than
+relying on this chain of citations again.
+
+### Tree identity
+
+Slice commit `61fffc985749f4efd6ca0bc88d3752e1574f76ec` on `feat/buzon-estado-real-2`. Merged `--no-ff`
+into `main` as `8f4902523d50cd9eada18bff9e01ef5d9bb6ecb1`; `git rev-parse HEAD^{tree}` on both the slice
+branch and the merge commit equal `dda3fedae46cac195a178912d4f269288726605f` -- proven tree-identical,
+the gate above carries forward without re-running.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; nothing on disk changed shape except one new
+field with a backward-compatible default (`RegistroPasada.leyo_buzon: bool | None = None`, absent reads as
+`None`) and one new, independently-corruption-tolerant per-source file (`ultimo_exito.json`) that nothing
+else reads. No cross-repo contract or DTO change: `buzon-estado-a-cuenta-v1.md` itself is untouched by this
+diff, and `cuenta.py`'s wire builder/`FuenteEstadoWire` gained no field, lost no field, and changed no
+field's name or type -- only the VALUES this connector computes for three already-existing fields changed,
+same reasoning `BUZON-ESTADO-REAL-1` already recorded for its own value-only change to this same wire.
+Customer-facing bytes DID change, same direct reading `BUZON-ESTADO-REAL-1` gave its own: these are the
+exact bytes that reach Carlos's own Cuenta screen, now showing a row (and an alert) for a source that used
+to vanish from it. The approval's own words -- "Closes two holes its own worker named, one of them live on
+his own source; no wire change; reversible." and the dispatch's own "MERGE IS APPROVED on GREEN." -- are an
+explicit, in-words authorization to merge past this tripped condition once the gate is green, same as
+`BUZON-ESTADO-REAL-1` before it, so this slice merges without waiting.
+
+### Open follow-ups, ranked
+
+1. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) was not re-read in
+   this slice (see "Unknowns" above) -- a future slice touching `ultimo_paso_en`'s own nullability should
+   confirm the "required, never `| None`" claim directly against that file rather than this chain of
+   in-repo citations.
+2. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` -- correct today because they are the only two pass runners this connector has, but a
+   third runner added later must remember to pass it explicitly; nothing enforces that at the type level
+   (a keyword-only parameter with no default came closest, by design -- a reenvio call site is forced to
+   choose, not ignore).
