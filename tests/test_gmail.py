@@ -512,6 +512,28 @@ def test_internal_date_invalida_se_omite_y_no_bloquea_el_resto() -> None:
     assert cliente.omitidos_por_error_proveedor == 1
 
 
+def test_internal_date_numerico_fuera_de_rango_se_omite_y_no_bloquea_el_resto() -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- a NUMERIC but out-of-
+    # range `internalDate` (confirmed: `datetime.fromtimestamp` on a value
+    # this large raises `OverflowError`, never `ValueError`) slipped past
+    # the tuple the test above already pins for a non-numeric string.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m2"):
+            rota = _mensaje_json("m2", asunto="rota")
+            rota["internalDate"] = str(10**20)
+            return httpx.Response(200, json=rota)
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", asunto="buena"))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}, {"id": "m2"}]})
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert {m.id for m in mensajes} == {"m1"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
 def test_401_a_mitad_del_listado_sigue_deteniendo_la_pasada() -> None:
     # m2's own fetch answers 401 -- never isolated: a dead token kills
     # every further call this pass would make, not just one message's own

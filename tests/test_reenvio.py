@@ -494,6 +494,50 @@ def test_un_rechazo_permanente_detiene_la_pasada(tmp_path) -> None:
     assert r2.movimientos == []
 
 
+def test_objeto_con_dato_ilegible_se_descarta_sin_bloquear_los_demas(tmp_path, monkeypatch) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- the SAME structural
+    guarantee `sincronizar.ejecutar_pasada` now gives every other source:
+    an exception this module's own census did not name individually (a
+    future one included) must skip and count only the ONE object it hit,
+    moving it to `descartados/` rather than wedging the whole token's queue
+    behind it, and leave every other queued object untouched."""
+    clave_mala = f"pendientes/{_TOKEN}/1.eml"
+    clave_buena = f"pendientes/{_TOKEN}/2.eml"
+    r2 = FakeR2(
+        {
+            clave_mala: _correo_reenvio_automatico(remitente_reenvio="malo@gmail.com"),
+            clave_buena: _correo_reenvio_automatico(remitente_reenvio="bueno@gmail.com"),
+        }
+    )
+
+    import duna_buzon.reenvio as modulo_reenvio
+
+    original = modulo_reenvio.extraer_remitente_reenvio
+
+    def _falla_para_el_objeto_malo(mensaje_crudo: bytes) -> str:
+        if b"malo@gmail.com" in mensaje_crudo:
+            raise RuntimeError("dato de proveedor ilegible")
+        return original(mensaje_crudo)
+
+    monkeypatch.setattr(modulo_reenvio, "extraer_remitente_reenvio", _falla_para_el_objeto_malo)
+
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=FakeCuenta(), reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.vistos == 2
+    assert resultado.contadores.omitidos_por_413_422 == 1
+    assert resultado.contadores.reenviados == 1
+    assert resultado.detenida_por_error_transitorio is False
+    assert resultado.detenida_por_rechazo_permanente is False
+    assert (clave_mala, f"descartados/{_TOKEN}/1.eml") in r2.movimientos
+    assert (clave_buena, f"procesados/{_TOKEN}/2.eml") in r2.movimientos
+
+
 def test_varios_objetos_se_procesan_en_la_misma_pasada(tmp_path) -> None:
     r2 = FakeR2(
         {

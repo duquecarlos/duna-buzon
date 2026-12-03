@@ -13,6 +13,7 @@ from duna_buzon.config import Config
 from duna_buzon.finanzas import FinanzasClient
 from duna_buzon.graph import GraphClient, MensajeCompleto, MensajeResumen
 from duna_buzon.limites import LIMITE_ASUNTO, LIMITE_ID_EXTERNO, LIMITE_REMITENTE
+from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import Reglas
 from duna_buzon.sincronizar import ejecutar_pasada
 
@@ -946,3 +947,153 @@ def test_sin_omision_de_proveedor_el_cursor_avanza_normalmente(tmp_path) -> None
 
     assert resultado.contadores.reenviados == 1
     assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+
+
+# ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- the structural guarantee: ANY
+# exception raised while turning ONE already-listed message's own data into
+# a postable entry is skipped and counted, the cursor still advances past
+# it (its own date is already known-good), and every OTHER message in this
+# same pass -- before and after it -- is unaffected.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _ProveedorFalsoQueFallaUnMensaje:
+    """A minimal `Proveedor` whose `obtener_mensaje_completo` raises an
+    arbitrary, unclassified exception for one specific message id --
+    standing in for ANY provider-data parse bug this slice's own census did
+    or did not name individually (a future one included): the fix lives in
+    `ejecutar_pasada` itself, never in a specific provider, so a generic
+    `RuntimeError` here exercises the SAME code path a real one would."""
+
+    mensajes: list[MensajeResumen]
+    id_que_falla: str
+    excepcion: Exception = field(default_factory=lambda: RuntimeError("dato de proveedor ilegible"))
+
+    def listar_mensajes(self, desde: datetime.datetime):
+        yield from self.mensajes
+
+    def listar_adjuntos_metadata(self, id_mensaje: str) -> list:
+        return []
+
+    def obtener_mensaje_completo(self, id_mensaje: str, metadatos_adjuntos) -> MensajeCompleto:
+        if id_mensaje == self.id_que_falla:
+            raise self.excepcion
+        return MensajeCompleto(cuerpo_html="", adjuntos=())
+
+    def cerrar(self) -> None:
+        pass
+
+
+def test_mensaje_con_dato_ilegible_se_omite_sin_bloquear_los_demas(tmp_path) -> None:
+    # m1 (buena, 10:00) and m2 (dato ilegible, 11:00) both match the rule;
+    # m2's own `obtener_mensaje_completo` raises an arbitrary exception no
+    # provider-specific isolation names.
+    mensajes = [
+        MensajeResumen(
+            id="m1",
+            internet_message_id="<m1@mail.example>",
+            remitente="notificaciones@banco-ejemplo.com",
+            asunto="factura",
+            recibido_en=datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+            tiene_adjuntos=False,
+        ),
+        MensajeResumen(
+            id="m2",
+            internet_message_id="<m2@mail.example>",
+            remitente="notificaciones@banco-ejemplo.com",
+            asunto="factura",
+            recibido_en=datetime.datetime(2026, 3, 1, 11, 0, tzinfo=datetime.UTC),
+            tiene_adjuntos=False,
+        ),
+    ]
+    proveedor = _ProveedorFalsoQueFallaUnMensaje(mensajes=mensajes, id_que_falla="m2")
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.vistos == 2
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.omitidos_por_413_422 == 1
+    # The cursor still advances past the unreadable message -- its own date
+    # is already known-good (it came from `listar_mensajes`, which already
+    # succeeded for it), so this is a deliberate, permanent skip, exactly
+    # like a 413/422 one, never a guess.
+    assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 11, 0, tzinfo=datetime.UTC)
+    assert resultado.debe_persistir_cursor
+    assert not resultado.detenida_por_error_transitorio
+    assert not resultado.detenida_por_autenticacion
+
+
+def test_varios_mensajes_ilegibles_no_se_acumulan_mas_de_lo_real(tmp_path) -> None:
+    mensajes = [
+        MensajeResumen(
+            id=f"m{i}",
+            internet_message_id=f"<m{i}@mail.example>",
+            remitente="notificaciones@banco-ejemplo.com",
+            asunto="factura",
+            recibido_en=datetime.datetime(2026, 3, 1, i, 0, tzinfo=datetime.UTC),
+            tiene_adjuntos=False,
+        )
+        for i in range(1, 4)
+    ]
+    proveedor = _ProveedorFalsoQueFallaUnMensaje(mensajes=mensajes, id_que_falla="m1")
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.vistos == 3
+    assert resultado.contadores.omitidos_por_413_422 == 1
+    assert resultado.contadores.reenviados == 2
+    assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 3, 0, tzinfo=datetime.UTC)
+
+
+@pytest.mark.parametrize("excepcion_cls", [ProveedorAutenticacionError, ProveedorErrorTransitorio])
+def test_errores_de_proveedor_siguen_deteniendo_la_pasada_sin_ser_absorbidos(
+    tmp_path, excepcion_cls
+) -> None:
+    """The new catch-all inside `ejecutar_pasada`'s per-message `try` must
+    NEVER swallow `ProveedorAutenticacionError`/`ProveedorErrorTransitorio`
+    -- those still mean the PROVIDER itself is unreachable or
+    unauthenticated, not that one message's own data is bad, and must stop
+    the whole pass exactly as before this slice."""
+    mensajes = [
+        MensajeResumen(
+            id="m1",
+            internet_message_id="<m1@mail.example>",
+            remitente="notificaciones@banco-ejemplo.com",
+            asunto="factura",
+            recibido_en=datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+            tiene_adjuntos=False,
+        )
+    ]
+    proveedor = _ProveedorFalsoQueFallaUnMensaje(
+        mensajes=mensajes, id_que_falla="m1", excepcion=excepcion_cls("proveedor caido")
+    )
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.omitidos_por_413_422 == 0
+    assert resultado.contadores.reenviados == 0
+    assert not resultado.debe_persistir_cursor
+    if excepcion_cls is ProveedorAutenticacionError:
+        assert resultado.detenida_por_autenticacion
+    else:
+        assert resultado.detenida_por_error_transitorio
