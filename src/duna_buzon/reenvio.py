@@ -251,13 +251,33 @@ def extraer_remitente_reenvio(mensaje_crudo: bytes) -> str:
     return ""
 
 
+def _decodificar_bytes_con_resguardo(crudo: bytes, codificacion: str) -> str:
+    """`codificacion` comes straight from the message itself -- a header's
+    own `=?charset?...?=` encoded word, or a MIME part's own `Content-
+    Type` charset parameter -- never validated by anything upstream. A
+    value that is not a codec Python recognises (a typo, a made-up name)
+    raised `LookupError` straight out of whichever call site decoded it,
+    uncaught anywhere in this module's own per-object loop
+    (`ejecutar_pasada_reenvio` only ever catches `R2Error`), which stopped
+    the WHOLE pass on this one object and, since it is never moved out of
+    `pendientes/` on that path, retried and failed identically on EVERY
+    future pass -- the whole token's queue wedged behind one malformed
+    message forever. Falls back to UTF-8 (with `errors="replace"`,
+    already lossy by design) exactly like every other decode in this
+    module that does not depend on a message-named codec at all."""
+    try:
+        return crudo.decode(codificacion, errors="replace")
+    except LookupError:
+        return crudo.decode("utf-8", errors="replace")
+
+
 def _decodificar_texto_encabezado(valor: str | None) -> str | None:
     if valor is None:
         return None
     trozos: list[str] = []
     for texto, codificacion in email.header.decode_header(valor):
         if isinstance(texto, bytes):
-            trozos.append(texto.decode(codificacion or "ascii", errors="replace"))
+            trozos.append(_decodificar_bytes_con_resguardo(texto, codificacion or "ascii"))
         else:
             trozos.append(texto)
     return "".join(trozos)
@@ -311,7 +331,7 @@ def _primer_cuerpo(mensaje: email.message.Message, tipo_mime: str) -> str | None
         if crudo is None:
             continue
         charset = parte.get_content_charset() or "utf-8"
-        return crudo.decode(charset, errors="replace")
+        return _decodificar_bytes_con_resguardo(crudo, charset)
     return None
 
 
@@ -353,11 +373,13 @@ def _adjuntos_y_cuerpo(mensaje: email.message.Message) -> tuple[tuple[AdjuntoCan
         if tipo == "text/html" and cuerpo_html is None:
             crudo = parte.get_payload(decode=True)
             if crudo is not None:
-                cuerpo_html = crudo.decode(parte.get_content_charset() or "utf-8", errors="replace")
+                cuerpo_html = _decodificar_bytes_con_resguardo(crudo, parte.get_content_charset() or "utf-8")
         elif tipo == "text/plain" and cuerpo_texto_plano is None:
             crudo = parte.get_payload(decode=True)
             if crudo is not None:
-                cuerpo_texto_plano = crudo.decode(parte.get_content_charset() or "utf-8", errors="replace")
+                cuerpo_texto_plano = _decodificar_bytes_con_resguardo(
+                    crudo, parte.get_content_charset() or "utf-8"
+                )
 
     if cuerpo_html is not None:
         cuerpo_texto = html_a_texto(cuerpo_html)

@@ -538,6 +538,37 @@ def test_listar_adjuntos_metadata_y_obtener_mensaje_completo() -> None:
     assert completo.adjuntos[0].contenido == b"PK\x03\x04contenido-zip"
 
 
+def test_charset_de_cuerpo_desconocido_no_bloquea_la_pasada() -> None:
+    """A BODYSTRUCTURE `CHARSET` parameter that is not a codec Python
+    recognises (a typo, or a name this client has simply never seen, on
+    the sender's own `Content-Type` header) must never crash `obtener_
+    mensaje_completo`: before this slice `crudo.decode(charset, ...)`
+    raised `LookupError` straight out of this call, uncaught by
+    `sincronizar.ejecutar_pasada`'s own loop, which stopped the WHOLE
+    pass on this one message's body and, since the datetime cursor is
+    never advanced past a message that keeps failing, retried and failed
+    identically on every future pass. Falls back to UTF-8, recovering the
+    body correctly here because the bytes themselves ARE valid UTF-8 --
+    only the declared charset NAME is bogus."""
+    mensaje = _MensajeFalso(
+        uid=1,
+        internaldate="01-Mar-2026 10:00:00 +0000",
+        headers=b"From: a@b.com\r\nSubject: hola\r\nMessage-Id: <m1@mail.example>\r\n\r\n",
+        partes=[
+            _ParteFalsa(
+                "TEXT", "PLAIN", "café ☕".encode("utf-8"), parametros={"CHARSET": "bogus-charset-xyz"}
+            )
+        ],
+    )
+    with _ServidorImapFalso([mensaje]) as servidor:
+        cliente = _cliente(servidor)
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        completo = cliente.obtener_mensaje_completo("1", metadatos)
+        cliente.cerrar()
+
+    assert completo.cuerpo_html == "café ☕"
+
+
 def test_adjunto_en_linea_se_lista_pero_nunca_se_descarga() -> None:
     mensajes = [_mensaje_con_adjunto(1, nombre_adjunto="logo.png", adjunto_en_linea=True)]
     with _ServidorImapFalso(mensajes) as servidor:

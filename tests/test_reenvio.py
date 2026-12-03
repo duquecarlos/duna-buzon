@@ -215,6 +215,39 @@ def test_sin_message_id_usa_la_clave_del_objeto_como_id_externo() -> None:
     assert origen.id_externo == "pendientes/x/unico.eml"
 
 
+def test_charset_de_cuerpo_desconocido_no_bloquea_la_extraccion() -> None:
+    """A `Content-Type` `charset` parameter that is not a codec Python
+    recognises (a typo, or a name this client has simply never seen) must
+    never crash `extraer_origen`: before this slice `crudo.decode(charset,
+    ...)` raised `LookupError` straight out of `_adjuntos_y_cuerpo`/
+    `_primer_cuerpo`, uncaught anywhere in `ejecutar_pasada_reenvio`'s own
+    per-object loop (it only ever catches `R2Error`), which stopped the
+    WHOLE pass on this one object and, since it is never moved out of
+    `pendientes/` on that path, retried and failed identically on every
+    future pass -- the whole token's queue wedged behind it forever."""
+    mensaje = MIMEText("Se realizo un cargo de $100 en tu cuenta.", "plain", _charset="utf-8")
+    mensaje.set_param("charset", "bogus-charset-xyz")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    origen = extraer_origen(mensaje.as_bytes(), clave_objeto="pendientes/x/1.eml")
+    assert origen.cuerpo_texto == "Se realizo un cargo de $100 en tu cuenta."
+
+
+def test_charset_de_asunto_codificado_desconocido_no_bloquea_la_extraccion() -> None:
+    """Same gap, the RFC 2047 encoded-word form: `=?<charset>?Q?...?=`'s
+    own `<charset>` is read straight off the header by `email.header.
+    decode_header`, never validated, and fed to the same `.decode(...)`
+    this slice now guards everywhere in this module."""
+    crudo = (
+        b"From: alertas@banco-ejemplo.com\r\n"
+        b"Subject: =?bogus-charset-xyz?Q?Aviso_de_cargo?=\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Se realizo un cargo."
+    )
+    origen = extraer_origen(crudo, clave_objeto="pendientes/x/1.eml")
+    assert origen.asunto == "Aviso de cargo"
+
+
 # ---------------------------------------------------------------------------
 # `extraer_remitente_reenvio` -- the forwarding mailbox, never the bank
 # (BUZON-REENVIO-REMITENTE-1)
