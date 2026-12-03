@@ -543,6 +543,44 @@ def test_listar_adjuntos_metadata() -> None:
     ]
 
 
+def test_listar_adjuntos_metadata_tamano_no_numerico_no_crashea() -> None:
+    """BUZON-ZOHO-ATTACHMENTSIZE-NUMERIC-GUARD-1 -- an `attachmentSize` that
+    is not a clean integer no longer raises `ValueError` out of
+    `listar_adjuntos_metadata` (uncaught by `sincronizar.ejecutar_pasada`,
+    which would crash every source queued behind this one); it falls back
+    to `tamano=0`, a field no caller in this codebase reads to decide
+    anything, while the attachment's own id and name come through intact."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
+        assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/attachmentinfo"
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    {
+                        "attachmentId": "a1",
+                        "attachmentName": "factura.pdf",
+                        "attachmentSize": "no-numerico",
+                        "isInline": False,
+                    }
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    cliente.cerrar()
+
+    assert metadatos == [
+        AdjuntoMetadata(id="a1", nombre="factura.pdf", tamano=0, es_en_linea=False, tipo_odata="")
+    ]
+
+
 def test_obtener_mensaje_completo_descarga_el_adjunto() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/accounts":
