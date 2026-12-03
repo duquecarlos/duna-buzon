@@ -6994,11 +6994,15 @@ tree, for a faster signal before the full gate: `.venv/Scripts/python.exe -m pyt
 
 ### Tree identity
 
-Slice commit `30c96803cca0b55a54a3acef1bc81d83c637a97d` on `feat/buzon-siguiente-seguimiento-2026-12-03-c`,
-branched from `main` at `964bebafe10428b63152c273499a9e97e520743f` (confirmed: `git merge-base
-feat/buzon-siguiente-seguimiento-2026-12-03-c main` equals `main`'s own HEAD exactly, so the branch carries no
-other change). Merged `--no-ff` into `main`; see the merge commit's own sha recorded by the next ledger entry
-in this file.
+Slice commits `30c96803cca0b55a54a3acef1bc81d83c637a97d`/`ae56f6a7717a9bd32d356f98f999e78d673d64f4` on
+`feat/buzon-siguiente-seguimiento-2026-12-03-c`, branched from `main` at
+`964bebafe10428b63152c273499a9e97e520743f` (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-03-c main` equalled `main`'s own HEAD exactly before the merge, so
+the branch carried no other change). Merged `--no-ff` into `main` as
+`f7ed26a9453d552b916b044935bd0cba66be5c0e`; `git rev-parse HEAD^{tree}` on both the slice branch and the merge
+commit equal `ea0890dad079433c1e1d3022dd6fef4754e5cde7` exactly (`git diff HEAD feat/buzon-siguiente-
+seguimiento-2026-12-03-c --stat` against the merge commit is empty) -- proven tree-identical, the gate above
+carries forward without re-running for the merge.
 
 ### Merge-policy-A classification, made by this slice
 
