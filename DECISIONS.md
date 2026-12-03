@@ -6517,3 +6517,198 @@ explicit, in-words authorization to merge past this tripped condition once the g
    third runner added later must remember to pass it explicitly; nothing enforces that at the type level
    (a keyword-only parameter with no default came closest, by design -- a reenvio call site is forced to
    choose, not ignore).
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-A -- a bogus sender-named charset no longer crashes a whole pass (2026-12-03)
+
+### Why
+
+Carlos's standing direction (`ORCH-CARLOS-DELEGATES-TIER-1-1`): keep every queue moving, pick the most
+valuable OPEN follow-up this repository names, preferring a real defect that would stop a person's bank
+mail reaching Finanzas over hygiene. `BUZON-ESTADO-REAL-2`'s own ranked list (above) left exactly two
+items: follow-up 1 needs a contract file outside this worker's own filesystem access, and follow-up 2 is a
+forward-looking design note ("nothing enforces this YET because there are only two call sites"), not a
+defect -- building a guard against a hypothetical third pass-runner would be exactly the kind of
+speculative abstraction this repository's own engineering guidance rules out. The other three named
+follow-ups across the whole ledger (`BUZON-ALERTA-CONSOLE-LINE-1`, the cuenta-ui half, `CUENTA-BUZON-
+FUENTE-MATCH-KEY-INV-1`) are all cross-repo, and `BUZON-REENVIO-WORKER-TEST-VERIFY-1`
+(`worker/src/token.test.ts`, never run) is blocked on an `npm`/`node` grant this dispatch does not carry
+either -- re-verified: this session's own grant list (`Bash(uv ...)`, `Bash(.venv/Scripts/python...)`,
+`Bash(python...)`, `Bash(py...)`) names no `npm` and no `node` either, same gap three prior slices already
+hit. With the named list exhausted of anything buildable under this dispatch's own NOT-ALLOWED list (no new
+outward-facing channel, no live-data mutation, no cross-repo wire change), this slice did what
+`BUZON-GMAIL-ADJUNTO-SIN-ID-1` did in the same situation: read the newest, least-censused modules fresh
+against this repository's own invariants rather than guess.
+
+### What this slice found, verified against the code
+
+`sincronizar.ejecutar_pasada` (every mailbox source) and `reenvio.ejecutar_pasada_reenvio` (the `reenvio`
+source) each already isolate a bad message at LISTING time -- one unparseable summary row is skipped and
+counted, never kills the rest of the page (`BUZON-IMAP-MENSAJE-AISLADO-1`, `BUZON-GMAIL-MENSAJE-AISLADO-1`).
+Neither loop isolates a bad message at FULL-FETCH time: the step that reads the message's own BODY (and, for
+`reenvio`, every header RFC 2047 encoded-word) once a message has already passed the rules/limits checks.
+
+Read `cliente_imap.py`'s `obtener_mensaje_completo` (:1070-1097, before this slice) line by line: the chosen
+body leaf's own BODYSTRUCTURE `CHARSET` parameter (`_particionar_bodystructure`, line 560 --
+`parametros_tipo.get("CHARSET", "utf-8")`, read straight off the message's own `Content-Type` as the IMAP
+server reports it, never validated by this client or by the server) is passed directly to
+`crudo.decode(cuerpo_elegido.charset, errors="replace")`. Confirmed live against the installed interpreter,
+not assumed: `.venv/Scripts/python.exe -c "b'x'.decode('bogus-charset-xyz')"` raises `LookupError: unknown
+encoding: bogus-charset-xyz`. This call sits inside `sincronizar.ejecutar_pasada`'s own loop (`sincronizar.py`
+:147, `completo = proveedor.obtener_mensaje_completo(...)`), whose own `try`/`except` (:121, :202-217) catches
+only `ProveedorAutenticacionError`/`ProveedorErrorTransitorio` -- a `LookupError` from this one message's own
+body propagates straight out, uncaught, crashing the WHOLE pass for this source. Because the IMAP per-folder
+UID watermark (`mapa_cursor`) was already advanced past this message's UID the moment `listar_mensajes`
+yielded it (cliente_imap.py :1015, BEFORE the crash), but `sincronizar.ejecutar_pasada` never returns to
+persist that watermark (the crash happens before its own `return`), the NEXT pass re-runs the IMAP `SEARCH`
+from the SAME stale watermark, re-fetches the SAME message, and crashes identically -- forever, for a sender
+whose mail client simply names a charset Python's codec registry does not carry (a typo, or a name this
+client has genuinely never seen; not a hypothetical -- `aliases.py` in the stdlib `encodings` package covers
+a few hundred names, not every string a mail client's own MIME encoder might write).
+
+Read `reenvio.py` the same way (BUZON-REENVIO-RECEPTOR-1/BUZON-REENVIO-REMITENTE-1, before this slice): THREE
+call sites fed a message-named charset straight into `bytes.decode(...)` with no guard at all --
+`_decodificar_texto_encabezado` (:260, the RFC 2047 encoded-word charset `email.header.decode_header` reads
+off any header, including `Subject` and an attachment's own filename), and `_adjuntos_y_cuerpo`'s own two body
+decodes (:356, :360, `parte.get_content_charset()` -- the stdlib's own accessor for a MIME part's `Content-
+Type` `charset` parameter, confirmed by reading `email.message.Message.get_content_charset`'s own source: it
+returns the parameter's raw string, lowercased, never checked against the codec registry). `ejecutar_pasada_
+reenvio`'s own per-object loop (reenvio.py, before this slice) catches only `R2Error` (:614-620) around this
+exact code path (`extraer_origen`, called at :527). This source is STRICTLY WORSE than IMAP's version of the
+same gap: `reenvio` has no cursor and no provider-level listing phase at all -- the object's own LOCATION in
+R2 is the only state this source keeps (this module's own docstring), so a message that crashes this way is
+NEVER moved out of `pendientes/<token>/`. It sits at the head of that token's queue and the SAME crash repeats
+on EVERY future scheduled run, forever, blocking every other message behind it in that same prefix from ever
+reaching Finanzas -- confirmed by reading `listar_objetos`'s own sorted-by-key listing (`r2.py` :253-274) and
+`ejecutar_pasada_reenvio`'s own `for objeto in objetos[:LIMITE_OBJETOS_POR_PASADA]` (reenvio.py, before this
+slice): nothing re-orders the list between passes, so the same bad object is always first (or wherever its
+key sorts) and always reached before whatever queued after it.
+
+Confirmed this is NOT a risk for Gmail, Graph, or Zoho: `gmail.py`'s own body decode is hardcoded `"utf-8"`
+(gmail.py :474, never a message-named charset) and its Subject decode (`_decodificar_asunto`, :194-203) runs
+only inside `_mensaje_resumen_desde_json`, called from `listar_mensajes`, already wrapped by this module's own
+`_ERRORES_DE_CONTENIDO_AISLABLES` (includes `LookupError`) per `BUZON-GMAIL-MENSAJE-AISLADO-1`. `graph.py` and
+`zoho.py` read a message's body as an already-decoded JSON string (`body.content`/`.../content`'s own `data`)
+straight from each provider's own REST API -- there is no raw MIME byte stream to decode at all, confirmed by
+reading both modules end to end: neither contains a single `.decode(` call.
+
+### What changed
+
+`cliente_imap.py`: a new `_decodificar_cuerpo_con_resguardo(crudo, charset)` helper, right beside the
+existing `_decodificar_contenido` -- tries the message's own named charset, falls back to `"utf-8"` (still
+`errors="replace"`, already lossy by design, exactly like every OTHER decode in this module that does not
+depend on a message-named charset) on `LookupError`. `obtener_mensaje_completo`'s one body-decode call site
+now goes through it. Nothing else in this module changed -- the header-charset decode (`_decodificar_texto_
+encabezado`, line 607) is unaffected: it already runs inside `listar_mensajes`'s own `_ERRORES_DE_CONTENIDO_
+AISLABLES`-protected block (confirmed above), so it was never the gap.
+
+`reenvio.py`: the equivalent `_decodificar_bytes_con_resguardo(crudo, codificacion)` helper, right beside
+`_decodificar_texto_encabezado`, which now calls it instead of decoding directly; `_primer_cuerpo`'s and
+`_adjuntos_y_cuerpo`'s two body-decode call sites go through it too -- all three of this module's own
+message-named-charset decodes, closed in the same pass.
+
+No change to `sincronizar.ejecutar_pasada`'s or `ejecutar_pasada_reenvio`'s own control flow, to any
+provider's own request shape, to `Contadores`, to any counter, to the cursor, or to the wire -- this is
+entirely a decode that used to sometimes raise and now never does, for exactly the one byte-decoding step
+each affected module already performs. No new "isolate and count" branch was added, deliberately: unlike a
+genuinely unparseable message (BUZON-IMAP-MENSAJE-AISLADO-1's own content-parse half), a mis-NAMED charset on
+otherwise-decodable bytes has a correct, lossless-or-near-lossless recovery (the bytes usually ARE UTF-8;
+`errors="replace"` already accepts the rare case they are not), so there is a real answer to send to Finanzas
+rather than a skip to count.
+
+### Tests
+
+`tests/test_cliente_imap.py`, one new: `test_charset_de_cuerpo_desconocido_no_bloquea_la_pasada` -- a message
+whose BODYSTRUCTURE names `CHARSET="bogus-charset-xyz"` over genuinely UTF-8 bytes (`"café ☕"`.encode()`);
+`obtener_mensaje_completo` no longer raises, and the body comes back correctly decoded (not mangled by
+`errors="replace"` against the wrong codec, because the fallback never attempts the bogus name against these
+bytes at all).
+
+`tests/test_reenvio.py`, two new: `test_charset_de_cuerpo_desconocido_no_bloquea_la_extraccion` (a `Content-
+Type` `charset` parameter naming the same bogus codec over genuine UTF-8 bytes -- `extraer_origen` no longer
+raises, `cuerpo_texto` recovers correctly) and `test_charset_de_asunto_codificado_desconocido_no_bloquea_la_
+extraccion` (the RFC 2047 form, `=?bogus-charset-xyz?Q?Aviso_de_cargo?=` -- `origen.asunto` recovers
+`"Aviso de cargo"`, proving `email.header.decode_header`'s own Q-decoding ran correctly before this slice's
+fallback ever sees the resulting bytes).
+
+Every pre-existing test in both files continues to pass unchanged, including every test that already
+exercises a VALID charset (`"utf-8"` throughout) -- the fallback path is never taken for any of them, since
+`"utf-8"` is always a codec Python recognises.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1018 tests collected in 6.70s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1007 passed, 11 skipped in 246.96s (0:04:06)
+
+1007 + 11 = 1018, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`743eed8` = `e919e8f`'s descendant, `BUZON-ESTADO-REAL-2`'s own entry recorded 1004 passed + 11 skipped =
+1015 collected): 1018 - 1015 = 3 new collected and 1007 - 1004 = 3 new passed, both matching the 3 new
+`def test_` functions above exactly (1 in `test_cliente_imap.py`, 2 in `test_reenvio.py`) -- no drift, 0 new
+skips, nothing pre-existing broke. Targeted run first, on the same tree, for a faster signal before the full
+gate: `.venv/Scripts/python.exe -m pytest -q tests/test_cliente_imap.py tests/test_reenvio.py` -- `100
+passed`.
+
+### Tree identity
+
+Slice commit `684836a07b832d66030379cb5205bf4acca730dd` on `feat/buzon-siguiente-seguimiento-2026-12-03-a`.
+Merged `--no-ff` into `main` as `576c3e16a87d9fba1b31573654e0a4ccdbf16346`; `git rev-parse HEAD^{tree}` on
+both the slice branch and the merge commit equal `0723f3feb053e6de47e795cd8caa8b91ecc00a66` exactly (`git diff
+HEAD feat/buzon-siguiente-seguimiento-2026-12-03-a --stat` against the merge commit is empty) -- proven
+tree-identical, the gate above carries forward without re-running for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: `cursor.json`/
+`historial.jsonl`/`estado.json`/every R2 object's own location are all untouched by this diff, which is
+entirely a decode's own fallback behavior inside two already-existing functions. No customer-facing bytes --
+no new field, no new stdout/stderr line, no new `estado`/`alertas --json` shape; the only observable
+difference is that a message whose sender named an unrecognised charset now reaches Finanzas (or is correctly
+skipped by rules/limits, same as any other message) instead of crashing the pass, which is a correction to
+existing behavior under a condition this connector never exercised correctly before, never a new kind of
+output, and Carlos is this connector's only person either way. No cross-repo contract or DTO change -- nothing
+here touches the Finanzas or Cuenta Duna wire, or any provider's own request shape; `MetaEntrada`/`FuenteEstadoWire`
+gained no field, lost no field, changed no field's name or type. All three conditions clear, so this slice
+merges on green without waiting for approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, under his own standing
+direction (relayed 28 Nov ~00:35) to keep every queue moving. With this repository's own ledger-named
+follow-up list re-verified and found exhausted of anything buildable under this dispatch's own NOT-ALLOWED
+list, this slice read the newest, least-censused provider modules fresh against this repository's own
+invariants and the installed Python interpreter's own codec behavior (confirmed live, not assumed), found a
+real defect no prior census had named, and verified it against the code -- including why Gmail, Graph and
+Zoho are each structurally unaffected -- before building the fix.
+
+### Open follow-ups, ranked
+
+1. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2 above, not touched by this slice.
+2. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not re-read
+   (unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 1 above) -- outside this worker's own filesystem
+   access again this slice.
+3. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): a console line surfacing a
+   source's own alert in the admin UI -- cross-repo, outside this repository's own `touches:`.
+4. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): showing `fuente_conectada_id` in
+   Cuenta's own UI -- a separate repository's own work.
+5. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): the host-observed anomaly
+   where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo contract
+   question.
+6. `BUZON-REENVIO-WORKER-TEST-VERIFY-1` (`worker/src/token.test.ts`, unchanged): still never run for real --
+   this session's own grant list carries no `npm`/`node` either, same gap three prior slices already named.
+7. **NEW -- the SAME message-named-charset gap, for an ATTACHMENT's own filename and content, rather than the
+   body, was not separately re-verified this slice.** `_decodificar_texto_encabezado`/`_decodificar_bytes_
+   con_resguardo` now cover a filename's own RFC 2047 encoded-word charset in BOTH modules (it is the same
+   function `_adjuntos_y_cuerpo`'s attachment branch already calls), but an attachment's own CONTENT is never
+   charset-decoded at all in either module (it stays `bytes`, confirmed by this slice's own reading of both
+   files) -- so there is nothing left to guard there. Recorded only so a future reader does not go looking
+   for a second gap that this slice's own census already closed by construction, not left open.
