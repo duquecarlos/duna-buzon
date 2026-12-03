@@ -5257,3 +5257,182 @@ each claim against its own fixtures and invented no field beyond what the dispat
 4. **`CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`** (named by a prior dispatch, unchanged): the host-observed
    anomaly where a live Cuenta pull returns `fuentes=0` while Buzón itself runs 3 sources -- a cross-repo
    contract question, not investigated by this slice either.
+
+---
+
+## BUZON-REENVIO-RECEPTOR-1 -- a reenvio source kind, reading forwarded mail from R2 (2026-12-03)
+
+### Why
+
+Every source before this one needs either this connector's own stored credential or an OAuth connection
+through Cuenta Duna -- fine for a mailbox Carlos (or a Duna user) actually owns, but no bank or employer
+will ever grant either one. Carlos's own choice of option C (3 Dec, relayed verbatim by the desk, the
+shape under `ORCH-CARLOS-DELEGATES-TIER-1-1`) is forwarding: a private address per person
+(`<token>@entrada.duna.solutions`), an ordinary mail-client "forward" rule pointed at it from any mailbox,
+and this connector reading whatever lands there. `contracts/reenvio-entrada-v1.md`, restated verbatim by
+the dispatch, is the wire both this repository and the Cloudflare Worker that catches the mail hold to.
+
+### Starting state
+
+Base `main` at `baf40f00e3c1b84676d4d0f4a7e3193c738290a8` (`BUZON-ZOHO-DOCS-CONFIRMADOS-1`'s own merge).
+Clean tree, confirmed before writing anything.
+
+### Architecture decision: not a `Proveedor`
+
+Every existing source kind implements `proveedor.py`'s structural protocol around a datetime cursor
+(`listar_mensajes(desde)`). A reenvio source has no such cursor: R2's `pendientes/<token>/` prefix is a
+queue, drained by MOVING an object to `procesados/`/`descartados/` -- the object's own location IS the
+state, with nothing else to persist. Forcing this into the `Proveedor` shape would mean inventing a cursor
+that does not correspond to anything real. Instead `reenvio.py`'s `ejecutar_pasada_reenvio` is its own
+independent pipeline, dispatched from a new `cli.py` branch (`_ejecutar_una_fuente_reenvio`) rather than
+through `construir_proveedor`/`ejecutar_pasada` -- but it reuses every lower-level building block every
+other source already uses: `reglas.coincide`, `finanzas.FinanzasClient.enviar_entrada`, `limites.py`'s
+caps, `adjuntos.empacar`, `sincronizar.Contadores`. This also makes the pipeline self-healing: a crash
+mid-pass leaves some objects moved and some not, and re-running it is safe -- whatever already moved stays
+moved, and Finanzas' own `id_externo` dedup catches anything re-sent (counted `duplicados`, never
+`reenviados` twice).
+
+### The pieces
+
+- **`src/duna_buzon/r2.py`** -- a hand-rolled AWS SigV4 client for R2's S3-compatible API (list/get/put/
+  delete, `mover_objeto` as read+write+delete -- there is no atomic CopyObject used). No new dependency:
+  `pyproject.toml` already carries `httpx`, which is all this needs. **UNVERIFIED**: this signer has never
+  been exercised against a real R2 bucket or an official AWS SigV4 test vector -- the dispatched session
+  had no live-R2 and no test-vector grant. What WAS verified from first principles: the empty-string
+  SHA256 constant, percent-encoding of `/` as `%2F`, alphabetical query-parameter sorting, and that the
+  signature is deterministic and sensitive to every signed input. A wrong signature fails LOUDLY (403),
+  never silently -- named as this entry's own follow-up #1.
+- **`src/duna_buzon/reenvio.py`** -- `ejecutar_pasada_reenvio`, `extraer_origen` (the original sender,
+  3-tier: a nested `message/rfc822` attachment, a quoted "Forwarded message" header block via regex, or
+  the top-level headers as-is for an auto-forward that preserves them), and the Gmail confirmation path
+  (`es_confirmacion_gmail`/`extraer_codigo_confirmacion_gmail`, sender `forwarding-noreply@google.com`, a
+  10-20 digit run regex). **UNVERIFIED**: the Gmail confirmation regex, against a real sample -- none was
+  available; named as follow-up #2.
+- **`worker/`** -- the Cloudflare Email Routing worker (`src/index.ts`/`src/token.ts`): validates the
+  token's 26-char lowercase Crockford base32 shape, rejects over 10 MB with `setReject()`, otherwise writes
+  the raw message to `pendientes/<token>/<timestamp>-<random>.eml` and never replies or forwards.
+  **UNVERIFIED**: that omitting both `forward()` and `setReject()` truly accept-and-drops with no bounce --
+  reading Cloudflare's live docs was not available in this dispatched session (`Read`/`WebFetch` both
+  denied, no human to approve), so this was written against this assistant's own prior knowledge of a
+  handler contract stable since 2023. `worker/src/token.test.ts` (vitest) was written and reasoned through
+  but never actually run -- no `npm` grant in this sandbox. Both named as follow-up #3; the runbook's own
+  manual test step (`runbooks/reenvio-cloudflare.md`, step 5) is what first proves or disproves them for
+  real.
+- **`config.py`/`fuentes.py`/`cuenta.py`** -- the plumbing: four `BUZON_REENVIO_R2_*` env vars (optional as
+  a group, same pattern as `BUZON_CUENTA_*`), `"reenvio"` added to `ProveedorId`/`_PROVEEDORES_CUENTA`
+  (never `_PROVEEDORES_LOCAL` -- there is no local credential for this source kind, enforced by the
+  existing `_fuente_desde_json` validation), `FuenteCuenta.access_token`/`expira_en_segundos` now default
+  to empty/zero (a reenvio row carries neither), and `CuentaClient.enviar_confirmacion_reenvio`.
+  `RUTA_SERVICIO_REENVIO_CONFIRMACION` and the reenvio row's own shape were built against
+  `contracts/reenvio-entrada-v1.md`'s TEXT alone, the same way `BUZON-ZOHO-REST-1` built Zoho support
+  against `CUENTA-FUENTES-ZOHO-UNO-CLIC-1`'s not-yet-merged wire -- **UNVERIFIED** against
+  `CUENTA-API-FUENTE-REENVIO-1`'s actual merged code; named as follow-up #4.
+
+### Deliberately NOT done: extending `buzon-estado-a-cuenta-v1`
+
+A `"reenvio"` source is excluded from the `BUZON_ENVIAR_ESTADO_CUENTA` heartbeat entirely
+(`_estado_wire_para` returns `None` for it) rather than adding `"reenvio"` to `ProveedorEstadoWire`'s
+`proveedor` Literal. That wire is a contract this repository PUBLISHES and Cuenta Duna mirrors --
+extending it would be a cross-repo DTO change, risking an `AWAITING_APPROVAL` stop over a field this slice
+does not need to touch to deliver forwarding. Named as follow-up #5.
+
+### Tests, measured
+
+56 new `def test_` across the touched/new test files, plus 3 more collected test cases from
+parametrization (`tests/test_config.py`'s `test_reenvio_r2_a_medias_se_rechaza_nombrando_la_faltante`,
+4 parameter values from 1 `def`) -- 59 new collected tests in total:
+
+    git diff baf40f0 -- tests/test_cli.py tests/test_config.py tests/test_cuenta.py tests/test_fuentes.py \
+      | grep -c '^+def test_'
+    11
+    grep -c '^def test_' tests/test_r2.py tests/test_reenvio.py
+    tests/test_r2.py:24
+    tests/test_reenvio.py:21
+
+11 + 24 + 21 = 56 new `def test_`; 945 - 886 = 59 new collected (reconciled below), the extra 3 being
+parametrized instances of one new `def`. New coverage: `R2Client`'s full list/paginate/read/write/delete/
+move behaviour and its SigV4 signer's structural/determinism properties against `httpx.MockTransport`
+(`test_r2.py`); `extraer_origen`'s three sender-extraction tiers against synthetic Gmail-forwarded-as-
+attachment, Outlook-quoted-block, and auto-forwarded `.eml` fixtures, the Gmail confirmation path, and
+`ejecutar_pasada_reenvio`'s own forward/duplicate/discard/transient-stop/permanent-stop/multi-object/
+token-isolation/partial-move-idempotency behaviour (`test_reenvio.py`); the four `BUZON_REENVIO_R2_*` env
+vars' own all-or-nothing validation (`test_config.py`); a `"reenvio"` `FuenteConfig` round-trip and its
+`origen="local"` rejection (`test_fuentes.py`); a reenvio `FuenteCuenta` row with no token/expiry, and
+`enviar_confirmacion_reenvio`'s own request shape, success, 404, and transport-error paths
+(`test_cuenta.py`); and one `cli.py` integration test proving a reenvio source pulled from Cuenta Duna is
+dispatched to `ejecutar_pasada_reenvio`, never `construir_proveedor`, with `R2Client`/`CuentaClient` built
+once per pass (`test_cli.py`).
+
+### Gate, measured
+
+Run ONCE, on this slice's own final tree (before the merge; the merge commit's tree is proven identical to
+this tree below):
+
+    uv run pytest -q --junit-xml=.gate-out/full.xml
+    935 passed, 10 skipped in 278.83s (0:04:38)
+
+`.gate-out/full.xml` (gitignored, not committed) confirms `tests="945" errors="0" failures="0"
+skipped="10"`, so 935 passed + 10 skipped = 945, matching the collected count exactly.
+
+Reconciled against this slice's own base (`main` at `baf40f00e3c1b84676d4d0f4a7e3193c738290a8`, which
+`BUZON-ZOHO-DOCS-CONFIRMADOS-1`'s own entry recorded as 886 collected / 876 passed + 10 skipped):
+945 - 886 = 59 new collected and 935 - 876 = 59 new passed, both matching the 56 new `def test_` plus 3
+parametrized instances above -- no drift, 0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `d20d10596a2edbf86598665cad00aeb7524257ae` on `feat/buzon-reenvio-receptor-1`, merged
+`--no-ff` into `main` as `68c74527...` (merge commit). `git rev-parse HEAD^{tree}
+feat/buzon-reenvio-receptor-1^{tree}` printed the SAME tree hash
+(`5fc829090e574a07888aed5f080f0709fe11a828`) for both, and `git diff HEAD
+feat/buzon-reenvio-receptor-1` printed nothing -- the merge carries exactly the slice branch's own tree,
+nothing more and nothing less.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; the new on-disk shapes (`BUZON_REENVIO_R2_*`
+env vars, a `"reenvio"` `fuente.json`) are this connector's own config/state files, the same category
+`fuente.json`'s existing fields already are, not a schema another system reads. No cross-repo contract or
+DTO change from THIS repository's own side: `cuenta.py`'s new route and row shape CONSUME an external
+contract (`contracts/reenvio-entrada-v1.md`, restated verbatim by the dispatch) the same way
+`BUZON-ZOHO-REST-1` consumed a not-yet-merged sibling wire -- this repository defines and publishes
+exactly one outgoing contract, `buzon-estado-a-cuenta-v1`, and this slice deliberately left it untouched
+(see above) rather than risk this condition. No customer-facing bytes, following `BUZON-CONECTOR-1`'s own
+precedent exactly: this repository has no product, no UI, and no customer or operator other than Carlos
+acting as this system's own administrator -- the one new `print(...)` this slice adds (an etiqueta-too-
+long warning on stderr, mirroring the existing `_ejecutar_una_fuente` pattern) is operator/log output, the
+same category as every prior slice's own CLI text. All three conditions clear, so this slice merges on
+green without waiting for approval, per the dispatch's own "MERGE IS APPROVED on GREEN."
+
+### Attribution
+
+Carlos's own choice of option C (3 Dec 2026, relayed verbatim by the desk; the shape under
+`ORCH-CARLOS-DELEGATES-TIER-1-1`) decided forwarding as the no-OAuth path into this connector.
+`contracts/reenvio-entrada-v1.md` was handed to this slice verbatim by the dispatch; this slice built both
+halves of it that fall inside `duna-buzon`'s own `touches:` (the reenvio source kind, and the Cloudflare
+worker that feeds it) end to end, against that contract text and this assistant's own prior knowledge
+where live retrieval was unavailable, flagging every such point explicitly rather than asserting it as
+settled.
+
+### Open follow-ups, ranked
+
+1. **Verify the R2 SigV4 signer against a real R2 bucket or an official AWS test vector** -- never
+   exercised against either in this slice; the runbook's own manual test (step 5) is the first real
+   exercise, but only proves the HAPPY path, not every signed-request edge case.
+2. **Verify the Gmail confirmation-code regex against a real Gmail forwarding-confirmation email** -- no
+   sample was available; the first real one Carlos receives should be checked against
+   `extraer_codigo_confirmacion_gmail` before relying on it.
+3. **Verify the Email Routing worker's silent-drop behaviour, and run `worker/src/token.test.ts` for
+   real** -- both blocked on tooling in this dispatched session (no live-docs retrieval, no `npm`); the
+   runbook's step 5 is the first live check for the former, and the latter just needs `npm install && npm
+   test` run by hand once.
+4. **Re-check `cuenta.py`'s reenvio row shape and confirmation route against
+   `CUENTA-API-FUENTE-REENVIO-1`'s actual merged code**, once that sibling slice lands -- built here
+   against the contract text alone, same caveat `BUZON-ZOHO-REST-1` carried for its own sibling dependency.
+5. **Extend `buzon-estado-a-cuenta-v1` to cover a `"reenvio"` source's own heartbeat row** -- deliberately
+   left out of this slice to avoid a cross-repo DTO change; a reenvio source today reports through
+   `estado`/`alertas` locally but never reaches Cuenta Duna's own heartbeat receiver.
+6. **Wire `alerta.py`'s own silence/auth tracking for a reenvio source** -- `_ejecutar_una_fuente_reenvio`
+   never raises an auth alert (there is no credential that can die) and never updates `visto.json`/
+   `primera_pasada.json`, so a reenvio source currently cannot be flagged silent the way every other source
+   kind already can. Not built here because it was not named by the dispatch's own numbered instructions.
