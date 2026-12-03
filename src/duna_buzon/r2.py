@@ -10,14 +10,20 @@ client over `httpx`/`imaplib`, never an SDK, and `boto3` would pull
 otherwise depends on nothing but `httpx`. A wrong signature fails LOUDLY --
 R2 answers every call with a `403`, never a silent misdelivery -- so the
 blast radius of a signing mistake here is a pass that stops and retries on
-the next scheduled run, never a corrupted entry. See this module's own test
-file for what IS verified from first principles (the well-known
-empty-payload SHA-256, canonical-querystring sorting and percent-encoding,
-header presence and shape) and this slice's own ledger entry for what is
-NOT: this signer has never been exercised against a real R2 bucket or an
-official AWS SigV4 test vector -- `runbooks/reenvio-cloudflare.md`'s own
-manual test step is what first proves it against a live bucket, and a
-signing bug surfaces there as a loud, unmistakable `403`, not a silent one.
+the next scheduled run, never a corrupted entry. See `tests/test_r2.py`
+for what is verified from first principles (the well-known empty-payload
+SHA-256, canonical-querystring sorting and percent-encoding, header
+presence and shape) and `tests/test_r2_sigv4.py`
+(BUZON-REENVIO-VERIFICAR-1) for the authoritative check: this signer's
+`Authorization` header, canonical request and signed-headers list, signed
+against the same ListObjectsV2/GetObject/PutObject/DeleteObject requests
+this client actually sends, matched byte-for-byte against
+`botocore.auth.S3SigV4Auth` -- the same algorithm AWS's own SDK ships,
+never guessed from this module's own re-reading of its own code. Still
+never exercised against a real R2 bucket -- `runbooks/reenvio-
+cloudflare.md`'s own manual test step is what first proves THAT, and a
+signing bug surviving to there would still surface as a loud, unmistakable
+`403`, not a silent one.
 
 Exactly four operations, each one HTTP call, path-style addressing
 (`https://<endpoint>/<bucket>/<key>`, R2's own documented alternative to
@@ -114,6 +120,32 @@ def _canonical_querystring(parametros: dict[str, str]) -> str:
     )
 
 
+def _construir_solicitud_canonica(
+    *,
+    metodo: str,
+    ruta: str,
+    parametros: dict[str, str],
+    host: str,
+    payload_hash: str,
+    amz_date: str,
+) -> tuple[str, str]:
+    """AWS's own documented canonical-request step, split out from
+    `_firmar` so `tests/test_r2_sigv4.py` (BUZON-REENVIO-VERIFICAR-1) can
+    assert this exact string, and the `signed_headers` alongside it,
+    against `botocore.auth.S3SigV4Auth`'s own equivalent -- not just the
+    final signature, which could coincidentally match on a canonical
+    request that does not."""
+    canonical_uri = _uri_encode(ruta, mantener_barra=True)
+    canonical_querystring = _canonical_querystring(parametros)
+    canonical_headers = f"host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+    canonical_request = (
+        f"{metodo}\n{canonical_uri}\n{canonical_querystring}\n"
+        f"{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    )
+    return canonical_request, signed_headers
+
+
 def _firmar(
     *,
     metodo: str,
@@ -133,13 +165,13 @@ def _firmar(
     URL, so `host` is read here only to build the canonical request that
     value must match."""
     fecha = amz_date[:8]
-    canonical_uri = _uri_encode(ruta, mantener_barra=True)
-    canonical_querystring = _canonical_querystring(parametros)
-    canonical_headers = f"host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-    signed_headers = "host;x-amz-content-sha256;x-amz-date"
-    canonical_request = (
-        f"{metodo}\n{canonical_uri}\n{canonical_querystring}\n"
-        f"{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    canonical_request, signed_headers = _construir_solicitud_canonica(
+        metodo=metodo,
+        ruta=ruta,
+        parametros=parametros,
+        host=host,
+        payload_hash=payload_hash,
+        amz_date=amz_date,
     )
     credential_scope = f"{fecha}/{_REGION}/{_SERVICIO}/aws4_request"
     string_to_sign = (
