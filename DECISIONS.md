@@ -5944,3 +5944,102 @@ APPROVED on GREEN."
    `worker/node_modules/`) -- carried forward unchanged.
 4. The Email Routing worker's silent-drop behaviour still needs verifying against a real Cloudflare
    deployment -- carried forward unchanged.
+
+---
+
+## BUZON-REMEDIO-COMANDO-HOST-1 -- the "sign in again" remedy now names the command Carlos can actually type (2026-12-03)
+
+### Why
+
+`BUZON-ENTRAR-FUENTE-1` made `entrar <id>` reachable on the host (`sudo -n
+/usr/local/sbin/duna-deploy-buzon entrar <id>`), but its own ledger entry deliberately left
+`cli.py`'s `_remedio_credencial` and `estado`'s "siguiente" text untouched, calling both "outside
+this slice's `touches:`". `_remedio_credencial` is the one still reachable from `status`/`alertas`
+whenever a source's credential is actually in alerta -- it kept printing `ejecute 'entrar --fuente
+<id>' para firmar`, python's own command, never the host form. Carlos reading that line from `sudo -n
+/usr/local/sbin/duna-deploy-buzon status` or `alertas` had no passwordless way to run it as written.
+
+### Starting state
+
+Base `main` at `ca9152822608cc48e2bb75842660274391ff4a05` (`BUZON-REENVIO-REMITENTE-1`'s own ledger
+entry commit). Clean tree, confirmed before writing anything.
+
+### The fix
+
+A new `_comando_entrar_host(id_fuente)` helper in `src/duna_buzon/cli.py` is the one place that
+builds `sudo -n /usr/local/sbin/duna-deploy-buzon entrar <id>`. `_remedio_credencial` now builds
+every "sign in again" remedy from it, with a short why: `"el inicio de sesion expiro: ejecute '<comando>'
+para firmar"` for a `local`-origen microsoft source, `"la contrasena cambio: genere una nueva
+contrasena de aplicacion, luego ejecute '<comando>'"` for `local`-origen imap. The `origen="cuenta"`
+branch (`"reconecte en Cuenta Duna"`) is unchanged -- Cuenta Duna owns that reconnect, never this
+connector.
+
+Left `estado`'s own first-time "siguiente: ejecute 'entrar --fuente <id>' para firmar" nudge
+(`BUZON-ESTADO-FUENTE-NUEVA-NUDGE-1`) untouched, on purpose: that line only ever shows for a source
+that has NEVER signed in at all -- neither "the sign-in expired" nor "the password changed" describes
+it, the two whys this slice's own build instructions named, and the surface this slice was given
+names only `_remedio_credencial` and the `ALERTA`/`alertas` remedy it feeds, never that nudge.
+Likewise left `comando_agregar_fuente`'s own "ejecute 'entrar --fuente <id>' para firmar." print
+untouched -- a different function, printed as the direct next step right after a command an operator
+already typed with repo/venv access (`uv run python -m duna_buzon agregar-fuente ...`, per
+`deploy/host/README.md`), not something shown through `sudo -n ... status`/`alertas`.
+
+Updated both READMEs' prose and example output to match: `README.md`'s "A dead credential becomes
+visible" section and `deploy/host/README.md`'s `alertas` example JSON and surrounding paragraph now
+show the host command and name `_comando_entrar_host` as the one shared source.
+
+### Tests, measured
+
+3 new test functions, naming the helper directly (`_comando_entrar_host`) and cross-checking that
+`_remedio_credencial`'s own output is built from it, never from python's unreachable `--fuente` form:
+
+    git diff ca91528 -- tests/ | grep -c '^+def test_'
+    3
+
+Plus 4 pre-existing assertions updated to the new text
+(`test_remedio_credencial_microsoft_local`, `test_remedio_credencial_imap_menciona_contrasena_de_
+aplicacion`, `test_estado_pasado_el_umbral_muestra_alerta_con_remedio`,
+`test_alertas_json_lista_la_fuente_en_alerta`). `test_estado_fuente_nunca_entrada_sugiere_entrar`
+(the first-time nudge) was read and left exactly as it stood, confirming that text is unaffected.
+
+### Gate, measured
+
+Run once, on this slice's own final tree (before the merge; the merge is tree-identical to this
+commit -- see "Tree identity" below):
+
+    .venv/Scripts/python.exe -m pytest -q
+    981 passed, 10 skipped in 127.57s (0:02:07)
+
+Reconciled against this slice's own base (`main` at `ca91528`, which `BUZON-REENVIO-REMITENTE-1`'s
+own entry recorded as 988 collected / 978 passed + 10 skipped): 991 - 988 = 3 new collected and
+981 - 978 = 3 new passed, matching the 3 new test functions above exactly -- no drift, 0 new skips,
+nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `841e0b8352d84365b46aa8a2e385fb875125a8a8` on `feat/buzon-remedio-comando-host-1`.
+Merged `--no-ff` into `main` as `90a3dd1c749649970b6728833e757f4e755e62b5`; `git rev-parse
+HEAD^{tree}` on both the slice branch and the merge commit equal
+`97ece59703210960604505cedfdb9669e453ea05` -- proven tree-identical, not re-run.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; nothing on disk changed shape, only
+string literals and docstrings. No customer-facing bytes: every string touched is read only by
+Carlos himself acting as this system's own administrator, over a root-owned host script reachable
+only by his own `sudo -n` -- the same classification `BUZON-ENTRAR-FUENTE-1` already gave this exact
+kind of operator-facing text. No cross-repo contract or DTO change: nothing here is sent over any
+wire to Finanzas or Cuenta Duna. All three conditions clear, so this slice merges on green without
+waiting for approval, per the dispatch's own "MERGE IS APPROVED on GREEN."
+
+### Open follow-ups, ranked
+
+1. `estado`'s first-time "siguiente" nudge and `comando_agregar_fuente`'s own print still show
+   python's unreachable `entrar --fuente <id>` form rather than the host command -- left out of this
+   slice on purpose (see "The fix" above); a future slice could extend `_comando_entrar_host` to
+   those two call sites if Carlos wants the same host-reachable form there too.
+2. Carried forward unchanged from `BUZON-REENVIO-REMITENTE-1`: the Gmail confirmation LINK still
+   needs a cross-repo wire change to reach Cuenta Duna; `worker/src/token.test.ts` still has never
+   been run for real; the Email Routing worker's silent-drop behaviour still needs verifying against
+   a real Cloudflare deployment; `extraer_remitente_reenvio`'s header-based detection is still
+   UNVERIFIED against a real Cloudflare Email Routing delivery.
