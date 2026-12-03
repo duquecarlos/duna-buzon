@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,16 @@ class _CacheFalsa:
 
 class _AppMSALFalsa:
     """The seam: implements exactly the four calls `auth.py` makes, never
-    reaching MSAL's real HTTP client or the network."""
+    reaching MSAL's real HTTP client or the network.
+
+    `resultados_device_flow`, when given, is a QUEUE of results popped on
+    successive `acquire_token_by_device_flow` calls, falling back to
+    `resultado_device_flow` once exhausted -- so a test can shape "pending
+    twice, then success" or "slow_down, then success" without this fake
+    blocking for real. On a "slow_down" result, `flow["interval"]` is bumped
+    by 5, exactly like the real msal's own `_obtain_token_by_device_flow`
+    (`oauth2cli/oauth2.py`), since `auth.entrar` reads that field back
+    rather than re-implementing the bump itself."""
 
     def __init__(
         self,
@@ -49,23 +59,40 @@ class _AppMSALFalsa:
         *,
         cuentas: list[dict[str, Any]] | None = None,
         resultado_device_flow: dict[str, Any] | None = None,
+        resultados_device_flow: list[dict[str, Any]] | None = None,
         resultado_silencioso: dict[str, Any] | None = None,
+        campos_flujo_extra: dict[str, Any] | None = None,
     ) -> None:
         self.token_cache = token_cache
         self._cuentas = cuentas or []
+        self._resultados_device_flow = (
+            list(resultados_device_flow) if resultados_device_flow is not None else None
+        )
         self._resultado_device_flow = resultado_device_flow or {
             "access_token": "token-de-acceso-falso"
         }
         self._resultado_silencioso = resultado_silencioso
+        self._campos_flujo_extra = campos_flujo_extra or {}
+        self.llamadas_device_flow = 0
 
     def initiate_device_flow(self, scopes: list[str]) -> dict[str, Any]:
         assert scopes == auth.ALCANCES
-        return {"user_code": "ABC123", "message": "go to https://microsoft.com/devicelogin and enter ABC123"}
+        flujo = {"user_code": "ABC123", "message": "go to https://microsoft.com/devicelogin and enter ABC123"}
+        flujo.update(self._campos_flujo_extra)
+        return flujo
 
-    def acquire_token_by_device_flow(self, flow: dict[str, Any]) -> dict[str, Any]:
-        self.token_cache.has_state_changed = True
-        self._cuentas = [{"username": "carlos@hotmail.com"}]
-        return self._resultado_device_flow
+    def acquire_token_by_device_flow(self, flow: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        self.llamadas_device_flow += 1
+        if self._resultados_device_flow:
+            resultado = self._resultados_device_flow.pop(0)
+        else:
+            resultado = self._resultado_device_flow
+        if resultado.get("error") == "slow_down":
+            flow["interval"] = flow.get("interval", 5) + 5
+        if "access_token" in resultado:
+            self.token_cache.has_state_changed = True
+            self._cuentas = [{"username": "carlos@hotmail.com"}]
+        return resultado
 
     def get_accounts(self) -> list[dict[str, Any]]:
         return self._cuentas
@@ -108,6 +135,169 @@ def test_entrar_imprime_la_url_y_guarda_la_cache_cifrada(tmp_path: Path, no_es_w
     # Decrypts under the real key, to the same cache content.
     descifrado = cripto.descifrar(ruta_cache.read_bytes(), config.clave_cifrado)
     assert descifrado.decode("utf-8") == "{}"
+
+
+def test_entrar_imprime_la_hora_local_en_que_vence_el_codigo(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+    mensajes: list[str] = []
+    expira_en = 2_000_000_000.0
+
+    def construir_app(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(cache, campos_flujo_extra={"interval": 5, "expires_at": expira_en})
+
+    auth.entrar(
+        config,
+        directorio,
+        construir_app=construir_app,
+        nueva_cache=_CacheFalsa,
+        imprimir=mensajes.append,
+        dormir=lambda segundos: None,
+        ahora=lambda: 1.0,
+    )
+
+    hora_esperada = datetime.fromtimestamp(expira_en).strftime("%H:%M")
+    assert any(hora_esperada in m for m in mensajes)
+
+
+def test_entrar_reintenta_en_authorization_pending_hasta_tener_exito(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+    dormidos: list[float] = []
+
+    def construir_app(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            resultados_device_flow=[
+                {"error": "authorization_pending", "error_description": "pendiente"},
+                {"error": "authorization_pending", "error_description": "pendiente"},
+            ],
+            resultado_device_flow={"access_token": "token-final"},
+            campos_flujo_extra={"interval": 5, "expires_at": 2_000_000_000.0},
+        )
+
+    app_falsa: list[_AppMSALFalsa] = []
+
+    def construir_app_capturando(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        app = construir_app(_config, cache)
+        app_falsa.append(app)
+        return app
+
+    auth.entrar(
+        config,
+        directorio,
+        construir_app=construir_app_capturando,
+        nueva_cache=_CacheFalsa,
+        imprimir=lambda m: None,
+        dormir=dormidos.append,
+        ahora=lambda: 1.0,
+    )
+
+    assert dormidos == [5, 5]
+    assert app_falsa[0].llamadas_device_flow == 3
+
+
+def test_entrar_en_slow_down_respeta_el_intervalo_y_le_suma_5s(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+    dormidos: list[float] = []
+
+    def construir_app(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            resultados_device_flow=[{"error": "slow_down", "error_description": "despacio"}],
+            resultado_device_flow={"access_token": "token-final"},
+            campos_flujo_extra={"interval": 5, "expires_at": 2_000_000_000.0},
+        )
+
+    auth.entrar(
+        config,
+        directorio,
+        construir_app=construir_app,
+        nueva_cache=_CacheFalsa,
+        imprimir=lambda m: None,
+        dormir=dormidos.append,
+        ahora=lambda: 1.0,
+    )
+
+    # msal's own `_obtain_token_by_device_flow` bumps the interval by 5 on
+    # slow_down; `entrar` reads that bumped value back, never its own +5.
+    assert dormidos == [10]
+
+
+def test_entrar_sobre_codigo_vencido_no_es_runtimeerror_generico(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+
+    def construir_app(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            resultado_device_flow={"error": "authorization_pending", "error_description": "pendiente"},
+            campos_flujo_extra={"interval": 5, "expires_at": 100.0},
+        )
+
+    with pytest.raises(auth.FlujoExpiradoError) as excinfo:
+        auth.entrar(
+            config,
+            directorio,
+            construir_app=construir_app,
+            nueva_cache=_CacheFalsa,
+            imprimir=lambda m: None,
+            dormir=lambda segundos: None,
+            ahora=lambda: 1_000.0,  # past expires_at=100.0
+        )
+
+    assert "expiro" in str(excinfo.value)
+    assert "otra vez" in str(excinfo.value)
+
+
+def test_entrar_rechazado_no_es_runtimeerror_generico(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+
+    def construir_app(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            resultado_device_flow={
+                "error": "authorization_declined",
+                "error_description": "AADSTS70015: this request was denied",
+            },
+            campos_flujo_extra={"interval": 5, "expires_at": 2_000_000_000.0},
+        )
+
+    with pytest.raises(auth.FlujoRechazadoError, match="AADSTS70015"):
+        auth.entrar(
+            config,
+            directorio,
+            construir_app=construir_app,
+            nueva_cache=_CacheFalsa,
+            imprimir=lambda m: None,
+            dormir=lambda segundos: None,
+            ahora=lambda: 1.0,
+        )
+
+
+def test_entrar_sobre_error_real_sigue_siendo_runtimeerror(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+
+    def construir_app(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            resultado_device_flow={"error": "invalid_client", "error_description": "bad client id"},
+            campos_flujo_extra={"interval": 5, "expires_at": 2_000_000_000.0},
+        )
+
+    with pytest.raises(RuntimeError, match="bad client id"):
+        auth.entrar(
+            config,
+            directorio,
+            construir_app=construir_app,
+            nueva_cache=_CacheFalsa,
+            imprimir=lambda m: None,
+            dormir=lambda segundos: None,
+            ahora=lambda: 1.0,
+        )
 
 
 def test_obtener_token_sin_cache_pide_entrar(tmp_path: Path) -> None:
