@@ -5596,3 +5596,102 @@ assistant's own reading of `botocore`'s `auth.py` (verified by running it, not a
 4. **Verify the Email Routing worker's silent-drop behaviour against a real Cloudflare deployment** --
    carried over unchanged from `BUZON-REENVIO-RECEPTOR-1`'s own third follow-up's other half;
    `runbooks/reenvio-cloudflare.md`'s own manual test is still the first live check for this.
+
+---
+
+## BUZON-REENVIO-RUNBOOK-FIX-1 -- fixing three errors Main found reading the runbook before handing it to Carlos (2026-12-03)
+
+### Why
+
+Main read `runbooks/reenvio-cloudflare.md` in full before handing it to Carlos and found three defects
+that would have made his first live test fail or misbehave.
+
+### Starting state
+
+Base `main` at `f6aed85a2cbab45ea408b6fb8a4f354bc782fd5f` (`BUZON-REENVIO-VERIFICAR-1`'s own ledger entry
+commit). Clean tree, confirmed before writing anything.
+
+### The three errors, and the fix
+
+1. **Step 5.1's `test-<anything>@entrada.duna.solutions` would have failed silently.**
+   `worker/src/token.ts:13`'s `PATRON_TOKEN` accepts only a 26-character lowercase Crockford base32
+   string; a `test-…` local part is dropped by the worker with no R2 write and no bounce, so Carlos's
+   first live test would have looked like broken wiring rather than a bad instruction. Fixed by adding
+   `reenvio.TOKEN_PRUEBA_RESERVADO` (`"test0000000000000000000000"` -- 26 characters, every one of them
+   in the worker's own alphabet), a FIXED, reserved token the runbook now has Carlos send to every time.
+   `ejecutar_pasada_reenvio` checks for it before listing `pendientes/` at all and returns an empty
+   result immediately -- so whatever lands under this token's own prefix can never reach Finanzas, even
+   if a Cuenta source were ever (by mistake) configured with the same literal value. `tests/
+   test_reenvio.py::test_el_token_de_prueba_reservado_nunca_llega_a_finanzas` covers it: Finanzas sees
+   zero requests, the object is never moved out of `pendientes/`.
+2. **Step 2.2's 30-day lifecycle rule covered the WHOLE bucket.** `contracts/reenvio-entrada-v1.md`
+   only asks `procesados/`/`descartados/` to expire; a bucket-wide rule would also expire `pendientes/`,
+   silently destroying unread bank mail during exactly the kind of outage that makes it matter most.
+   Fixed: the runbook now has Carlos add TWO rules, one per prefix (`procesados/`, `descartados/`, 30
+   days each), and explicitly add no rule for `pendientes/`.
+3. **Step 2.3 told Carlos to write the R2 secret with `env-set`.** Measured
+   `deploy/host/duna-deploy-buzon` (not touched by this slice, read only): `env-set` writes ONLY a key
+   listed in `deploy/host/env-permitidas.json` (today `BUZON_ENVIAR_ORIGEN`, `BUZON_ENVIAR_ESTADO_CUENTA`
+   -- neither R2 variable is on it), and its own hard denylist (`DENYLIST_SECRETO_RE`, matching `_KEY`,
+   `SECRET`, among others) refuses a secret-shaped key even if it somehow were allowlisted. There is no
+   `secreto-pegar`-equivalent verb on this entry script at all (unlike `CUENTA-HOST-ENV-SET-1`'s own
+   pattern in a sibling repository). So the measured, actual mechanism for all four
+   `BUZON_REENVIO_R2_*` variables on this host is the same hand-edit of `/srv/duna/env/buzon.env` (mode
+   0600, as `duna`) the first deploy's own "Operator steps" already use for `BUZON_CLAVE_CIFRADO` --
+   the runbook now says that explicitly, and separates which two of the four are secret (paste into the
+   open file, never into a shell command) from which two are not (type normally).
+
+Also: every runbook action is now one line in a single continuous numbered list Carlos can tick in
+order (was separate per-section numbering before), and the whole file is 63 lines (was 95).
+
+### Tests, measured
+
+1 new test (`test_el_token_de_prueba_reservado_nunca_llega_a_finanzas`), plus the 3-line
+`TOKEN_PRUEBA_RESERVADO` guard in `reenvio.ejecutar_pasada_reenvio`:
+
+    git diff f6aed85 HEAD -- tests/test_reenvio.py | grep -c '^+def test_'
+    1
+
+### Gate, measured
+
+Run ONCE, on this slice's own final tree (before the merge; the merge is a clean fast-forward-equivalent,
+tree-identical to this commit -- see "Tree identity" below):
+
+    .venv/Scripts/python.exe -m pytest -q --junit-xml=.gate-out/full.xml
+    953 passed, 10 skipped in 227.21s (0:03:47)
+
+`.gate-out/full.xml` (gitignored, not committed) confirms `tests="963" errors="0" failures="0"
+skipped="10"`, so 953 passed + 10 skipped = 963, matching the collected count exactly.
+
+Reconciled against this slice's own base (`main` at `f6aed85a2cbab45ea408b6fb8a4f354bc782fd5f`, which
+`BUZON-REENVIO-VERIFICAR-1`'s own entry recorded as 962 collected / 952 passed + 10 skipped): 963 - 962 =
+1 new collected and 953 - 952 = 1 new passed, matching the 1 net new test above exactly -- no drift, 0
+new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `4a800d8ec141a8d1e70ad092073b14cfcc939fcb` on `feat/buzon-reenvio-runbook-fix-1`. Merged
+`--no-ff` into `main` as `7439244f680ab0ba30f437d9bb3dc9ee8adc4081`; `git rev-parse HEAD^{tree}` on both
+the slice branch and the merge commit equal `c5da07db47d24aa93cf95cf2256f2fb8a5c46f84` -- proven
+tree-identical, not re-run.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; the only on-disk shape touched is a
+documentation file and a new named constant. No customer-facing bytes: the runbook is Carlos's own
+operator checklist, read only by him acting as this system's administrator, never by an end customer;
+the README addition is the same kind of operator documentation `BUZON-REENVIO-RECEPTOR-1` already
+classified as non-customer-facing. No cross-repo contract or DTO change: `TOKEN_PRUEBA_RESERVADO` is
+this repository's own internal constant, never sent over any wire to Finanzas or Cuenta Duna, and
+`worker/` was read but not changed. All three conditions clear, so this slice merges on green without
+waiting for approval, per the dispatch's own "MERGE IS APPROVED on GREEN."
+
+### Open follow-ups, ranked
+
+Unchanged from `BUZON-REENVIO-VERIFICAR-1`'s own four, carried forward as-is: the Gmail confirmation
+LINK still needs a cross-repo wire change to reach Cuenta Duna; `worker/src/token.test.ts` still has
+never been run for real (still no `npm`/`node` grant, still no `worker/node_modules/`); `cuenta.py`'s
+reenvio row shape and confirmation route still need re-checking against `CUENTA-API-FUENTE-REENVIO-1`'s
+actual merged code; and the Email Routing worker's silent-drop behaviour still needs verifying against a
+real Cloudflare deployment -- this slice's own fixed test token (item 1 above) is what makes that last
+check safe to run repeatedly once Carlos reaches it.
