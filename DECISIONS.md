@@ -7193,11 +7193,15 @@ tests/test_reenvio.py` -- `138 passed`.
 
 ### Tree identity
 
-Slice commit `04a68ef2e723a32cdd2c1d9e783f3eef842e031e` on `feat/buzon-siguiente-seguimiento-2026-12-03-d`, branched from `main` at
+Slice commits `04a68ef2e723a32cdd2c1d9e783f3eef842e031e`/`42e05e10102f3f44c67fff1bbfe07706af95a521` on
+`feat/buzon-siguiente-seguimiento-2026-12-03-d`, branched from `main` at
 `f213ad0a01d0ccb955da1733ecacbe548195ee43` (confirmed: `git merge-base
 feat/buzon-siguiente-seguimiento-2026-12-03-d main` equalled `main`'s own HEAD exactly before the merge, so
-the branch carried no other change). Merged `--no-ff` into `main`; see the merge commit's own sha recorded
-by the next ledger entry in this file.
+the branch carried no other change). Merged `--no-ff` into `main` as
+`7937756d78ba3d8cd6b7cd1231c5c92b22dcffd1`; `git rev-parse HEAD^{tree}` on both the slice branch and the
+merge commit equal `a00a6dfe357960d49a40b7a30bf87a01d2b4cd11` exactly (`git diff HEAD feat/buzon-siguiente-
+seguimiento-2026-12-03-d --stat` against the merge commit is empty) -- proven tree-identical, the gate above
+carries forward without re-running for the merge.
 
 ### Merge-policy-A classification, made by this slice
 
