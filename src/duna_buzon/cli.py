@@ -405,10 +405,11 @@ def _agregar_historial(
     slice, so every existing reader of it keeps working. `omitidos` merges
     every skip counter (`omitidos_por_reglas`, `omitidos_por_413_422`, and --
     for a provider that has one -- `omitidos_por_error_proveedor`,
-    BUZON-IMAP-MENSAJE-AISLADO-1, and `omitidos_por_fecha_proveedor`,
-    BUZON-IMAP-FECHA-DROP-VISIBLE-1): the compact table is a trend view, not
-    the full breakdown `estado.json` and `registro.linea_resumen` still
-    carry for the latest pass."""
+    BUZON-IMAP-MENSAJE-AISLADO-1, `omitidos_por_fecha_proveedor`,
+    BUZON-IMAP-FECHA-DROP-VISIBLE-1, and -- for a `reenvio` source --
+    `omitidos_por_confirmar`, BUZON-REENVIO-REMITENTE-1): the compact table
+    is a trend view, not the full breakdown `estado.json` and
+    `registro.linea_resumen` still carry for the latest pass."""
     modulo_historial.agregar_pasada(
         directorio,
         modulo_historial.RegistroPasada(
@@ -419,6 +420,7 @@ def _agregar_historial(
             omitidos=(
                 contadores.omitidos_por_reglas
                 + contadores.omitidos_por_413_422
+                + contadores.omitidos_por_confirmar
                 + omitidos_por_error_proveedor
                 + omitidos_por_fecha_proveedor
             ),

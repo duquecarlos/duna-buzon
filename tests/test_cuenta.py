@@ -7,6 +7,8 @@ import pytest
 
 from duna_buzon import temporizadores
 from duna_buzon.cuenta import (
+    ESTADO_REMITENTE_CONFIRMADO,
+    ESTADO_REMITENTE_POR_CONFIRMAR,
     CuentaClient,
     CuentaPullError,
     FuenteCuenta,
@@ -523,6 +525,71 @@ def test_enviar_estado_error_de_transporte_lanza_cuenta_pull_error_con_paso_esta
         )
     cliente.cerrar()
     assert excinfo.value.motivo == "cuenta estado error=ConnectError"
+
+
+# ---------------------------------------------------------------------------
+# `consultar_remitente_reenvio` (BUZON-REENVIO-REMITENTE-1)
+# ---------------------------------------------------------------------------
+
+
+def test_consultar_remitente_reenvio_pega_a_la_ruta_del_contrato_con_el_cuerpo() -> None:
+    import json as json_module
+
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(200, json={"estado": "confirmado"})
+
+    cliente = _cliente_con(handler, sub="sub-carlos")
+    estado = cliente.consultar_remitente_reenvio(remitente="carlos@gmail.com")
+    cliente.cerrar()
+
+    assert estado == ESTADO_REMITENTE_CONFIRMADO
+    assert len(capturadas) == 1
+    assert capturadas[0].method == "POST"
+    assert capturadas[0].url.path == "/servicio/fuentes/sub-carlos/reenvio/remitente"
+    assert capturadas[0].headers["Authorization"].startswith("Basic ")
+    assert json_module.loads(capturadas[0].content) == {"remitente": "carlos@gmail.com"}
+
+
+def test_consultar_remitente_reenvio_devuelve_por_confirmar() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"estado": "por_confirmar"}))
+    estado = cliente.consultar_remitente_reenvio(remitente="otra-cuenta@gmail.com")
+    cliente.cerrar()
+    assert estado == ESTADO_REMITENTE_POR_CONFIRMAR
+
+
+def test_consultar_remitente_reenvio_404_lanza_cuenta_pull_error_con_paso_remitente() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(404, json={"detail": "cuenta_no_encontrada"}))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.consultar_remitente_reenvio(remitente="carlos@gmail.com")
+    cliente.cerrar()
+    assert excinfo.value.paso == "remitente"
+    assert excinfo.value.motivo == "cuenta remitente http=404"
+
+
+def test_consultar_remitente_reenvio_error_de_transporte_lanza_cuenta_pull_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no se pudo conectar")
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.consultar_remitente_reenvio(remitente="carlos@gmail.com")
+    cliente.cerrar()
+    assert excinfo.value.paso == "remitente"
+    assert excinfo.value.clase_excepcion == "ConnectError"
+
+
+def test_consultar_remitente_reenvio_estado_desconocido_lanza_cuenta_pull_error() -> None:
+    """A 200 with no recognised `estado` is treated the same as a malformed
+    answer -- `reenvio.py` must never read anything but the two states the
+    contract names as a free pass to post."""
+    cliente = _cliente_con(lambda request: httpx.Response(200, json={"estado": "algo_mas"}))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.consultar_remitente_reenvio(remitente="carlos@gmail.com")
+    cliente.cerrar()
+    assert excinfo.value.paso == "remitente"
 
 
 def test_pull_de_fuentes_sigue_usando_el_paso_fuentes_por_defecto() -> None:

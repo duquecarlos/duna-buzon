@@ -583,14 +583,27 @@ dependency), lists everything under `pendientes/<token>/`, and for each object:
 - A Gmail "confirm this forwarding address" email (from `forwarding-noreply@google.com`) has its confirmation
   code extracted and POSTed to Cuenta Duna's own confirmation route, then discarded either way -- it is never
   a financial entry.
-- Every other message goes through the SAME matching rules (`reglas.json`) and the SAME Finanzas client every
-  other source already uses, matched on the FORWARDED message's own ORIGINAL sender (the bank's address, not
-  Gmail's or Outlook's own forwarding headers) -- see `extraer_origen`'s own docstring in `reenvio.py` for the
-  three ways that original sender gets found, depending on how the mail client did the forwarding.
-- A match is posted to Finanzas and moved to `procesados/`; no match is moved to `descartados/`. There is no
-  separate cursor to advance: the object's own LOCATION in the bucket is the only state this source keeps, so
-  re-running a pass that was interrupted mid-way (a crash, a transient R2 or Finanzas failure) is safe --
-  whatever already moved stays moved, and Finanzas' own `id_externo` dedup catches anything re-sent.
+- Every other message goes through the SAME matching rules (`reglas.json`) every other source already uses,
+  matched on the FORWARDED message's own ORIGINAL sender (the bank's address, not Gmail's or Outlook's own
+  forwarding headers) -- see `extraer_origen`'s own docstring in `reenvio.py` for the three ways that original
+  sender gets found, depending on how the mail client did the forwarding.
+- A match then has to clear a second gate before it ever reaches Finanzas (BUZON-REENVIO-REMITENTE-1,
+  `contracts/reenvio-entrada-v1.md`'s own "who may post" rule): the message's own FORWARDING mailbox --
+  never the bank inside it -- checked against Cuenta Duna (`POST /servicio/fuentes/{sub}/reenvio/remitente`).
+  `extraer_remitente_reenvio`'s own docstring names the three headers checked, in order, and why. A
+  `"confirmado"` answer (this is the forwarding mailbox already on file, or the first ever seen) lets the
+  message through to Finanzas and `procesados/`, exactly as before this gate existed. A `"por_confirmar"`
+  answer (a DIFFERENT forwarding mailbox), an unidentifiable forwarding mailbox, or Cuenta Duna itself being
+  unreachable all hold the message the SAME way -- nothing posted, the object left exactly where it was in
+  `pendientes/` for a later pass to retry once the person confirms the new mailbox in Cuenta Duna's own
+  screen, counted in `Contadores.omitidos_por_confirmar` (shown in `estado`'s own line only when nonzero).
+  A pass never discards a held message by moving it to `descartados/`: unlike a rules mismatch, "not yet
+  confirmed" is not a permanent verdict.
+- A match that clears both gates is posted to Finanzas and moved to `procesados/`; a rules mismatch is moved
+  to `descartados/`. There is no separate cursor to advance: the object's own LOCATION in the bucket is the
+  only state this source keeps, so re-running a pass that was interrupted mid-way (a crash, a transient R2,
+  Cuenta Duna, or Finanzas failure) is safe -- whatever already moved stays moved, and Finanzas' own
+  `id_externo` dedup catches anything re-sent.
 
 `reenvio.TOKEN_PRUEBA_RESERVADO` is a fixed, reserved 26-character token, shaped like a real one so the
 worker's own check accepts it: `ejecutar_pasada_reenvio` refuses to ever post whatever lands under it to

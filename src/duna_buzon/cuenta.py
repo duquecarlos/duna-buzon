@@ -23,13 +23,21 @@
   masked (`enmascarar_direccion`) before it is ever placed in the request
   body.
 
+Also carries two `reenvio`-only calls `reenvio.py` makes per message, never
+per pass: `enviar_confirmacion_reenvio` (Gmail's own forwarding-confirmation
+code) and `consultar_remitente_reenvio` (BUZON-REENVIO-REMITENTE-1 --
+`contracts/reenvio-entrada-v1.md`'s own "who may post" gate). See each
+method's own docstring.
+
 A 404 (`cuenta_no_encontrada` -- an unknown or erased `sub`, or a caller
 that is not the `buzon` client) or any transport failure is raised as
-`CuentaPullError`, carrying only the step (`fuentes` or `estado`), the HTTP
-status, or the exception's class name -- never content, mirroring
-`graph.GraphError`'s own shape. The caller (`cli.py`) catches this, logs
-one count-only line, and keeps every source working exactly as before
-this slice: a failed `enviar_estado` call never fails the pass.
+`CuentaPullError`, carrying only the step (`fuentes`, `estado`,
+`confirmacion`, or `remitente`), the HTTP status, or the exception's class
+name -- never content, mirroring `graph.GraphError`'s own shape. The caller
+(`cli.py`/`reenvio.py`) catches this, logs one count-only line or fails
+closed, and keeps every source working exactly as before this slice: a
+failed `enviar_estado` call never fails the pass, and a failed `reenvio`
+call never posts an unverified message.
 """
 
 from __future__ import annotations
@@ -38,7 +46,7 @@ import datetime
 import sys
 import uuid
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 import httpx
 
@@ -56,6 +64,20 @@ RUTA_SERVICIO_ESTADO = "/servicio/buzon/estado/{sub}"
 # in parallel) -- see this client's own `enviar_confirmacion_reenvio`
 # docstring and this slice's own ledger entry for the follow-up.
 RUTA_SERVICIO_REENVIO_CONFIRMACION = "/servicio/fuentes/{sub}/reenvio/confirmacion"
+
+# BUZON-REENVIO-REMITENTE-1 -- `contracts/reenvio-entrada-v1.md`'s own "As
+# built" section, verbatim from duna-cuenta-api `9b7957c`: "POST
+# /servicio/fuentes/{sub}/reenvio/remitente, body {"remitente": str} ->
+# {"estado": "confirmado"|"por_confirmar"}" -- the gate the surface this
+# slice fixes was never asking. Confirmed directly against
+# `src/duna_cuenta/web/servicio.py`'s own `reenvio_remitente_servicio`
+# handler and `domain/fuentes_conectadas.py`'s own `registrar_remitente_
+# reenvio` in the sibling checkout, not a guess.
+RUTA_SERVICIO_REENVIO_REMITENTE = "/servicio/fuentes/{sub}/reenvio/remitente"
+
+# The wire's own `estado` enum, verbatim from the same route.
+ESTADO_REMITENTE_CONFIRMADO: Final[str] = "confirmado"
+ESTADO_REMITENTE_POR_CONFIRMAR: Final[str] = "por_confirmar"
 
 ProveedorCuenta = Literal["google", "microsoft", "zoho", "reenvio"]
 
@@ -304,3 +326,33 @@ class CuentaClient:
             raise CuentaPullError(paso="confirmacion", clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != ESTADO_HTTP_OK:
             raise CuentaPullError(paso="confirmacion", http_status=respuesta.status_code)
+
+    def consultar_remitente_reenvio(self, *, remitente: str) -> str:
+        """BUZON-REENVIO-REMITENTE-1 -- `RUTA_SERVICIO_REENVIO_REMITENTE`
+        above, the gate `contracts/reenvio-entrada-v1.md` names as
+        "who may post": `remitente` is the message's own FORWARDING
+        mailbox (`reenvio.extraer_remitente_reenvio`), never the bank
+        inside it, which `reglas.coincide` already matched before this is
+        ever called. Returns `ESTADO_REMITENTE_CONFIRMADO` (this forwarding
+        mailbox is the one already on file, or the first ever seen for this
+        address) or `ESTADO_REMITENTE_POR_CONFIRMAR` (a different one --
+        `reenvio.py` must hold the message rather than post it).
+
+        Raises `CuentaPullError(paso="remitente", ...)` on a transport
+        failure, anything but a 200, or a 200 whose `estado` is neither of
+        the two the wire names -- `reenvio.py` is the one caller, and it
+        fails this CLOSED (nothing posted, the object stays in
+        `pendientes/` for the next pass to retry), never open."""
+        try:
+            respuesta = self._cliente.post(
+                RUTA_SERVICIO_REENVIO_REMITENTE.format(sub=self._sub),
+                json={"remitente": remitente},
+            )
+        except httpx.TransportError as exc:
+            raise CuentaPullError(paso="remitente", clase_excepcion=type(exc).__name__) from exc
+        if respuesta.status_code != 200:
+            raise CuentaPullError(paso="remitente", http_status=respuesta.status_code)
+        estado = respuesta.json().get("estado")
+        if estado not in (ESTADO_REMITENTE_CONFIRMADO, ESTADO_REMITENTE_POR_CONFIRMAR):
+            raise CuentaPullError(paso="remitente", http_status=respuesta.status_code)
+        return estado
