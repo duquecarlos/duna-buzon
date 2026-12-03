@@ -158,8 +158,11 @@ The commands:
 - `sincronizar` -- first pulls every Cuenta Duna-connected source (see above), then one pass over every ACTIVE
   source, independently: pulls new mail, decides which messages match that source's own rules, builds and POSTs
   the matches to Finanzas, advances that source's own cursor past whatever finished. One source failing (expired
-  auth, a network error) logs its id and stop reason and does not stop the others; the pass exits non-zero if any
-  source failed. Meant to run every 10 minutes under `duna-buzon.timer` on the host. Every outbound call (Graph,
+  auth, a network error, or anything else unanticipated -- rules loading, a cursor read, a token-cache read,
+  building the provider -- caught by `comando_sincronizar`'s own per-source boundary, `BUZON-CLI-PER-SOURCE-
+  CATCHALL-1`) logs its id and stop reason (an unanticipated one as `error inesperado=<ClassName>`, never the
+  exception's own message) and does not stop the others; the pass exits non-zero if any source failed. Meant to
+  run every 10 minutes under `duna-buzon.timer` on the host. Every outbound call (Graph,
   Gmail, Finanzas, Cuenta Duna, IMAP) carries an explicit timeout (`temporizadores.py`) instead of relying on a
   library default; a Graph call that times out, or Graph answering 429/500/502/503/504, is retried up to twice
   inside the same pass (1s then 4s backoff, honouring `Retry-After` up to 30s) before the pass stops the way it
@@ -558,7 +561,11 @@ reconnecting: an `origen="cuenta"` source Cuenta Duna no longer returns, or ANY 
 whose own auth is failing RIGHT NOW. Unlike the operator-facing `estado`/`alertas` ALERTA, this reads with NO
 `BUZON_ALERTA_AUTH_HORAS` threshold at all (`BUZON-ESTADO-REAL-1`) -- that threshold stays exactly as it was for
 the operator's own console, but the person looking at Cuenta's screen is never told their mail is flowing when
-it has in fact been failing to sign in since the very first failed pass. A source never vanishes from the
+it has in fact been failing to sign in since the very first failed pass. The contract's other alerta value,
+`"error"`, is sent (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) when that source's most recent retained pass stopped on
+something `comando_sincronizar`'s own per-source boundary caught instead -- rules loading, a cursor read, a
+token-cache read, building the provider -- never an auth problem (checked first, and never both at once by
+construction). A source never vanishes from the
 heartbeat while it is failing (`BUZON-ESTADO-REAL-2`): when the retained window (the most recent
 `historial.CAPACIDAD`, 20) holds no pass that reached the mailbox, the finish time/vistos/reenviados fall back
 to the latest one that DID, persisted outside that bound (`$BUZON_DATOS/fuentes/<id>/ultimo_exito.json`) --

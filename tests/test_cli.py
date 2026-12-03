@@ -177,7 +177,12 @@ def test_estado_con_clave_equivocada_falla(tmp_path: Path, capsys: pytest.Captur
 
 
 def _agregar_pasada_historial(
-    directorio: Path, *, finalizado_en: str, vistos: int = 0, errors: str | None = None
+    directorio: Path,
+    *,
+    finalizado_en: str,
+    vistos: int = 0,
+    errors: str | None = None,
+    leyo_buzon: bool | None = None,
 ) -> None:
     from duna_buzon import historial
 
@@ -190,6 +195,7 @@ def _agregar_pasada_historial(
             duplicados=0,
             omitidos=0,
             errors=errors,
+            leyo_buzon=leyo_buzon,
         ),
     )
 
@@ -633,6 +639,73 @@ def test_sincronizar_sin_detenerse_no_imprime_nada_en_stderr(
     salida = capsys.readouterr()
     assert salida.err == ""
     assert "parada=" not in salida.out
+
+
+def test_sincronizar_fallo_inesperado_en_una_fuente_no_detiene_las_demas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-CLI-PER-SOURCE-CATCHALL-1 -- an exception neither
+    `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio` already turns
+    into a clean stop (anything outside the per-message loop: rules
+    loading, cursor I/O, a token-cache read...) must not stop every OTHER
+    source. Simulated here as directly as possible: `_ejecutar_una_fuente`
+    itself raises an arbitrary, unclassified exception for one source only."""
+    config = _config(tmp_path)
+    directorio_rota = _escribir_fuente(tmp_path, id="fuente-rota")
+    _escribir_reglas_vacias(directorio_rota)
+    directorio_b = _escribir_fuente(tmp_path, id="otra-fuente", direccion="otra@hotmail.com")
+    _escribir_reglas_vacias(directorio_b)
+
+    def falso_ejecutar_una_fuente(cfg, fuente, cliente_finanzas, *, token_cuenta=None):  # type: ignore[no-untyped-def]
+        if fuente.id == "fuente-rota":
+            raise ValueError("algo nunca antes visto")
+        return "vistos=3 reenviados=3", None, False
+
+    monkeypatch.setattr(cli, "_ejecutar_una_fuente", falso_ejecutar_una_fuente)
+
+    assert cli.comando_sincronizar(config) == 1
+
+    salida = capsys.readouterr()
+    assert salida.err.strip() == "fuente=fuente-rota parada: error inesperado=ValueError"
+    assert "fuente=fuente-rota" in salida.out
+    assert "error inesperado=ValueError" in salida.out
+    # The second, healthy source still ran, in the SAME pass.
+    assert "fuente=otra-fuente vistos=3 reenviados=3" in salida.out
+
+    from duna_buzon import historial as modulo_historial
+
+    registros, _ = modulo_historial.leer_historial(str(directorio_rota))
+    assert len(registros) == 1
+    assert registros[0].errors == "error inesperado=ValueError"
+    assert registros[0].leyo_buzon is False
+    # Never the exception's own message -- only its class name.
+    assert "algo nunca antes visto" not in (registros[0].errors or "")
+
+    contenido_estado = (directorio_rota / cli.NOMBRE_ARCHIVO_ESTADO).read_text(encoding="utf-8")
+    assert "parada=error inesperado=ValueError" in contenido_estado
+    assert "algo nunca antes visto" not in contenido_estado
+
+
+def test_sincronizar_fallo_inesperado_deja_sin_tocar_el_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The failed source's own cursor is simply never reached -- the
+    exception this boundary catches happens before (or instead of) any
+    cursor write, so there is nothing to roll back."""
+    from duna_buzon import cursor as modulo_cursor
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+
+    def falso_ejecutar_una_fuente(cfg, fuente, cliente_finanzas, *, token_cuenta=None):  # type: ignore[no-untyped-def]
+        raise RuntimeError("fallo inesperado")
+
+    monkeypatch.setattr(cli, "_ejecutar_una_fuente", falso_ejecutar_una_fuente)
+
+    assert cli.comando_sincronizar(config) == 1
+    capsys.readouterr()
+
+    assert not (directorio / modulo_cursor.NOMBRE_ARCHIVO).exists()
 
 
 def test_sincronizar_registra_finalizado_en_y_reintentos_en_estado(
@@ -2554,6 +2627,55 @@ def test_estado_wire_para_pasada_de_reglas_error_no_cuenta_como_lectura(tmp_path
     assert wire.alerta is None
     assert wire.ultimo_paso_en == "2026-12-01T09:00:00Z"
     assert wire.vistos == 2
+
+
+def test_estado_wire_para_fallo_inesperado_manda_alerta_error(tmp_path: Path) -> None:
+    """BUZON-CLI-PER-SOURCE-CATCHALL-1 -- a source whose MOST RECENT
+    retained pass stopped on `comando_sincronizar`'s own per-source
+    boundary (never an auth problem) reports the contract's OTHER alerta
+    member on the heartbeat: `"error"` (`cuenta.AlertaEstadoWire`,
+    `cuenta.py:92`)."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-01T09:00:00Z", vistos=2, leyo_buzon=True)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-03T09:00:00Z",
+        vistos=0,
+        errors="error inesperado=RuntimeError",
+        leyo_buzon=False,
+    )
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "error"
+    assert wire.ultimo_paso_en == "2026-12-01T09:00:00Z"
+    assert wire.vistos == 2
+
+
+def test_estado_wire_para_fallo_inesperado_no_pisa_la_alerta_de_auth(tmp_path: Path) -> None:
+    """An active auth alert always wins over the new `"error"` one -- the
+    two never fire together by construction, but if a stale unexpected-
+    failure line were ever the latest retained pass alongside a LIVE auth
+    marker, `reingreso_requerido` is still the one sent."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-03T09:00:00Z",
+        vistos=0,
+        errors="error inesperado=RuntimeError",
+        leyo_buzon=False,
+    )
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 12, 3, tzinfo=datetime.UTC))
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
 
 
 # ---------------------------------------------------------------------------

@@ -44,6 +44,27 @@ and Graph get this SAME split (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1), through
 the SAME comparison, fed by their own dedicated per-pass marker call
 (`medir_marca_buzon`, called above, right after `ejecutar_pasada`) rather
 than a free byproduct of `listar_mensajes` the way IMAP's UIDNEXT is.
+
+`comando_sincronizar`'s own `for fuente in activas:` loop now has a per-source
+boundary of its own (`BUZON-CLI-PER-SOURCE-CATCHALL-1`, closing
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`'s own follow-up 2): any exception
+neither `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio` already
+catches -- rules loading, a cursor read, a token-cache read, building the
+provider, or anything else outside `ejecutar_pasada`'s own per-message loop
+(BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D) -- is recorded as THAT source's own
+failed pass (one `estado.json` line, one `historial.jsonl` entry,
+`leyo_buzon=False`, the exception's own CLASS name, never its message:
+`parada=error inesperado=<ClassName>`) and the loop moves to the next source,
+exactly like every other stop reason already does. `KeyboardInterrupt`/
+`SystemExit` are `BaseException`, never `Exception`, so they still stop the
+whole run unchanged. `_estado_wire_para` reads this same shape too: a source
+whose most recent retained pass stopped this new way reports the contract's
+OTHER alerta member (`alerta="error"`, `cuenta.AlertaEstadoWire`,
+`cuenta.py:92`) on the Cuenta heartbeat -- nothing in this connector had ever
+sent that value before. The pass's own exit code needed no change:
+`comando_sincronizar` already returns `1` whenever any source's own `motivo`
+is not `None`, and this new stop reason is exactly that, so
+`duna-buzon.timer`/alerting on the host already notices.
 """
 
 from __future__ import annotations
@@ -100,6 +121,14 @@ LIMITE_ID_FUENTE_AGREGAR = 48
 # BUZON-CURSOR-REBOBINAR-CLI-1 -- `rebobinar-cursor` refuses a date more
 # than this many days before now: a named constant, never a magic number.
 LIMITE_REBOBINAR_DIAS = 90
+
+# BUZON-CLI-PER-SOURCE-CATCHALL-1 -- the stop-reason prefix `comando_
+# sincronizar`'s own per-source boundary writes for an exception neither
+# `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio` already caught.
+# Never added to `_PREFIJOS_PASADA_SIN_LECTURA` below (that list is closed,
+# read-only) -- `leyo_buzon=False` is set directly at this prefix's one call
+# site instead, so that legacy fallback never needs to learn this new shape.
+PREFIJO_ERROR_INESPERADO = "error inesperado="
 
 
 def _ahora() -> datetime.datetime:
@@ -920,9 +949,21 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     hour threshold at all (BUZON-ESTADO-REAL-1): `BUZON_ALERTA_AUTH_HORAS`
     is a noise control for the operator's own console, never a reason to
     tell the person on Cuenta's screen their mail is flowing when it is
-    not. `None` otherwise -- this connector has no other failure it can
-    attribute to a single source today, so `"error"` is named by the
-    contract but never sent here.
+    not.
+
+    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for the one other
+    case this connector can now attribute to a single source: its MOST
+    RECENT retained pass stopped on something `comando_sincronizar`'s own
+    per-source boundary caught (`_fallo_inesperado_fuente` -- rules
+    loading, a cursor read, a token-cache read, building the provider...),
+    never an auth problem (checked first, above, and never both at once by
+    construction: that boundary only fires for an exception neither
+    `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio` already turned
+    into an auth marker). This is the contract's OTHER `alerta` member
+    (`cuenta.AlertaEstadoWire`, `cuenta.py:92`) -- named by the contract but,
+    before this slice, never actually sent. `None` otherwise -- a `reglas
+    error=...`/`r2 error=no_configurado` stop, or no stop at all, is not
+    something this connector attributes to a single source either.
 
     `fuente_conectada_id` (`CUENTA-BUZON-FUENTE-ID-ECO-2`) is the Cuenta
     Duna id Cuenta itself sent for this mailbox, echoed back so Cuenta can
@@ -948,6 +989,12 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
         alerta = "reingreso_requerido"
     elif modulo_alerta.cargar_auth_fallando_desde(directorio) is not None:
         alerta = "reingreso_requerido"
+    elif (
+        registros
+        and not _leyo_buzon(registros[-1])
+        and (registros[-1].errors or "").startswith(PREFIJO_ERROR_INESPERADO)
+    ):
+        alerta = "error"
 
     if ultimo_exitoso is not None:
         ultimo_paso_en = ultimo_exitoso.finalizado_en
@@ -1033,6 +1080,28 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
         cliente.cerrar()
 
 
+def _fallo_inesperado_fuente(directorio: str, exc: Exception) -> tuple[str, str]:
+    """BUZON-CLI-PER-SOURCE-CATCHALL-1 -- the one place `comando_sincronizar`'s
+    own per-source boundary turns an exception neither `_ejecutar_una_fuente`
+    nor `_ejecutar_una_fuente_reenvio` already caught (rules loading, a
+    cursor read, a token-cache read, building the provider, or anything
+    else outside `ejecutar_pasada`'s own per-message loop,
+    BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D) into exactly the same shape
+    every other stop reason already gets: one `estado.json` line, one
+    `historial.jsonl` entry with `leyo_buzon=False`, and the exception's own
+    CLASS name -- never its message, which could carry an address or any
+    other piece of this pass's own data. Returns `(linea, motivo)` so the
+    caller prints and logs them exactly like every other source's own
+    stop."""
+    motivo = f"{PREFIJO_ERROR_INESPERADO}{type(exc).__name__}"
+    momento = _ahora()
+    linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
+    cripto.asegurar_directorio_datos(Path(directorio))
+    cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
+    _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
+    return linea, motivo
+
+
 def comando_sincronizar(config: Config) -> int:
     _migrar_si_necesario(config)
     tokens_cuenta = _pull_fuentes_cuenta(config)
@@ -1056,24 +1125,37 @@ def comando_sincronizar(config: Config) -> int:
     algun_fallo = False
     try:
         for fuente in activas:
-            if fuente.origen == "cuenta":
-                token_cuenta = (tokens_cuenta or {}).get(fuente.id)
-                if token_cuenta is None:
-                    # The pull failed, was not configured, or this source
-                    # simply was not in THIS pull's result -- it does not
-                    # run this pass, and that is not a failure of the pass:
-                    # its cursor is untouched, ready for the next pull.
-                    continue
-                if fuente.proveedor == "reenvio":
-                    linea, motivo, fue_fallo_auth = _ejecutar_una_fuente_reenvio(
-                        config, fuente, cliente_finanzas, cliente_r2, cliente_cuenta_reenvio
-                    )
+            try:
+                if fuente.origen == "cuenta":
+                    token_cuenta = (tokens_cuenta or {}).get(fuente.id)
+                    if token_cuenta is None:
+                        # The pull failed, was not configured, or this
+                        # source simply was not in THIS pull's result -- it
+                        # does not run this pass, and that is not a failure
+                        # of the pass: its cursor is untouched, ready for
+                        # the next pull.
+                        continue
+                    if fuente.proveedor == "reenvio":
+                        linea, motivo, fue_fallo_auth = _ejecutar_una_fuente_reenvio(
+                            config, fuente, cliente_finanzas, cliente_r2, cliente_cuenta_reenvio
+                        )
+                    else:
+                        linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(
+                            config, fuente, cliente_finanzas, token_cuenta=token_cuenta
+                        )
                 else:
-                    linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(
-                        config, fuente, cliente_finanzas, token_cuenta=token_cuenta
-                    )
-            else:
-                linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(config, fuente, cliente_finanzas)
+                    linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(config, fuente, cliente_finanzas)
+            except Exception as exc:
+                # BUZON-CLI-PER-SOURCE-CATCHALL-1 -- anything neither
+                # `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio`
+                # already turned into this source's own clean stop (rules
+                # loading, a cursor read, a token-cache read, building the
+                # provider...) still must not stop every OTHER source --
+                # `KeyboardInterrupt`/`SystemExit` are `BaseException`, not
+                # `Exception`, so they still propagate and stop the run.
+                directorio_fallo = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+                linea, motivo = _fallo_inesperado_fuente(directorio_fallo, exc)
+                fue_fallo_auth = False
             print(f"fuente={fuente.id} {linea}")
             if motivo is not None:
                 parada = f"fuente={fuente.id} parada: {motivo}"
