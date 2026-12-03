@@ -76,6 +76,7 @@ import email.message
 import email.utils
 import re
 from dataclasses import dataclass, field
+from typing import Final
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
 from duna_buzon.cuenta import CuentaClient, CuentaPullError
@@ -92,6 +93,16 @@ from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto
 # nothing in this source's own design loses or reorders an object that is
 # left untouched.
 LIMITE_OBJETOS_POR_PASADA = 200
+
+# BUZON-REENVIO-RUNBOOK-FIX-1 -- a fixed, obviously-synthetic token,
+# shaped exactly like a real one (`worker/src/token.ts`'s own
+# `PATRON_TOKEN`) so Cloudflare's own wiring check accepts it, but
+# reserved: `runbooks/reenvio-cloudflare.md`'s manual test has Carlos
+# send to this exact address every time, and this pass must never let
+# whatever lands under its own `pendientes/` reach Finanzas -- even if a
+# Cuenta source were ever (by mistake) configured with this same literal
+# token -- so it can be reused for that test indefinitely with no risk.
+TOKEN_PRUEBA_RESERVADO: Final[str] = "test0000000000000000000000"
 
 _CARPETA_PENDIENTES = "pendientes"
 _CARPETA_PROCESADOS = "procesados"
@@ -418,6 +429,11 @@ def ejecutar_pasada_reenvio(
     token: str,
     etiqueta_origen: str | None = None,
 ) -> ResultadoPasadaReenvio:
+    if token == TOKEN_PRUEBA_RESERVADO:
+        # Never even lists `pendientes/`, let alone calls Finanzas --
+        # see TOKEN_PRUEBA_RESERVADO's own docstring above.
+        return ResultadoPasadaReenvio()
+
     contadores = Contadores()
     confirmaciones_gmail = 0
 

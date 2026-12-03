@@ -592,6 +592,11 @@ dependency), lists everything under `pendientes/<token>/`, and for each object:
   re-running a pass that was interrupted mid-way (a crash, a transient R2 or Finanzas failure) is safe --
   whatever already moved stays moved, and Finanzas' own `id_externo` dedup catches anything re-sent.
 
+`reenvio.TOKEN_PRUEBA_RESERVADO` is a fixed, reserved 26-character token, shaped like a real one so the
+worker's own check accepts it: `ejecutar_pasada_reenvio` refuses to ever post whatever lands under it to
+Finanzas, so `runbooks/reenvio-cloudflare.md`'s own manual wiring test can reuse it indefinitely with no
+risk of a test message ever reaching a real financial record.
+
 Four more environment variables, OPTIONAL AS A GROUP exactly like the four `BUZON_CUENTA_*` ones above -- unset,
 this connector never builds an R2 client and no `"reenvio"` source can run: `BUZON_REENVIO_R2_ENDPOINT` (the
 bucket's own S3-compatible endpoint), `BUZON_REENVIO_R2_BUCKET`, `BUZON_REENVIO_R2_ACCESS_KEY_ID`,
