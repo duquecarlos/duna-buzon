@@ -68,6 +68,8 @@ from duna_buzon.fuentes import FuenteConfig, FuenteInvalidaError
 from duna_buzon.graph import GraphClient, GraphError
 from duna_buzon.limites import LIMITE_ORIGEN
 from duna_buzon.proveedor import construir_proveedor
+from duna_buzon.r2 import R2Client
+from duna_buzon.reenvio import ResultadoPasadaReenvio, ejecutar_pasada_reenvio
 from duna_buzon.reglas import ReglasInvalidasError, cargar_reglas, parsear_reglas
 from duna_buzon.sincronizar import Contadores, ejecutar_pasada
 
@@ -283,6 +285,39 @@ def _imprimir_estado_cuenta(config: Config) -> None:
 
 def _migrar_si_necesario(config: Config) -> None:
     modulo_fuentes.migrar_fuente_unica_si_necesario(config.directorio_datos, config.clave_cifrado)
+
+
+def _construir_cliente_cuenta(config: Config) -> CuentaClient:
+    """The one shared construction every Cuenta Duna call this module
+    makes uses -- the pull, the heartbeat, and (BUZON-REENVIO-RECEPTOR-1)
+    a `reenvio` source's own Gmail-confirmation post. `config.cuenta_
+    configurada` must already be `True`; every caller checks that first."""
+    assert config.cuenta_url is not None
+    assert config.cuenta_client_id is not None
+    assert config.cuenta_client_secret is not None
+    assert config.cuenta_sub is not None
+    return CuentaClient(
+        url_base=config.cuenta_url,
+        client_id=config.cuenta_client_id,
+        client_secret=config.cuenta_client_secret,
+        sub=config.cuenta_sub,
+    )
+
+
+def _construir_cliente_r2(config: Config) -> R2Client:
+    """BUZON-REENVIO-RECEPTOR-1 -- `config.reenvio_r2_configurado` must
+    already be `True`; the one caller (`comando_sincronizar`) checks that
+    first."""
+    assert config.reenvio_r2_endpoint is not None
+    assert config.reenvio_r2_bucket is not None
+    assert config.reenvio_r2_access_key_id is not None
+    assert config.reenvio_r2_secret_access_key is not None
+    return R2Client(
+        endpoint=config.reenvio_r2_endpoint,
+        bucket=config.reenvio_r2_bucket,
+        access_key_id=config.reenvio_r2_access_key_id,
+        secret_access_key=config.reenvio_r2_secret_access_key,
+    )
 
 
 def _tiene_credencial(directorio_fuente: str) -> bool:
@@ -607,6 +642,74 @@ def _ejecutar_una_fuente(
     return linea, resultado.motivo, resultado.detenida_por_autenticacion
 
 
+def _ejecutar_una_fuente_reenvio(
+    config: Config,
+    fuente: FuenteConfig,
+    cliente_finanzas: FinanzasClient,
+    cliente_r2: R2Client | None,
+    cliente_cuenta: CuentaClient | None,
+) -> tuple[str, str | None, bool]:
+    """BUZON-REENVIO-RECEPTOR-1's own twin of `_ejecutar_una_fuente` above,
+    for a `proveedor == "reenvio"` source -- `reenvio.ejecutar_pasada_
+    reenvio` has no credential and no datetime cursor to manage (see that
+    module's own docstring), so this is a smaller function: no auth alert
+    (there is no credential that can die), no silence-marker tracking (a
+    named follow-up, not this slice's own job -- see the ledger). Still
+    writes `estado.json`/`historial.jsonl` exactly like every other
+    source, so `estado`/`fuentes` keep working unchanged for it."""
+    directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+
+    def _detenida(motivo: str) -> tuple[str, str | None, bool]:
+        momento = _ahora()
+        linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
+        cripto.asegurar_directorio_datos(Path(directorio))
+        cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
+        _agregar_historial(directorio, Contadores(), motivo, momento)
+        return linea, motivo, False
+
+    if cliente_r2 is None:
+        return _detenida("r2 error=no_configurado")
+
+    ruta_reglas = Path(directorio) / NOMBRE_ARCHIVO_REGLAS
+    try:
+        reglas = cargar_reglas(ruta_reglas)
+    except ReglasInvalidasError as exc:
+        return _detenida(f"reglas error={exc}")
+
+    # `fuente.direccion` is the full forwarding address
+    # (`<token>@entrada.duna.solutions`); the token is the local part --
+    # `reenvio.py` never sees the domain at all.
+    token = fuente.direccion.split("@", 1)[0]
+
+    etiqueta_origen: str | None = None
+    if config.enviar_origen:
+        etiqueta = fuente.etiqueta_registro
+        if len(etiqueta) <= LIMITE_ORIGEN:
+            etiqueta_origen = etiqueta
+        else:
+            print(
+                f"fuente={fuente.id} warning: origen label exceeds {LIMITE_ORIGEN} "
+                "characters, sending without origen",
+                file=sys.stderr,
+            )
+
+    resultado: ResultadoPasadaReenvio = ejecutar_pasada_reenvio(
+        cliente_r2=cliente_r2,
+        cliente_finanzas=cliente_finanzas,
+        cliente_cuenta=cliente_cuenta,
+        reglas=reglas,
+        token=token,
+        etiqueta_origen=etiqueta_origen,
+    )
+
+    momento = _ahora()
+    linea = registro.linea_resumen(resultado.contadores, resultado.motivo, finalizado_en=momento, reintentos=0)
+    cripto.asegurar_directorio_datos(Path(directorio))
+    cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
+    _agregar_historial(directorio, resultado.contadores, resultado.motivo, momento)
+    return linea, resultado.motivo, False
+
+
 def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     """One pull of every source Carlos connected through Cuenta Duna
     (`BUZON-FUENTES-PULL-1`). Returns `{id_fuente: access_token}` for every
@@ -629,16 +732,7 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     if not config.cuenta_configurada:
         return None
 
-    assert config.cuenta_url is not None
-    assert config.cuenta_client_id is not None
-    assert config.cuenta_client_secret is not None
-    assert config.cuenta_sub is not None
-    cliente = CuentaClient(
-        url_base=config.cuenta_url,
-        client_id=config.cuenta_client_id,
-        client_secret=config.cuenta_client_secret,
-        sub=config.cuenta_sub,
-    )
+    cliente = _construir_cliente_cuenta(config)
     try:
         fuentes_pulladas = cliente.listar_fuentes()
     except CuentaPullError as exc:
@@ -733,6 +827,15 @@ def _estado_wire_para(
     about -- `None` for a local source, via `fuentes.id_fuente_conectada_
     efectiva`, which also recovers it for a `fuente.json` written before
     this slice."""
+    # BUZON-REENVIO-RECEPTOR-1 -- `"reenvio"` is not a value `buzon-estado-
+    # a-cuenta-v1.md`'s own `proveedor` enum (`cuenta.ProveedorEstadoWire`)
+    # accepts yet; sending it would be exactly the kind of cross-repo wire
+    # change this slice's own build instructions said to avoid. Left out of
+    # the heartbeat entirely until a follow-up slice extends that contract
+    # -- never guessed at here.
+    if fuente.proveedor == "reenvio":
+        return None
+
     directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
     registros, _ = modulo_historial.leer_historial(directorio)
     if not registros:
@@ -779,11 +882,6 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
     if not config.enviar_estado_cuenta or not config.cuenta_configurada:
         return
 
-    assert config.cuenta_url is not None
-    assert config.cuenta_client_id is not None
-    assert config.cuenta_client_secret is not None
-    assert config.cuenta_sub is not None
-
     ahora = _ahora()
     fuentes_wire = [
         wire
@@ -791,12 +889,7 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
         if (wire := _estado_wire_para(config, fuente, ahora)) is not None
     ]
 
-    cliente = CuentaClient(
-        url_base=config.cuenta_url,
-        client_id=config.cuenta_client_id,
-        client_secret=config.cuenta_client_secret,
-        sub=config.cuenta_sub,
-    )
+    cliente = _construir_cliente_cuenta(config)
     try:
         cliente.enviar_estado(fuentes_wire, enviado_en=ahora)
     except CuentaPullError as exc:
@@ -831,6 +924,16 @@ def comando_sincronizar(config: Config) -> int:
         return 1
 
     cliente_finanzas = FinanzasClient(config)
+    # BUZON-REENVIO-RECEPTOR-1 -- built ONCE for the whole pass, only when
+    # at least one `reenvio` source is actually active, exactly like
+    # `cliente_finanzas` above; `None` when not configured at all, which
+    # `_ejecutar_una_fuente_reenvio` turns into that source's own clear,
+    # non-crashing stop reason.
+    hay_fuente_reenvio = any(f.proveedor == "reenvio" for f in activas)
+    cliente_r2 = _construir_cliente_r2(config) if hay_fuente_reenvio and config.reenvio_r2_configurado else None
+    cliente_cuenta_reenvio = (
+        _construir_cliente_cuenta(config) if hay_fuente_reenvio and config.cuenta_configurada else None
+    )
     algun_fallo = False
     try:
         for fuente in activas:
@@ -842,9 +945,14 @@ def comando_sincronizar(config: Config) -> int:
                     # run this pass, and that is not a failure of the pass:
                     # its cursor is untouched, ready for the next pull.
                     continue
-                linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(
-                    config, fuente, cliente_finanzas, token_cuenta=token_cuenta
-                )
+                if fuente.proveedor == "reenvio":
+                    linea, motivo, fue_fallo_auth = _ejecutar_una_fuente_reenvio(
+                        config, fuente, cliente_finanzas, cliente_r2, cliente_cuenta_reenvio
+                    )
+                else:
+                    linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(
+                        config, fuente, cliente_finanzas, token_cuenta=token_cuenta
+                    )
             else:
                 linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(config, fuente, cliente_finanzas)
             print(f"fuente={fuente.id} {linea}")
@@ -856,6 +964,10 @@ def comando_sincronizar(config: Config) -> int:
                 algun_fallo = True
     finally:
         cliente_finanzas.cerrar()
+        if cliente_r2 is not None:
+            cliente_r2.cerrar()
+        if cliente_cuenta_reenvio is not None:
+            cliente_cuenta_reenvio.cerrar()
 
     _enviar_estado_a_cuenta(config)
     return 1 if algun_fallo else 0

@@ -36,6 +36,26 @@ _VAR_CUENTA_CLIENT_SECRET = "BUZON_CUENTA_CLIENT_SECRET"
 _VAR_CUENTA_SUB = "BUZON_CUENTA_SUB"
 _VARS_CUENTA = (_VAR_CUENTA_URL, _VAR_CUENTA_CLIENT_ID, _VAR_CUENTA_CLIENT_SECRET, _VAR_CUENTA_SUB)
 
+# BUZON-REENVIO-RECEPTOR-1 -- the R2 bucket a "reenvio" source's own queue
+# lives in (`r2.py`, `reenvio.py`): Cloudflare's own S3-compatible API, read
+# AND written (a matched/discarded object is moved, never left in
+# `pendientes/`). OPTIONAL as a group, same discipline as `_VARS_CUENTA`
+# above -- a deployment with no `reenvio`-provider source configured sets
+# none of these four, and this connector works exactly as before. The
+# access key id/secret are the "read/write R2 API token" Carlos pastes
+# through the host's own hidden secret prompt (see
+# `runbooks/reenvio-cloudflare.md`), never this connector's own guess.
+_VAR_REENVIO_R2_ENDPOINT = "BUZON_REENVIO_R2_ENDPOINT"
+_VAR_REENVIO_R2_BUCKET = "BUZON_REENVIO_R2_BUCKET"
+_VAR_REENVIO_R2_ACCESS_KEY_ID = "BUZON_REENVIO_R2_ACCESS_KEY_ID"
+_VAR_REENVIO_R2_SECRET_ACCESS_KEY = "BUZON_REENVIO_R2_SECRET_ACCESS_KEY"
+_VARS_REENVIO_R2 = (
+    _VAR_REENVIO_R2_ENDPOINT,
+    _VAR_REENVIO_R2_BUCKET,
+    _VAR_REENVIO_R2_ACCESS_KEY_ID,
+    _VAR_REENVIO_R2_SECRET_ACCESS_KEY,
+)
+
 # BUZON-ALERTA-AUTH-1 -- how long a source's own unbroken run of auth
 # failures (`alerta.py`) must last before `estado`/`alertas` call it an
 # ALERTA. A named, non-secret setting, never a literal buried in `cli.py`.
@@ -170,6 +190,26 @@ def _cuenta_desde_entorno(entorno: Mapping[str, str]) -> tuple[str | None, str |
     )
 
 
+def _reenvio_r2_desde_entorno(
+    entorno: Mapping[str, str],
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Same "optional as a group" discipline as `_cuenta_desde_entorno`
+    above -- see `_VARS_REENVIO_R2`'s own docstring."""
+    valores = {nombre: entorno.get(nombre) or None for nombre in _VARS_REENVIO_R2}
+    presentes = {nombre: valor for nombre, valor in valores.items() if valor}
+    if not presentes:
+        return None, None, None, None
+    if len(presentes) != len(_VARS_REENVIO_R2):
+        faltante = next(nombre for nombre in _VARS_REENVIO_R2 if not valores[nombre])
+        raise ConfigError(f"missing required environment variable: {faltante}")
+    return (
+        valores[_VAR_REENVIO_R2_ENDPOINT],
+        valores[_VAR_REENVIO_R2_BUCKET],
+        valores[_VAR_REENVIO_R2_ACCESS_KEY_ID],
+        valores[_VAR_REENVIO_R2_SECRET_ACCESS_KEY],
+    )
+
+
 @dataclass(frozen=True)
 class Config:
     """Everything the connector reads from the environment."""
@@ -200,10 +240,21 @@ class Config:
     # for every deployment that never set the variable, which is every
     # deployment before this slice.
     enviar_estado_cuenta: bool = False
+    # BUZON-REENVIO-RECEPTOR-1 -- all four `None` when not configured at
+    # all; see `_VARS_REENVIO_R2` above. `reenvio_r2_configurado` is the one
+    # thing callers should check before building an `r2.R2Client`.
+    reenvio_r2_endpoint: str | None = None
+    reenvio_r2_bucket: str | None = None
+    reenvio_r2_access_key_id: str | None = None
+    reenvio_r2_secret_access_key: str | None = None
 
     @property
     def cuenta_configurada(self) -> bool:
         return self.cuenta_url is not None
+
+    @property
+    def reenvio_r2_configurado(self) -> bool:
+        return self.reenvio_r2_endpoint is not None
 
     @classmethod
     def desde_entorno(cls, entorno: Mapping[str, str]) -> "Config":
@@ -221,6 +272,12 @@ class Config:
         enviar_estado_cuenta = (
             entorno.get(_VAR_ENVIAR_ESTADO_CUENTA) in _VALORES_ENVIAR_ESTADO_CUENTA_VERDADEROS
         )
+        (
+            reenvio_r2_endpoint,
+            reenvio_r2_bucket,
+            reenvio_r2_access_key_id,
+            reenvio_r2_secret_access_key,
+        ) = _reenvio_r2_desde_entorno(entorno)
         return cls(
             graph_client_id=graph_client_id,
             clave_cifrado=clave_cifrado,
@@ -235,4 +292,8 @@ class Config:
             alerta_auth_horas=alerta_auth_horas,
             alerta_silencio_horas=alerta_silencio_horas,
             enviar_estado_cuenta=enviar_estado_cuenta,
+            reenvio_r2_endpoint=reenvio_r2_endpoint,
+            reenvio_r2_bucket=reenvio_r2_bucket,
+            reenvio_r2_access_key_id=reenvio_r2_access_key_id,
+            reenvio_r2_secret_access_key=reenvio_r2_secret_access_key,
         )

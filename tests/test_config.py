@@ -276,3 +276,53 @@ def test_alerta_silencio_horas_invalido_se_rechaza_nombrando_la_variable(
     with pytest.raises(ConfigError) as excinfo:
         Config.desde_entorno(entorno_valido)
     assert "BUZON_ALERTA_SILENCIO_HORAS" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# BUZON_REENVIO_R2_* (BUZON-REENVIO-RECEPTOR-1) -- optional as a GROUP, same
+# shape as BUZON_CUENTA_* above: absent entirely is valid (no `reenvio`
+# source configured yet), but a half-set group is refused by name.
+# ---------------------------------------------------------------------------
+
+
+def test_reenvio_r2_ausente_por_completo_es_valido(entorno_valido: dict[str, str]) -> None:
+    config = Config.desde_entorno(entorno_valido)
+    assert config.reenvio_r2_configurado is False
+    assert config.reenvio_r2_endpoint is None
+    assert config.reenvio_r2_bucket is None
+    assert config.reenvio_r2_access_key_id is None
+    assert config.reenvio_r2_secret_access_key is None
+
+
+def test_reenvio_r2_completo_se_construye(entorno_valido: dict[str, str]) -> None:
+    entorno_valido["BUZON_REENVIO_R2_ENDPOINT"] = "https://abc123.r2.cloudflarestorage.com"
+    entorno_valido["BUZON_REENVIO_R2_BUCKET"] = "duna-entrada"
+    entorno_valido["BUZON_REENVIO_R2_ACCESS_KEY_ID"] = "clave-de-acceso"
+    entorno_valido["BUZON_REENVIO_R2_SECRET_ACCESS_KEY"] = "secreto-r2"
+
+    config = Config.desde_entorno(entorno_valido)
+    assert config.reenvio_r2_configurado is True
+    assert config.reenvio_r2_endpoint == "https://abc123.r2.cloudflarestorage.com"
+    assert config.reenvio_r2_bucket == "duna-entrada"
+    assert config.reenvio_r2_access_key_id == "clave-de-acceso"
+    assert config.reenvio_r2_secret_access_key == "secreto-r2"
+
+
+@pytest.mark.parametrize(
+    "variable_presente",
+    [
+        "BUZON_REENVIO_R2_ENDPOINT",
+        "BUZON_REENVIO_R2_BUCKET",
+        "BUZON_REENVIO_R2_ACCESS_KEY_ID",
+        "BUZON_REENVIO_R2_SECRET_ACCESS_KEY",
+    ],
+)
+def test_reenvio_r2_a_medias_se_rechaza_nombrando_la_faltante(
+    entorno_valido: dict[str, str], variable_presente: str
+) -> None:
+    entorno_valido[variable_presente] = "algo"
+    with pytest.raises(ConfigError) as excinfo:
+        Config.desde_entorno(entorno_valido)
+    assert "BUZON_REENVIO_R2_" in str(excinfo.value)
+    # Never reveals the one value that WAS set, only names the missing var.
+    assert "algo" not in str(excinfo.value)

@@ -31,8 +31,10 @@ by BUZON-IMAP-CONEXION-ROTA-1. `carpetas <id>` now prints each read folder's own
 UIDVALIDITY, this source's own stored UID watermark and how many messages sit past it, telling "no mail
 arrived" apart from "mail is there and we are not seeing it"; the silence alert's own marker now has a
 fallback (`primera_pasada.json`) so a source that has NEVER once seen mail can still raise it, instead of
-staying invisible forever -- both by BUZON-CARPETAS-CONTEO-1. See `CLAUDE.md` for the gate and the
-invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md` for the operator steps.
+staying invisible forever -- both by BUZON-CARPETAS-CONTEO-1. Gained a fourth source kind, `"reenvio"`:
+a private forwarding address (`<token>@entrada.duna.solutions`) that lets ANY bank email reach Finanzas by
+forwarding alone, with no OAuth connection at all, by BUZON-REENVIO-RECEPTOR-1. See `CLAUDE.md` for the gate
+and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md` for the operator steps.
 
 ## Shape
 
@@ -102,10 +104,11 @@ fuentes/<id>/carpetas_base.json    -- same shape, frozen at the START of the cur
 `host`/`port` are only set for `proveedor == "imap"` (`None` otherwise).
 
 `proveedor` is `"microsoft"` (Microsoft Graph), `"imap"` (a generic read-only IMAP mailbox over SSL, app-password
-sign-in -- first used for `legal@duna.solutions` on Zoho) or `"google"` (Gmail, read through the Gmail API --
-`gmail.py`). `origen` is `"local"` (the default -- Carlos ran `entrar`, this connector
+sign-in -- first used for `legal@duna.solutions` on Zoho), `"google"` (Gmail, read through the Gmail API --
+`gmail.py`) or `"reenvio"` (a private forwarding address, read through R2 instead of any mailbox API at all --
+see "Receiving forwarded mail" below). `origen` is `"local"` (the default -- Carlos ran `entrar`, this connector
 holds its own credential: `microsoft` or `imap` only) or `"cuenta"` (the source is one Carlos connected through
-Cuenta Duna's own OAuth -- `microsoft` or `google` only; see "Cuenta Duna sources" below). An IMAP source reads
+Cuenta Duna's own OAuth -- `microsoft`, `google` or `reenvio`; see "Cuenta Duna sources" below). An IMAP source reads
 every selectable folder, not only `INBOX` -- it skips a folder the server marks `\Trash`/`\Junk`/`\Sent`/`\Drafts`/
 `\All`, or, when the server says nothing about it, a folder named like one of those (`cliente_imap.py`), the same
 parity with the Microsoft source (which already reaches every folder via `/me/messages`) that
@@ -556,6 +559,47 @@ the id itself. A source that has never completed a single pass yet is left out o
 joins the next one the moment its first pass finishes. A failed or unconfigured push is never an error for the
 pass: logged as one count-only line (`cuenta: cuenta estado http=...` / `error=...`) and the pass's own exit
 code is unaffected.
+
+### Receiving forwarded mail instead of an OAuth connection (BUZON-REENVIO-RECEPTOR-1)
+
+Every source above needs either this connector's own stored credential or an OAuth connection through Cuenta
+Duna -- fine for Hotmail, Gmail or a company Zoho mailbox, but no bank or employer will ever grant either one.
+`"reenvio"` is a fourth way in: Carlos (through Cuenta Duna's own screen) gets a private forwarding address,
+`<token>@entrada.duna.solutions`, and tells a bank to forward its notifications there instead -- an ordinary
+mail-client "forward" rule, nothing bank-specific. A Cloudflare Email Routing worker (`worker/`, deployed by
+hand per `runbooks/reenvio-cloudflare.md` -- Cloudflare setup is Carlos's own operator work, never run by this
+program) catches every message addressed there, checks the token's shape, and writes the raw message straight
+to an R2 bucket at `pendientes/<token>/<timestamp>-<random>.eml`. It never replies, forwards, or bounces
+anything except a generic reject for an over-10MB message -- see that directory's own `README.md`.
+
+A `"reenvio"` source is always `origen="cuenta"` (there is nothing local to sign in to) and carries no
+`access_token`/`expira_en_segundos` at all -- Cuenta Duna's own row for it has neither, per
+`contracts/reenvio-entrada-v1.md`. Its own pass (`reenvio.ejecutar_pasada_reenvio`, dispatched from
+`cli.py` instead of through `construir_proveedor`/`ejecutar_pasada`: there is no datetime cursor or
+credential for this source kind to manage, so it is not a `Proveedor` at all) reads this R2 bucket directly
+through a small hand-rolled AWS SigV4 client (`src/duna_buzon/r2.py` -- R2's S3-compatible API, no extra
+dependency), lists everything under `pendientes/<token>/`, and for each object:
+
+- A Gmail "confirm this forwarding address" email (from `forwarding-noreply@google.com`) has its confirmation
+  code extracted and POSTed to Cuenta Duna's own confirmation route, then discarded either way -- it is never
+  a financial entry.
+- Every other message goes through the SAME matching rules (`reglas.json`) and the SAME Finanzas client every
+  other source already uses, matched on the FORWARDED message's own ORIGINAL sender (the bank's address, not
+  Gmail's or Outlook's own forwarding headers) -- see `extraer_origen`'s own docstring in `reenvio.py` for the
+  three ways that original sender gets found, depending on how the mail client did the forwarding.
+- A match is posted to Finanzas and moved to `procesados/`; no match is moved to `descartados/`. There is no
+  separate cursor to advance: the object's own LOCATION in the bucket is the only state this source keeps, so
+  re-running a pass that was interrupted mid-way (a crash, a transient R2 or Finanzas failure) is safe --
+  whatever already moved stays moved, and Finanzas' own `id_externo` dedup catches anything re-sent.
+
+Four more environment variables, OPTIONAL AS A GROUP exactly like the four `BUZON_CUENTA_*` ones above -- unset,
+this connector never builds an R2 client and no `"reenvio"` source can run: `BUZON_REENVIO_R2_ENDPOINT` (the
+bucket's own S3-compatible endpoint), `BUZON_REENVIO_R2_BUCKET`, `BUZON_REENVIO_R2_ACCESS_KEY_ID`,
+`BUZON_REENVIO_R2_SECRET_ACCESS_KEY` -- see `runbooks/reenvio-cloudflare.md` for where each one comes from.
+
+A `"reenvio"` source never appears in the `BUZON_ENVIAR_ESTADO_CUENTA` heartbeat above: extending that wire's
+`proveedor` field to a fourth value would be a cross-repo contract change, out of this slice's own scope, and
+is named as a follow-up instead.
 
 ## Gate
 

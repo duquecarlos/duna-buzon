@@ -418,6 +418,100 @@ def test_enviar_estado_404_lanza_cuenta_pull_error_con_paso_estado() -> None:
     assert excinfo.value.motivo == "cuenta estado http=404"
 
 
+# ---------------------------------------------------------------------------
+# A "reenvio" row (BUZON-REENVIO-RECEPTOR-1) -- no `access_token`, no
+# `expira_en_segundos`: `contracts/reenvio-entrada-v1.md`'s own "no refresh
+# token, no scopes", "buzon needs nothing else (no token to refresh)".
+# ---------------------------------------------------------------------------
+
+
+def test_pull_fuente_reenvio_sin_token_ni_expiracion() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "fuentes": [
+                    {
+                        "id": "reenvio1",
+                        "proveedor": "reenvio",
+                        "direccion": "abc123@entrada.duna.solutions",
+                    }
+                ]
+            },
+        )
+
+    cliente = _cliente_con(handler)
+    fuentes = cliente.listar_fuentes()
+    cliente.cerrar()
+
+    assert fuentes == [
+        FuenteCuenta(
+            id="reenvio1",
+            proveedor="reenvio",
+            direccion="abc123@entrada.duna.solutions",
+            access_token="",
+            expira_en_segundos=0,
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# `enviar_confirmacion_reenvio` (BUZON-REENVIO-RECEPTOR-1)
+# ---------------------------------------------------------------------------
+
+
+def test_enviar_confirmacion_reenvio_pega_a_la_ruta_del_contrato() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(204)
+
+    cliente = _cliente_con(handler, sub="sub-carlos")
+    cliente.enviar_confirmacion_reenvio(codigo="12345678901234", desde="abc123")
+    cliente.cerrar()
+
+    assert len(capturadas) == 1
+    assert capturadas[0].method == "POST"
+    assert capturadas[0].url.path == "/servicio/fuentes/sub-carlos/reenvio/confirmacion"
+    assert capturadas[0].headers["Authorization"].startswith("Basic ")
+
+
+def test_enviar_confirmacion_reenvio_el_cuerpo_tiene_codigo_y_desde() -> None:
+    import json as json_module
+
+    cuerpos: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cuerpos.append(json_module.loads(request.content))
+        return httpx.Response(204)
+
+    cliente = _cliente_con(handler)
+    cliente.enviar_confirmacion_reenvio(codigo="12345678901234", desde="abc123")
+    cliente.cerrar()
+
+    assert cuerpos == [{"codigo": "12345678901234", "desde": "abc123"}]
+
+
+def test_enviar_confirmacion_reenvio_404_lanza_cuenta_pull_error_con_paso_confirmacion() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(404))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.enviar_confirmacion_reenvio(codigo="1", desde="abc123")
+    cliente.cerrar()
+    assert excinfo.value.motivo == "cuenta confirmacion http=404"
+
+
+def test_enviar_confirmacion_reenvio_error_de_transporte_lanza_cuenta_pull_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no se pudo conectar")
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.enviar_confirmacion_reenvio(codigo="1", desde="abc123")
+    cliente.cerrar()
+    assert excinfo.value.clase_excepcion == "ConnectError"
+
+
 def test_enviar_estado_error_de_transporte_lanza_cuenta_pull_error_con_paso_estado() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no se pudo conectar")

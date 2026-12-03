@@ -1,0 +1,12 @@
+name = "duna-buzon-entrada"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# No `account_id`, no secrets: those are entered once, by hand, with
+# `wrangler deploy` (it prompts for the account when more than one exists)
+# -- see `../runbooks/reenvio-cloudflare.md`. Nothing in this file is
+# sensitive and nothing here needs to be.
+
+[[r2_buckets]]
+binding = "ENTRADA"
+bucket_name = "duna-entrada"

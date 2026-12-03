@@ -192,6 +192,39 @@ def test_cargar_fuente_zoho_con_servidor_cuentas_invalido_se_rechaza(tmp_path: P
         cargar_fuente(str(tmp_path), "cuenta-zoho1")
 
 
+def test_guardar_y_cargar_una_fuente_reenvio_ida_y_vuelta(tmp_path: Path) -> None:
+    fuente_reenvio = _fuente(
+        id="cuenta-reenvio1",
+        proveedor="reenvio",
+        direccion="abc123@entrada.duna.solutions",
+        origen="cuenta",
+    )
+    guardar_fuente(str(tmp_path), fuente_reenvio)
+    assert cargar_fuente(str(tmp_path), "cuenta-reenvio1") == fuente_reenvio
+
+
+def test_cargar_fuente_reenvio_con_origen_local_se_rechaza(tmp_path: Path) -> None:
+    # BUZON-REENVIO-RECEPTOR-1 -- this connector never mints or signs in to
+    # a `reenvio` address itself, only Cuenta Duna does.
+    ruta = tmp_path / "fuentes" / "rara"
+    ruta.mkdir(parents=True)
+    (ruta / "fuente.json").write_text(
+        json.dumps(
+            {
+                "proveedor": "reenvio",
+                "direccion": "abc123@entrada.duna.solutions",
+                "etiqueta": "x",
+                "token_finanzas_ref": "carlos",
+                "activa": True,
+                "origen": "local",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FuenteInvalidaError):
+        cargar_fuente(str(tmp_path), "rara")
+
+
 def test_cargar_fuente_zoho_con_origen_local_se_rechaza(tmp_path: Path) -> None:
     ruta = tmp_path / "fuentes" / "rara"
     ruta.mkdir(parents=True)

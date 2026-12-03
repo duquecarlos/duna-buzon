@@ -1789,6 +1789,72 @@ def test_fuente_de_cuenta_revocada_se_marca_inactiva_y_deja_de_ejecutarse(
     assert (tmp_path / "fuentes" / "cuenta-abc123" / "reglas.json").is_file()
 
 
+def _config_con_cuenta_y_r2(tmp_path: Path) -> Config:
+    return Config.desde_entorno(
+        {
+            "BUZON_GRAPH_CLIENT_ID": "cliente",
+            "BUZON_CLAVE_CIFRADO": CLAVE_VALIDA_BASE64,
+            "FINANZAS_BUZON_TOKEN": "token",
+            "BUZON_DATOS": str(tmp_path),
+            "BUZON_FINANZAS_URL": "http://127.0.0.1:8010",
+            "BUZON_CUENTA_URL": "https://cuenta.duna.internal",
+            "BUZON_CUENTA_CLIENT_ID": "buzon",
+            "BUZON_CUENTA_CLIENT_SECRET": "secreto-cuenta",
+            "BUZON_CUENTA_SUB": "sub-carlos",
+            "BUZON_REENVIO_R2_ENDPOINT": "https://r2.example.com",
+            "BUZON_REENVIO_R2_BUCKET": "duna-entrada",
+            "BUZON_REENVIO_R2_ACCESS_KEY_ID": "clave-acceso",
+            "BUZON_REENVIO_R2_SECRET_ACCESS_KEY": "clave-secreta",
+        }
+    )
+
+
+def test_pull_dispatcha_una_fuente_reenvio_a_ejecutar_pasada_reenvio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-REENVIO-RECEPTOR-1 -- a `proveedor == "reenvio"` source pulled
+    from Cuenta Duna goes through `_ejecutar_una_fuente_reenvio`, never
+    through `_ejecutar_una_fuente`/`construir_proveedor` (there is no
+    `Proveedor` for this source kind -- see `reenvio.py`'s own docstring),
+    and `R2Client`/`CuentaClient` are each built exactly once for the whole
+    pass even if several reenvio sources were active."""
+    from duna_buzon.reenvio import ResultadoPasadaReenvio
+    from duna_buzon.sincronizar import Contadores
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_reglas_vacias_en(tmp_path / "fuentes" / "cuenta-tok123")
+
+    fuente_reenvio = FuenteCuenta(
+        id="tok123",
+        proveedor="reenvio",
+        direccion="tok123@entrada.duna.solutions",
+    )
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_reenvio]))
+
+    def _nunca_construir_proveedor(*args, **kwargs):
+        raise AssertionError("a reenvio source must never go through construir_proveedor")
+
+    monkeypatch.setattr(cli, "construir_proveedor", _nunca_construir_proveedor)
+
+    tokens_vistos: list[str] = []
+
+    def falso_ejecutar_pasada_reenvio(*, cliente_r2, cliente_finanzas, cliente_cuenta, reglas, token, etiqueta_origen=None):
+        tokens_vistos.append(token)
+        return ResultadoPasadaReenvio(contadores=Contadores(vistos=5, reenviados=5))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada_reenvio", falso_ejecutar_pasada_reenvio)
+
+    def _nunca_auth_local(*args, **kwargs):
+        raise AssertionError("a reenvio source must never call auth.obtener_token")
+
+    monkeypatch.setattr(auth, "obtener_token", _nunca_auth_local)
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert "fuente=cuenta-tok123 vistos=5" in salida.out
+    assert tokens_vistos == ["tok123"]
+
+
 def test_fuente_zoho_sin_servidor_cuentas_se_marca_inactiva_y_no_se_ejecuta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
