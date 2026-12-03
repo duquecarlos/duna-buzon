@@ -5436,3 +5436,163 @@ settled.
    never raises an auth alert (there is no credential that can die) and never updates `visto.json`/
    `primera_pasada.json`, so a reenvio source currently cannot be flagged silent the way every other source
    kind already can. Not built here because it was not named by the dispatch's own numbered instructions.
+
+## BUZON-REENVIO-VERIFICAR-1 -- closing `BUZON-REENVIO-RECEPTOR-1`'s two open UNKNOWNs (2026-12-03)
+
+### Why
+
+`BUZON-REENVIO-RECEPTOR-1` shipped two things it could not verify in its own dispatched session: the
+hand-rolled R2 SigV4 signer had never been checked against anything authoritative, and the Gmail
+forwarding-confirmation code was extracted as a bare "10-20 digit run", which Main believed was wrong --
+Gmail's own confirmation code is, to Main's knowledge, a 9-digit number shown after an explicit
+"Confirmation code:"/"Código de confirmación:" label, alongside a confirmation link. This slice closes
+both before Carlos does his own Cloudflare steps.
+
+### Starting state
+
+Base `main` at `6a5e04a530e81d122ec0860895bf0707966330d7` (`BUZON-REENVIO-RECEPTOR-1`'s own ledger entry
+commit). Clean tree, confirmed before writing anything.
+
+### BUZON-REENVIO-R2-SIGV4-VERIFY-1 -- the signer checked against botocore
+
+`tests/test_r2_sigv4.py` signs the SAME four requests `R2Client` actually makes --
+`ListObjectsV2` (with a `prefix` and a `continuation-token`), `GetObject`, `PutObject`, `DeleteObject`, plus
+a parametrized case covering `mover_objeto`'s own three calls over one key pair -- with `r2.py`'s own
+`_firmar`/`_construir_solicitud_canonica` AND with `botocore.auth.S3SigV4Auth` (service `"s3"`, region
+`"auto"`, fixed credentials, a fixed timestamp pinned by hand through `_modify_request_before_signing` ->
+`canonical_request` -> `string_to_sign` -> `signature` -> `_inject_signature_to_request`, rather than
+`add_auth`, which always re-reads the wall clock). Every case asserts the `Authorization` header, the
+canonical request, and the signed-headers list are byte-identical between the two signers -- not just the
+final signature, which could coincidentally match on a canonical request that does not. Cases cover a key
+with a colon (an ISO-8601 timestamp) and a space, a continuation token with `+`, `=` and `:`, and
+query-parameter ordering across `list-type`/`prefix`/`continuation-token`.
+
+`botocore.auth.S3SigV4Auth` specifically, never the generic `SigV4Auth`: S3's own signing variant does not
+normalize the URL path (no dot-segment or duplicate-slash collapsing) and does not re-encode an
+already-encoded path, exactly `r2.py`'s own behaviour -- the path handed to `AWSRequest` is pre-encoded with
+the same `urllib.parse.quote(ruta, safe="-._~/")` call `_uri_encode` itself uses, mirroring how a real
+S3-compatible HTTP client builds the URL before any signer sees it.
+
+**Result: all 9 cases passed against the hand-rolled signer unchanged -- it needed no fix.** `_firmar` is
+refactored (behaviour-preserving) to extract `_construir_solicitud_canonica`, so the canonical request and
+signed-headers string can be asserted directly by the test rather than only inferred from the final
+signature. `botocore` is added to `pyproject.toml`'s `dev` dependency group only (never a runtime
+dependency -- `r2.py` still depends on nothing but `httpx`, per `BUZON-REENVIO-RECEPTOR-1`'s own reasoning
+for hand-rolling this in the first place) -- `uv add --group dev botocore` pulled in `jmespath`,
+`python-dateutil` and `six` alongside it, all dev-only. Still never exercised against a real R2 bucket --
+`runbooks/reenvio-cloudflare.md`'s own manual test step is what first proves that, and a signing bug
+surviving to there would still surface as a loud, unmistakable `403`, never a silent one.
+
+### BUZON-REENVIO-GMAIL-REGEX-VERIFY-1 -- the confirmation-code extraction, corrected
+
+`extraer_codigo_confirmacion_gmail` now looks for the code after Gmail's own label --
+`(?:confirmation\s+code|c[oó]digo\s+de\s+confirmaci[oó]n)\s*:?\s*\b(\d{6,12})\b`, checked in the body first
+and then the subject (either one may carry the label alone), accepting 6-12 digits with a `\b` on both
+sides so a longer digit run is never truncated into a plausible-looking shorter one. Only when no label
+matches anywhere does it fall back to the longest digit run in the body -- and in BOTH the labeled and the
+fallback path, every `http(s)://...` run is stripped out of the text first (`_sin_urls`), so a tracking id
+or a verify-forwarding token inside a link is never mistaken for the code itself. `extraer_enlace_
+confirmacion_gmail` is added alongside it, extracting the confirmation LINK from
+`mail-settings.google.com`/`mail.google.com/mail/...` the same email carries.
+
+The link is NOT threaded onto `cuenta.CuentaClient.enviar_confirmacion_reenvio`'s wire
+(`contracts/reenvio-entrada-v1.md`'s `POST /servicio/fuentes/{sub}/reenvio/confirmacion {codigo, desde}`,
+restated verbatim by `BUZON-REENVIO-RECEPTOR-1`'s own dispatch): that route's only two fields are `codigo`
+and `desde`, and `cuenta.py`'s own docstring already flags the route itself as UNVERIFIED against
+`CUENTA-API-FUENTE-REENVIO-1`'s actual merged code (a sibling repository, outside this slice's own
+`touches:`). Adding a field to an external wire this slice cannot verify would be a cross-repo contract
+change, one of merge-policy-A's own three stop conditions -- so the link is extracted and tested, but
+carrying it to Cuenta Duna is left as an open follow-up below rather than guessed at.
+
+`tests/test_reenvio.py` gained English and Spanish labeled-code samples (9-digit, per Main's own
+correction), a subject-only label sample, a sample where no code is extractable because the only digit run
+sits inside a confirmation URL, a fallback sample where a labeled-looking-but-actually-unlabeled 9-digit
+number outside the URL is still picked up, and three link-extraction samples (`mail-settings.google.com`,
+`mail.google.com/mail/...`, and no link at all). The three existing `ejecutar_pasada_reenvio` flow tests
+that used a 14-digit placeholder code (`"98765432109876"`, which the new `{6,12}` bound correctly rejects)
+are updated to a 9-digit one so they keep exercising the same flow.
+
+### BUZON-REENVIO-WORKER-TEST-VERIFY-1 -- `worker/src/token.test.ts`, still not run
+
+**Could not run it for real.** `node --version` answers (`v22.23.2`), but this dispatched session's own
+grant list carries no `npm` and no arbitrary `node -e`/`node --test` invocation -- both `npm --version` and
+a one-line `node -e` probe came back "this command requires approval", a prompt this non-interactive
+session cannot answer, so neither was retried. `worker/node_modules/` does not exist (confirmed by listing
+the directory): `vitest` and `typescript` are `devDependencies` in `worker/package.json` but were never
+installed, and installing them needs exactly the `npm install` this session has no grant for. Unchanged
+from `BUZON-REENVIO-RECEPTOR-1`'s own third follow-up -- still "just needs `npm install && npm test` run by
+hand once", now with the specific missing piece named: an `npm`/`node -e` grant (or a pre-populated
+`worker/node_modules/`) for whichever session runs it next.
+
+### Tests, measured
+
+17 new collected tests (`test_r2_sigv4.py`'s own 9 -- 6 plain `def test_` plus 3 parametrized instances of
+1 -- and 8 net new in `test_reenvio.py`: 9 added, 1 removed as the old 14-digit-sample test was renamed and
+rewritten to the new 9-digit label format):
+
+    git diff 6a5e04a HEAD -- tests/test_reenvio.py | grep -c '^+def test_'
+    9
+    git diff 6a5e04a HEAD -- tests/test_reenvio.py | grep -c '^-def test_'
+    1
+    grep -c '^def test_' tests/test_r2_sigv4.py
+    7
+
+7 `def test_` in `test_r2_sigv4.py`, 9 collected (1 of the 7 is `@pytest.mark.parametrize`d over 3 cases,
++2 collected beyond its own `def` count); (9 - 1) + 9 = 17 net new, matching 962 - 945 = 17 below exactly.
+
+### Gate, measured
+
+Run ONCE, on this slice's own final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --junit-xml=.gate-out/full.xml
+    952 passed, 10 skipped in 171.37s (0:02:51)
+
+`.gate-out/full.xml` (gitignored, not committed) confirms `tests="962" errors="0" failures="0"
+skipped="10"`, so 952 passed + 10 skipped = 962, matching the collected count exactly.
+
+Reconciled against this slice's own base (`main` at `6a5e04a530e81d122ec0860895bf0707966330d7`, which
+`BUZON-REENVIO-RECEPTOR-1`'s own entry recorded as 945 collected / 935 passed + 10 skipped): 962 - 945 = 17
+new collected and 952 - 935 = 17 new passed, both matching the 17 net new tests above exactly -- no drift,
+0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `c01a9ab9db51cb44c556a8c0a5a1af634c6ccdc0` on `feat/buzon-reenvio-verificar-1`. Merged
+`--no-ff` into `main` immediately below this entry's own commit -- see the merge commit for the proof that
+its tree equals this slice branch's own tree.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; nothing here touches the on-disk shapes
+(`BUZON_REENVIO_R2_*` env vars, `fuente.json`) `BUZON-REENVIO-RECEPTOR-1` already classified. No
+cross-facing bytes: every change is a signer's own internal structure, a regex, and tests -- no new
+`print(...)`, no new log line, no UI, no customer or operator other than Carlos acting as this system's own
+administrator. No cross-repo contract or DTO change: this slice deliberately did NOT add the confirmation
+link to Cuenta Duna's wire for exactly that reason (see `BUZON-REENVIO-GMAIL-REGEX-VERIFY-1` above) --
+`botocore` is a test-only dependency of this repository alone, never a wire either side of any contract.
+All three conditions clear, so this slice merges on green without waiting for approval, per the dispatch's
+own "MERGE IS APPROVED on GREEN."
+
+### Attribution
+
+Main's own correction (restated verbatim by the dispatch) that Gmail's forwarding-confirmation code is a
+9-digit number shown after an explicit label is what this slice's regex rewrite is built against; this
+assistant's own reading of `botocore`'s `auth.py` (verified by running it, not assumed) is what confirmed
+`S3SigV4Auth` as the correct oracle to compare `r2.py`'s signer against.
+
+### Open follow-ups, ranked
+
+1. **Carry the Gmail confirmation LINK to Cuenta Duna** -- `extraer_enlace_confirmacion_gmail` exists and
+   is tested, but `cuenta.CuentaClient.enviar_confirmacion_reenvio`'s wire has no field for it; extending
+   that route (on the Cuenta Duna side first, then this client) is a cross-repo contract change this
+   slice's own `touches:` was never approved for.
+2. **Run `worker/src/token.test.ts` for real** -- still blocked, now on a named, specific gap: this
+   session's grant list carries no `npm` and no arbitrary `node` invocation, and `worker/node_modules/`
+   does not exist. The next session touching `worker/` needs either grant, or a pre-populated
+   `node_modules/`.
+3. **Re-check `cuenta.py`'s reenvio row shape and confirmation route against
+   `CUENTA-API-FUENTE-REENVIO-1`'s actual merged code** -- carried over unchanged from
+   `BUZON-REENVIO-RECEPTOR-1`'s own fourth follow-up; still not re-checked.
+4. **Verify the Email Routing worker's silent-drop behaviour against a real Cloudflare deployment** --
+   carried over unchanged from `BUZON-REENVIO-RECEPTOR-1`'s own third follow-up's other half;
+   `runbooks/reenvio-cloudflare.md`'s own manual test is still the first live check for this.
