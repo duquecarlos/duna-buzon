@@ -27,7 +27,7 @@ from duna_buzon.cliente_imap import (
     DiagnosticoCarpeta,
     DiagnosticoCarpetaNoLeida,
 )
-from duna_buzon.graph import AdjuntoMetadata
+from duna_buzon.graph import AdjuntoMetadata, _REINTENTOS_MAXIMOS
 from duna_buzon.proveedor_errores import ProveedorErrorTransitorio
 
 _MESES_INDICE = {
@@ -197,13 +197,49 @@ def _desentrecomillar(texto: str) -> str:
     return texto
 
 
+@dataclass(frozen=True)
+class _CorteConexion:
+    """BUZON-IMAP-REINTENTO-TRANSITORIO-1 -- `_ServidorImapFalso`'s own
+    instruction to simulate a dropped connection: the `(saltar+1)`-th
+    through `(saltar+veces)`-th time the logical command `comando`
+    (`LIST`/`EXAMINE`/`SEARCH`/`FETCH`) is seen, ACROSS EVERY connection
+    this server ever accepts, it closes the raw socket instead of
+    answering -- the client sees EOF/a reset, never a clean response.
+    `saltar` lets a test let the FIRST N occurrences through untouched
+    (e.g. a first message's own FETCH) before cutting a LATER one, to
+    prove an already-yielded message is never re-sent by the retry."""
+
+    comando: str
+    veces: int = 1
+    saltar: int = 0
+
+
+@dataclass(frozen=True)
+class _RespuestaTransitoria:
+    """The clean, no-exception half of the same retryable class (RFC
+    5530): the `(saltar+1)`-th through `(saltar+veces)`-th time `comando`
+    is seen, answers `NO [<codigo>] ...` instead of its normal response."""
+
+    comando: str
+    codigo: str
+    veces: int = 1
+    saltar: int = 0
+
+
 class _ServidorImapFalso:
     """A real TCP server speaking just enough IMAP4 to drive `ClienteImap`
-    -- one connection, one thread, closed with the `with` block. Every
-    command line it receives is recorded in `comandos`, in order. One
-    folder (`INBOX`) by default, from `mensajes`; pass `carpetas` instead
-    for a server with several, as `BUZON-FUENTE-IMAP-CARPETAS-1`'s own
-    tests do."""
+    -- one thread, closed with the `with` block. Every command line it
+    receives is recorded in `comandos`, in order. One folder (`INBOX`) by
+    default, from `mensajes`; pass `carpetas` instead for a server with
+    several, as `BUZON-FUENTE-IMAP-CARPETAS-1`'s own tests do.
+
+    BUZON-IMAP-REINTENTO-TRANSITORIO-1: this server now accepts MORE THAN
+    ONE connection in sequence (`conexiones_aceptadas` counts them) -- a
+    retrying `ClienteImap` reconnects after a transient failure, so a test
+    proving the retry actually happened needs a server that can be
+    reconnected TO. Every test that never configures `interrumpir_en`/
+    `responder_no_en` still only ever makes the one connection it always
+    did."""
 
     def __init__(
         self,
@@ -217,8 +253,15 @@ class _ServidorImapFalso:
         carpetas_examine_falla: frozenset[str] = frozenset(),
         uids_fetch_falla: frozenset[int] = frozenset(),
         busqueda_since_falla_en: frozenset[str] = frozenset(),
+        interrumpir_en: _CorteConexion | None = None,
+        responder_no_en: _RespuestaTransitoria | None = None,
     ) -> None:
         self._delimitador = delimitador
+        self._interrumpir_en = interrumpir_en
+        self._interrumpir_vistos = 0
+        self._responder_no_en = responder_no_en
+        self._responder_no_vistos = 0
+        self.conexiones_aceptadas = 0
         # BUZON-IMAP-MENSAJE-AISLADO-1: a named folder whose `EXAMINE`
         # always answers NO (a server-side problem with THAT folder, not a
         # connection failure), or a UID whose FETCH always answers NO --
@@ -267,10 +310,54 @@ class _ServidorImapFalso:
         self._hilo.join(timeout=2)
 
     def _atender(self) -> None:
-        try:
-            conexion, _ = self._sock.accept()
-        except OSError:
-            return
+        while True:
+            try:
+                conexion, _ = self._sock.accept()
+            except OSError:
+                return
+            self.conexiones_aceptadas += 1
+            try:
+                self._atender_una_conexion(conexion)
+            except OSError:
+                pass
+            finally:
+                try:
+                    conexion.close()
+                except OSError:
+                    pass
+
+    def _comando_logico(self, comando: str, resto2: str) -> str | None:
+        """The name `interrumpir_en`/`responder_no_en` match against:
+        `LIST`, `EXAMINE` (covers `SELECT` too -- this client never sends
+        it, but a future caller might), or a `UID`'s own sub-command
+        (`SEARCH`/`FETCH`). `None` for anything else (`CAPABILITY`,
+        `LOGIN`, `LOGOUT`), which this mechanism never touches."""
+        if comando in ("EXAMINE", "SELECT"):
+            return "EXAMINE"
+        if comando in ("LIST", "LOGIN", "LOGOUT", "CAPABILITY"):
+            return comando if comando == "LIST" else None
+        if comando == "UID":
+            sub, _, _ = resto2.partition(" ")
+            return sub.upper()
+        return None
+
+    def _debe_cortar(self, logico: str | None) -> bool:
+        if logico is None or self._interrumpir_en is None or self._interrumpir_en.comando != logico:
+            return False
+        self._interrumpir_vistos += 1
+        c = self._interrumpir_en
+        return c.saltar < self._interrumpir_vistos <= c.saltar + c.veces
+
+    def _codigo_no_transitorio(self, logico: str | None) -> str | None:
+        if logico is None or self._responder_no_en is None or self._responder_no_en.comando != logico:
+            return None
+        self._responder_no_vistos += 1
+        r = self._responder_no_en
+        if r.saltar < self._responder_no_vistos <= r.saltar + r.veces:
+            return r.codigo
+        return None
+
+    def _atender_una_conexion(self, conexion: socket.socket) -> None:
         archivo = conexion.makefile("rwb")
 
         def enviar_texto(linea: str) -> None:
@@ -281,55 +368,63 @@ class _ServidorImapFalso:
             archivo.write(datos)
             archivo.flush()
 
-        try:
-            enviar_texto("* OK fake imap ready")
-            while True:
-                linea = archivo.readline()
-                if not linea:
-                    break
-                texto = linea.decode("utf-8", errors="replace").rstrip("\r\n")
-                self.comandos.append(texto)
-                tag, _, resto = texto.partition(" ")
-                comando, _, resto2 = resto.partition(" ")
-                comando = comando.upper()
+        enviar_texto("* OK fake imap ready")
+        while True:
+            linea = archivo.readline()
+            if not linea:
+                break
+            texto = linea.decode("utf-8", errors="replace").rstrip("\r\n")
+            self.comandos.append(texto)
+            tag, _, resto = texto.partition(" ")
+            comando, _, resto2 = resto.partition(" ")
+            comando = comando.upper()
 
-                if comando == "CAPABILITY":
-                    enviar_texto("* CAPABILITY IMAP4rev1")
-                    enviar_texto(f"{tag} OK CAPABILITY completed")
-                elif comando == "LOGIN":
-                    if self.fallar_login:
-                        enviar_texto(f"{tag} NO LOGIN failed")
-                    else:
-                        enviar_texto(f"{tag} OK LOGIN completed")
-                elif comando == "LIST":
-                    for carpeta in self.carpetas.values():
-                        banderas_str = " ".join(carpeta.banderas)
-                        enviar_texto(f'* LIST ({banderas_str}) "{self._delimitador}" "{carpeta.nombre}"')
-                    enviar_texto(f"{tag} OK LIST completed")
-                elif comando in ("EXAMINE", "SELECT"):
-                    nombre_carpeta = _desentrecomillar(resto2)
-                    carpeta = self.carpetas.get(nombre_carpeta)
-                    if nombre_carpeta in self._carpetas_examine_falla:
-                        enviar_texto(f"{tag} NO [SERVERFAILURE] cannot examine this mailbox")
-                    elif carpeta is None:
-                        enviar_texto(f"{tag} NO [NONEXISTENT] no such mailbox")
-                    else:
-                        self._carpeta_seleccionada = carpeta
-                        enviar_texto(f"* {len(carpeta.mensajes)} EXISTS")
-                        enviar_texto(f"* OK [UIDVALIDITY {carpeta.uidvalidity}] UIDs valid")
-                        enviar_texto(f"* OK [UIDNEXT {carpeta.uidnext}] Predicted next UID")
-                        etiqueta = "READ-ONLY" if comando == "EXAMINE" else "READ-WRITE"
-                        enviar_texto(f"{tag} OK [{etiqueta}] {comando} completed")
-                elif comando == "UID":
-                    self._manejar_uid(tag, resto2, enviar_texto, enviar_bytes)
-                elif comando == "LOGOUT":
-                    enviar_texto("* BYE logout")
-                    enviar_texto(f"{tag} OK LOGOUT completed")
-                    break
+            logico = self._comando_logico(comando, resto2)
+            if self._debe_cortar(logico):
+                # BUZON-IMAP-REINTENTO-TRANSITORIO-1 -- simulate a dropped
+                # connection: close the raw socket without answering at
+                # all, rather than send any response line.
+                return
+            codigo = self._codigo_no_transitorio(logico)
+            if codigo is not None:
+                enviar_texto(f"{tag} NO [{codigo}] try again")
+                continue
+
+            if comando == "CAPABILITY":
+                enviar_texto("* CAPABILITY IMAP4rev1")
+                enviar_texto(f"{tag} OK CAPABILITY completed")
+            elif comando == "LOGIN":
+                if self.fallar_login:
+                    enviar_texto(f"{tag} NO LOGIN failed")
                 else:
-                    enviar_texto(f"{tag} BAD unknown command")
-        finally:
-            conexion.close()
+                    enviar_texto(f"{tag} OK LOGIN completed")
+            elif comando == "LIST":
+                for carpeta in self.carpetas.values():
+                    banderas_str = " ".join(carpeta.banderas)
+                    enviar_texto(f'* LIST ({banderas_str}) "{self._delimitador}" "{carpeta.nombre}"')
+                enviar_texto(f"{tag} OK LIST completed")
+            elif comando in ("EXAMINE", "SELECT"):
+                nombre_carpeta = _desentrecomillar(resto2)
+                carpeta = self.carpetas.get(nombre_carpeta)
+                if nombre_carpeta in self._carpetas_examine_falla:
+                    enviar_texto(f"{tag} NO [SERVERFAILURE] cannot examine this mailbox")
+                elif carpeta is None:
+                    enviar_texto(f"{tag} NO [NONEXISTENT] no such mailbox")
+                else:
+                    self._carpeta_seleccionada = carpeta
+                    enviar_texto(f"* {len(carpeta.mensajes)} EXISTS")
+                    enviar_texto(f"* OK [UIDVALIDITY {carpeta.uidvalidity}] UIDs valid")
+                    enviar_texto(f"* OK [UIDNEXT {carpeta.uidnext}] Predicted next UID")
+                    etiqueta = "READ-ONLY" if comando == "EXAMINE" else "READ-WRITE"
+                    enviar_texto(f"{tag} OK [{etiqueta}] {comando} completed")
+            elif comando == "UID":
+                self._manejar_uid(tag, resto2, enviar_texto, enviar_bytes)
+            elif comando == "LOGOUT":
+                enviar_texto("* BYE logout")
+                enviar_texto(f"{tag} OK LOGOUT completed")
+                break
+            else:
+                enviar_texto(f"{tag} BAD unknown command")
 
     def _manejar_uid(self, tag: str, resto: str, enviar_texto, enviar_bytes) -> None:
         sub, _, resto2 = resto.partition(" ")
@@ -465,6 +560,10 @@ def _cliente(
         cursor_proveedor_inicial=cursor_proveedor_inicial,
         carpetas=carpetas,
         construir_conexion=_conectar_a(servidor),
+        # BUZON-IMAP-REINTENTO-TRANSITORIO-1 -- no test here waits out a
+        # real backoff; a retry (when one is provoked) sleeps zero seconds
+        # instead of `ClienteImap`'s own real `time.sleep` default.
+        dormir=lambda segundos: None,
     )
 
 
@@ -1419,6 +1518,11 @@ def test_login_fallido_es_autenticacion_y_nunca_conecta_en_init() -> None:
             list(cliente.listar_mensajes(_DESDE))
         cliente.cerrar()
 
+    # BUZON-IMAP-REINTENTO-TRANSITORIO-1 -- authentication is NEVER
+    # retried: `_conexion_activa`'s own login call is outside
+    # `_invocar_con_reintento` entirely.
+    assert cliente.reintentos_usados == 0
+
 
 def test_fallo_de_conexion_es_transitorio() -> None:
     def construir_que_falla(host: str, puerto: int):
@@ -1635,12 +1739,19 @@ class _ConexionQueRompe:
 def test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_toda_la_pasada(
     falla_en: str, paso_esperado: str, excepcion: type[Exception]
 ) -> None:
-    # A genuine transport failure (never a clean NO/BAD response) must
-    # still propagate and stop the whole pass -- this slice only isolates
-    # a protocol- or content-level problem with ONE folder or message,
-    # never a broken connection. The TYPE it propagates as is now this
-    # module's own, never imaplib's raw exception, so nothing outside this
-    # module ever has to print or log the server's own raw response text.
+    # A genuine, PERSISTENT transport failure (never a clean NO/BAD
+    # response) must still propagate and stop the whole pass -- this
+    # slice only isolates a protocol- or content-level problem with ONE
+    # folder or message, never a broken connection. `_ConexionQueRompe`
+    # fails the SAME named step on every connection `construir_conexion`
+    # builds (a fresh instance each time, always configured the same way),
+    # so BUZON-IMAP-REINTENTO-TRANSITORIO-1's own in-pass retry exhausts
+    # its budget here too -- proving a PERSISTENT drop still gives up with
+    # exactly the pre-existing error shape, after spending the retry
+    # budget (`reintentos_usados`), never stopping on the very first blip.
+    # The TYPE it propagates as is this module's own, never imaplib's raw
+    # exception, so nothing outside this module ever has to print or log
+    # the server's own raw response text.
     cliente = ClienteImap(
         host="127.0.0.1",
         puerto=1,
@@ -1648,6 +1759,7 @@ def test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_toda_la_pasada(
         password="app-password",
         cursor_proveedor_inicial="1000:1",
         construir_conexion=lambda h, p: _ConexionQueRompe(falla_en, excepcion),
+        dormir=lambda segundos: None,
     )
 
     with pytest.raises(ClienteImapConexionError) as info:
@@ -1661,7 +1773,96 @@ def test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_toda_la_pasada(
     assert str(info.value) == f"imap {paso_esperado} detalle={excepcion.__name__}"
     assert cliente.omitidos_por_error_proveedor == 0
     assert cliente.omitidos_por_fecha_proveedor == 0
+    assert cliente.reintentos_usados == _REINTENTOS_MAXIMOS
     cliente.cerrar()
+
+
+# ---------------------------------------------------------------------------
+# BUZON-IMAP-REINTENTO-TRANSITORIO-1: a TRANSIENT connection drop, or a
+# clean NO/BAD carrying [UNAVAILABLE]/[INUSE], is retried in-pass --
+# reconnect, re-EXAMINE, retry the same command -- and recovers, rather
+# than stopping the whole pass on the very first blip.
+# ---------------------------------------------------------------------------
+
+
+def test_reintento_tras_corte_de_conexion_completa_la_pasada_sin_duplicar() -> None:
+    # The server cuts the raw connection on the SECOND `FETCH` only (the
+    # first message's own UID 1 is fetched and yielded normally) --
+    # proving BOTH that a transient drop recovers (UID 2 still gets
+    # fetched and yielded after a reconnect) AND that the retry never
+    # re-sends UID 1 (sweep F's own per-message checkpoint: nothing about
+    # reconnecting restarts this folder's own UID walk).
+    mensajes = [_mensaje_simple(1), _mensaje_simple(2, asunto="segundo")]
+    with _ServidorImapFalso(mensajes, interrumpir_en=_CorteConexion("FETCH", saltar=1, veces=1)) as servidor:
+        cliente = _cliente(servidor)
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        cliente.cerrar()
+
+    assert [m.id for m in resultado] == ["1", "2"]
+    assert cliente.omitidos_por_error_proveedor == 0
+    assert cliente.reintentos_usados == 1
+    # Exactly one reconnect: the first connection fetched UID 1 and broke
+    # on UID 2's own FETCH; the second fetched UID 2 and finished the pass.
+    assert servidor.conexiones_aceptadas == 2
+    cursor_final = json.loads(resultado[-1].cursor_proveedor)
+    assert cursor_final == {"INBOX": "1000:2"}
+
+
+@pytest.mark.parametrize("codigo", ["UNAVAILABLE", "INUSE"])
+def test_reintento_tras_no_transitoria_completa_la_pasada(codigo: str) -> None:
+    # A clean `NO [UNAVAILABLE]`/`[INUSE]` on `UID SEARCH` -- never an
+    # exception -- is retried exactly like a connection-level failure:
+    # reconnect, re-EXAMINE, retry the SAME SEARCH.
+    mensajes = [_mensaje_simple(1)]
+    with _ServidorImapFalso(
+        mensajes, responder_no_en=_RespuestaTransitoria("SEARCH", codigo, veces=1)
+    ) as servidor:
+        cliente = _cliente(servidor)
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        cliente.cerrar()
+
+    assert [m.id for m in resultado] == ["1"]
+    assert cliente.reintentos_usados == 1
+    assert servidor.conexiones_aceptadas == 2
+
+
+def test_no_permanente_no_se_reintenta_y_se_aisla_como_antes() -> None:
+    # A `NO` WITHOUT `[UNAVAILABLE]`/`[INUSE]` (`[SERVERFAILURE]`, the
+    # same code `carpetas_examine_falla` already uses) is never retried --
+    # it falls straight through to the existing per-folder isolation
+    # (BUZON-IMAP-MENSAJE-AISLADO-1), exactly as before this slice.
+    legal = _CarpetaFalsa(nombre="Legal", mensajes={1: _mensaje_simple(1)})
+    with _ServidorImapFalso(carpetas=[legal], carpetas_examine_falla=frozenset({"Legal"})) as servidor:
+        cliente = _cliente(servidor)
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        cliente.cerrar()
+
+    assert resultado == []
+    assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.reintentos_usados == 0
+    assert servidor.conexiones_aceptadas == 1
+
+
+def test_reintento_agota_el_cupo_y_detiene_toda_la_pasada_via_reconexion() -> None:
+    # A PERSISTENT drop -- the server cuts every single `FETCH`, forever
+    # -- exhausts the retry budget and gives up exactly like
+    # BUZON-IMAP-CONEXION-ROTA-1 already did: `ClienteImapConexionError`,
+    # the whole pass stopped, never isolated to one message. This is the
+    # SAME shape `test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_
+    # toda_la_pasada` already proves against the simple fake connection;
+    # this one proves it against the real reconnect-and-reselect path.
+    mensajes = [_mensaje_simple(1)]
+    with _ServidorImapFalso(
+        mensajes, interrumpir_en=_CorteConexion("FETCH", veces=_REINTENTOS_MAXIMOS + 1)
+    ) as servidor:
+        cliente = _cliente(servidor)
+        with pytest.raises(ClienteImapConexionError) as info:
+            list(cliente.listar_mensajes(_DESDE))
+        cliente.cerrar()
+
+    assert info.value.paso == "fetch"
+    assert cliente.reintentos_usados == _REINTENTOS_MAXIMOS
+    assert servidor.conexiones_aceptadas == _REINTENTOS_MAXIMOS + 1
 
 
 # ---------------------------------------------------------------------------

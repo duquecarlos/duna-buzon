@@ -789,10 +789,10 @@ def _ejecutar_una_fuente(
 
     # `reintentos_usados` started as `GraphClient`'s own counter
     # (BUZON-GRAPH-TIMEOUT-1); `GmailClient`/`ZohoMailClient` gained the
-    # identical counter (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J). IMAP has
-    # no HTTP status/`Retry-After` concept to retry against, and every test
-    # fake simply lacks the attribute, so this reports 0 for those -- never
-    # a guess.
+    # identical counter (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J), and now
+    # `ClienteImap` has its own too (BUZON-IMAP-REINTENTO-TRANSITORIO-1) --
+    # every provider shares the same `getattr(..., 0)` read here, so no
+    # change was needed in this function itself.
     reintentos = getattr(proveedor, "reintentos_usados", 0)
     # `top_lista_usado` is `GraphClient`'s own (BUZON-GRAPH-502-1); every
     # other provider has no such concept, so this omits it for them rather

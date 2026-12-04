@@ -117,12 +117,15 @@ sides, the same as `_carpeta_excluida` already does -- an operator-entered
 BUZON-IMAP-CONEXION-ROTA-1: a genuine connection-level failure
 (`OSError`/`imaplib.IMAP4.abort`) at `_listar_carpetas_crudo`/
 `_examinar_carpeta`/`_buscar_uids`/`_fetch_uno` is now translated into this
-module's own `ClienteImapConexionError` (via `_invocar_conexion`) rather
-than propagating as imaplib's raw exception -- the same reason
-`_conexion_activa` already translates it for `conectar`/`login`: imaplib's
-own exception text can carry the server's own unparsed response bytes,
-which invariant 2 forbids printing or logging. The translation changes
-nothing about WHICH failures stop the whole pass: `ClienteImapConexionError`
+module's own `ClienteImapConexionError` (via `_invocar_con_reintento`,
+renamed and given its own in-pass retry by BUZON-IMAP-REINTENTO-
+TRANSITORIO-1, see this module's own docstring) rather than propagating as
+imaplib's raw exception -- the same reason `_conexion_activa` already
+translates it for `conectar`/`login`: imaplib's own exception text can
+carry the server's own unparsed response bytes, which invariant 2 forbids
+printing or logging. The translation changes nothing about WHICH failures
+stop the whole pass, once BUZON-IMAP-REINTENTO-TRANSITORIO-1's own retry
+budget is exhausted: `ClienteImapConexionError`
 is a `ProveedorErrorTransitorio`, same as before, and is deliberately NOT
 one of `_ERRORES_DE_CONTENIDO_AISLABLES` and not a `ClienteImapErrorTransitorio`
 either, so neither the per-folder nor the per-message catch below can ever
@@ -162,6 +165,49 @@ many messages arrived in the last 7 days with one more `UID SEARCH SINCE`
 the server itself refuses is reported as unknown, with its own reason,
 rather than silently omitted or assumed zero.
 
+BUZON-IMAP-REINTENTO-TRANSITORIO-1: named by BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-O -- sweep J gave Gmail and Zoho an in-pass retry on a 429; this
+gives IMAP the same in-pass retry for ITS OWN transient class: a connection
+reset or EOF, a socket timeout (all three surfaced by imaplib as a raw
+`OSError` or its own `abort`), an unsolicited BYE (imaplib treats this
+identically to `abort`), or a `NO`/`BAD` carrying RFC 5530's `[UNAVAILABLE]`/
+`[INUSE]` (`_respuesta_imap_transitoria`) -- at most twice, with the SAME
+backoff and cap `graph.py`'s own `_ESPERAS_BASE_SEGUNDOS`/
+`_REINTENTOS_MAXIMOS` already give Graph/Gmail/Zoho, imported from there,
+never a second copy. `self.reintentos_usados` counts them the same way,
+read by `cli.py` through the same `getattr(..., 0)`.
+
+Before this slice, EVERY one of these failures propagated on the FIRST
+attempt: a connection-level one as `ClienteImapConexionError` (stopping the
+whole pass, per BUZON-IMAP-CONEXION-ROTA-1 below), a `NO`/`BAD` one as
+`ClienteImapErrorTransitorio` (isolated to one folder or message, per
+BUZON-IMAP-MENSAJE-AISLADO-1) -- "one blip fails the whole source for that
+pass, and the next pass is 10 minutes later." Now `_invocar_con_reintento`
+retries IN PLACE first. On a retry, the connection is dropped (a
+best-effort `logout` first, same defensive shape `cerrar` already uses --
+harmless when the connection is already dead) and rebuilt fresh
+(`_reconectar_tras_fallo`), and whichever folder was selected before the
+failing call (`None`
+for `listar`, which has no folder yet) is re-`EXAMINE`d before the SAME
+command is retried: a server that accepts a new TCP connection still has
+nothing selected on it, and BUZON-IMAP-CONEXION-ROTA-1's whole premise --
+"every later folder and message in this pass would fail identically" --
+no longer holds for a TRANSIENT failure, since reconnecting clears it.
+
+Only once the retry budget is exhausted does this fall back to EXACTLY the
+behaviour documented below: a connection-level failure still raises
+`ClienteImapConexionError` and stops the whole pass (a genuinely dead
+mailbox or network must not retry forever), and a persistently-transient
+`NO`/`BAD` still isolates to one folder or message, same as any other
+`NO`/`BAD` always has. Authentication (`LOGIN` failing) is never retried --
+`_conexion_activa`'s own login call is outside `_invocar_con_reintento`
+entirely, so a dead credential still fails on the first attempt, exactly as
+before this slice. The per-folder UID watermark (BUZON-IMAP-FECHA-DROP-
+VISIBLE-1) is read and advanced only AFTER a message's FETCH actually
+succeeds, so a retried FETCH -- whether it fails and is retried, or
+succeeds first try -- is yielded (and its cursor advanced) exactly once;
+nothing a retry recovers is ever forwarded twice.
+
 BUZON-IMAP-BODYSTRUCTURE-CACHE-1: before this slice, a message with an
 attachment that matched a rule had its own BODYSTRUCTURE fetched THREE
 times over the wire for the exact same, unchanged structure -- once inside
@@ -195,6 +241,7 @@ import imaplib
 import json
 import quopri
 import re
+import time
 from base64 import b64decode
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -202,7 +249,14 @@ from typing import Any, Protocol
 
 from duna_buzon import temporizadores
 from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
-from duna_buzon.graph import AdjuntoDescargado, AdjuntoMetadata, MensajeCompleto, MensajeResumen
+from duna_buzon.graph import (
+    AdjuntoDescargado,
+    AdjuntoMetadata,
+    MensajeCompleto,
+    MensajeResumen,
+    _ESPERAS_BASE_SEGUNDOS,
+    _REINTENTOS_MAXIMOS,
+)
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
@@ -288,7 +342,10 @@ class ClienteImapErrorTransitorio(ClienteImapError, ProveedorErrorTransitorio):
 class ClienteImapConexionError(ClienteImapError, ProveedorErrorTransitorio):
     """A genuine connection-level failure: a broken socket (`OSError`) or
     imaplib's own `abort` (the server closed the connection, or sent
-    something imaplib's own parser could not make sense of). A sibling of
+    something imaplib's own parser could not make sense of). Raised only
+    once BUZON-IMAP-REINTENTO-TRANSITORIO-1's own in-pass retry budget is
+    exhausted -- a single transient blip (reset, EOF, timeout, BYE) never
+    reaches here at all, it is retried and recovers. A sibling of
     `ClienteImapErrorTransitorio`, never a subclass of it and never one of
     `_ERRORES_DE_CONTENIDO_AISLABLES`: every later folder and message in
     this pass would fail identically, so this must propagate and stop the
@@ -302,8 +359,9 @@ class ClienteImapConexionError(ClienteImapError, ProveedorErrorTransitorio):
 # and everything built on it) or by the stdlib `email` parser against one
 # folder's `EXAMINE` response or one message's own FETCH/headers/
 # BODYSTRUCTURE -- never a connection-level failure. A broken socket or
-# imaplib's own `abort` is translated by `_invocar_conexion` into
-# `ClienteImapConexionError` (BUZON-IMAP-CONEXION-ROTA-1), a SIBLING of
+# imaplib's own `abort` is translated by `_invocar_con_reintento` into
+# `ClienteImapConexionError` (BUZON-IMAP-CONEXION-ROTA-1, retried in-pass
+# first by BUZON-IMAP-REINTENTO-TRANSITORIO-1), a SIBLING of
 # `ClienteImapErrorTransitorio` deliberately left out of this tuple, so it
 # still propagates and stops the whole pass exactly as the raw exception it
 # replaces already did. `listar_mensajes` catches exactly this tuple to skip
@@ -513,19 +571,26 @@ def _entrecomillar_imap(nombre: str) -> str:
     return f'"{escapado}"'
 
 
-def _invocar_conexion(paso: str, llamada: Callable[[], tuple[str, list]]) -> tuple[str, list]:
-    """Runs one `ConexionImapProtocolo` call, translating a genuine
-    connection-level failure (`OSError`, or imaplib's own `abort`) into this
-    module's own `ClienteImapConexionError` -- never imaplib's raw
-    exception, which for `abort` can carry the server's own unparsed
-    response bytes (content invariant 2 forbids printing or logging).
-    `ClienteImapConexionError` still propagates and stops the whole pass
-    exactly like the raw exception it replaces (BUZON-IMAP-CONEXION-ROTA-1,
-    see this module's own docstring) -- only the exception TYPE changes."""
-    try:
-        return llamada()
-    except (OSError, imaplib.IMAP4.abort) as exc:
-        raise ClienteImapConexionError(paso, detalle=type(exc).__name__) from exc
+_CODIGOS_IMAP_REINTENTABLES = ("[UNAVAILABLE]", "[INUSE]")
+
+
+def _respuesta_imap_transitoria(typ: str, dat: Sequence[Any]) -> bool:
+    """Whether one IMAP command's own `(typ, dat)` answer is the server's
+    own clean, no-exception transient refusal -- a `NO`/`BAD` carrying
+    `[UNAVAILABLE]` or `[INUSE]` (RFC 5530), the IMAP-level twin of
+    Graph's own 429/503: "I am not broken, try again shortly". Any OTHER
+    `NO`/`BAD` (a real protocol or permission problem, e.g.
+    `[SERVERFAILURE]`/`[NONEXISTENT]`) is never retried here -- it falls
+    through to the existing per-folder/per-message isolation exactly as
+    before this slice (BUZON-IMAP-REINTENTO-TRANSITORIO-1)."""
+    if typ not in ("NO", "BAD"):
+        return False
+    for entrada in dat or []:
+        texto = entrada.decode("utf-8", errors="replace") if isinstance(entrada, bytes) else str(entrada)
+        texto_mayus = texto.upper()
+        if any(codigo in texto_mayus for codigo in _CODIGOS_IMAP_REINTENTABLES):
+            return True
+    return False
 
 
 def _parsear_bodystructure(texto: str) -> list:
@@ -778,6 +843,7 @@ class ClienteImap:
         cursor_proveedor_inicial: str | None = None,
         carpetas: Sequence[str] | None = None,
         construir_conexion: Callable[[str, int], ConexionImapProtocolo] = _construir_conexion_ssl_real,
+        dormir: Callable[[float], None] = time.sleep,
     ) -> None:
         self._host = host
         self._puerto = puerto
@@ -786,6 +852,14 @@ class ClienteImap:
         self._cursor_inicial = cursor_proveedor_inicial
         self._cursor_inicial_mapa = _analizar_cursor_multi(cursor_proveedor_inicial)
         self._carpetas = tuple(carpetas) if carpetas is not None else None
+        self._dormir = dormir
+        # Public, read the same way `GraphClient.reintentos_usados`
+        # already is (`cli.py`'s own `getattr(proveedor, ..., 0)`) --
+        # BUZON-IMAP-REINTENTO-TRANSITORIO-1's own in-pass retry count,
+        # the same `_REINTENTOS_MAXIMOS`/`_ESPERAS_BASE_SEGUNDOS` budget
+        # Graph/Gmail/Zoho already share, imported from `graph.py`, never
+        # a second copy.
+        self.reintentos_usados: int = 0
         # Public, read the same way `GraphClient.reintentos_usados`/
         # `top_lista_usado` are (`cli.py`'s own `getattr(proveedor, ...,
         # 0)`): one folder's own `EXAMINE`, or one message's own FETCH or
@@ -851,14 +925,88 @@ class ClienteImap:
         self._conexion = conexion
         return conexion
 
+    def _reconectar_tras_fallo(self, carpeta: str | None) -> None:
+        """BUZON-IMAP-REINTENTO-TRANSITORIO-1 -- drops the connection and
+        rebuilds it from scratch, then re-`EXAMINE`s `carpeta` when one
+        was selected before the failing call -- a fresh connection starts
+        with nothing selected, and a server that only dropped the TCP
+        connection, not the account, still needs to be told again which
+        mailbox to read. `None` (the `listar`/`examinar` steps, which have
+        no prior folder or ARE the select being retried) skips this --
+        there is nothing to re-select yet.
+
+        A best-effort `logout` first (never trusted to succeed, same as
+        `cerrar`): for a connection-level failure it is already dead and
+        this fails fast, harmlessly; for a clean `NO [UNAVAILABLE]`/
+        `[INUSE]` the connection is still good, and leaving it open
+        unclosed while a second one is opened is both a leak on a real
+        server and, on this repo's own single-threaded fake one, a
+        deadlock -- the old connection is never released for the server
+        to move on from."""
+        if self._conexion is not None:
+            try:
+                self._conexion.logout()
+            except Exception:
+                pass
+        self._conexion = None
+        self._carpeta_actual = None
+        self._conexion_activa()
+        if carpeta is not None:
+            self._examinar_carpeta(carpeta)
+
+    def _invocar_con_reintento(
+        self,
+        paso: str,
+        llamada: Callable[[ConexionImapProtocolo], tuple[str, list]],
+        *,
+        carpeta: str | None,
+    ) -> tuple[str, list]:
+        """Runs one `ConexionImapProtocolo` call with BUZON-IMAP-REINTENTO-
+        TRANSITORIO-1's own in-pass retry (see this module's own
+        docstring): a connection-level failure (`OSError`/`imaplib.IMAP4.
+        abort` -- a reset, an EOF, a socket timeout, or an unsolicited BYE,
+        all surfaced by imaplib as one of these two) or a `NO`/`BAD`
+        carrying `[UNAVAILABLE]`/`[INUSE]` (`_respuesta_imap_transitoria`)
+        is retried, reusing sweep J's own retry budget
+        (`graph._REINTENTOS_MAXIMOS`, `graph._ESPERAS_BASE_SEGUNDOS`) --
+        never a second one. `llamada` is handed a FRESH connection on every
+        attempt (never a reference captured before a possible reconnect).
+        Exhausting the budget on a connection-level failure raises
+        `ClienteImapConexionError`, exactly as before this slice; exhausting
+        it on a `NO`/`BAD` instead returns that final `(typ, dat)` to the
+        caller, which raises `ClienteImapErrorTransitorio` exactly as it
+        already does for ANY other `NO`/`BAD` -- isolated to one folder or
+        message, never the whole pass."""
+        intento = 0
+        while True:
+            try:
+                conexion = self._conexion_activa()
+                typ, dat = llamada(conexion)
+            except (OSError, imaplib.IMAP4.abort) as exc:
+                if intento >= _REINTENTOS_MAXIMOS:
+                    raise ClienteImapConexionError(paso, detalle=type(exc).__name__) from exc
+                self._dormir(_ESPERAS_BASE_SEGUNDOS[intento])
+                self.reintentos_usados += 1
+                intento += 1
+                self._reconectar_tras_fallo(carpeta)
+                continue
+
+            if intento < _REINTENTOS_MAXIMOS and _respuesta_imap_transitoria(typ, dat):
+                self._dormir(_ESPERAS_BASE_SEGUNDOS[intento])
+                self.reintentos_usados += 1
+                intento += 1
+                self._reconectar_tras_fallo(carpeta)
+                continue
+
+            return typ, dat
+
     def _listar_carpetas_crudo(self) -> list[tuple[list[str], str | None, str]]:
         """The server's own `LIST` of selectable folders, parsed but
         unfiltered -- every line `_parsear_linea_list` can make sense of, in
         the order the server sent them. A line this provider cannot parse is
         skipped, not fatal, since one odd entry from a server must never
         stop every other folder from being read."""
-        conexion = self._conexion_activa()
-        typ, dat = _invocar_conexion("list", conexion.list)
+        typ, dat = self._invocar_con_reintento("list", lambda conexion: conexion.list(), carpeta=None)
         if typ != "OK":
             raise ClienteImapErrorTransitorio("list", detalle=typ)
         resultado: list[tuple[list[str], str | None, str]] = []
@@ -932,8 +1080,11 @@ class ClienteImap:
         none -- never issued here either."""
         if uidnext is not None and uid_resumir >= uidnext:
             return 0
-        conexion = self._conexion_activa()
-        typ, dat = _invocar_conexion("buscar", lambda: conexion.uid("SEARCH", "UID", f"{uid_resumir}:*"))
+        typ, dat = self._invocar_con_reintento(
+            "buscar",
+            lambda conexion: conexion.uid("SEARCH", "UID", f"{uid_resumir}:*"),
+            carpeta=self._carpeta_actual,
+        )
         if typ != "OK":
             raise ClienteImapErrorTransitorio("buscar", detalle=typ)
         cadena = dat[0].decode("ascii", errors="replace") if dat and dat[0] else ""
@@ -982,9 +1133,10 @@ class ClienteImap:
         INTERNALDATE at or after `desde` -- counts only, via `UID SEARCH
         SINCE`, never a FETCH, for `diagnosticar_carpeta_no_leida`'s own
         Junk/Spam 7-day count."""
-        conexion = self._conexion_activa()
-        typ, dat = _invocar_conexion(
-            "buscar", lambda: conexion.uid("SEARCH", "SINCE", _formato_fecha_imap(desde))
+        typ, dat = self._invocar_con_reintento(
+            "buscar",
+            lambda conexion: conexion.uid("SEARCH", "SINCE", _formato_fecha_imap(desde)),
+            carpeta=self._carpeta_actual,
         )
         if typ != "OK":
             raise ClienteImapErrorTransitorio("buscar", detalle=typ)
@@ -992,13 +1144,13 @@ class ClienteImap:
         return len({int(tok) for tok in cadena.split()})
 
     def _examinar_carpeta(self, nombre: str) -> tuple[int, int | None, int]:
-        conexion = self._conexion_activa()
-        typ, _ = _invocar_conexion(
-            "examinar", lambda: conexion.select(_entrecomillar_imap(nombre), readonly=True)
+        typ, _ = self._invocar_con_reintento(
+            "examinar", lambda conexion: conexion.select(_entrecomillar_imap(nombre), readonly=True), carpeta=None
         )
         if typ != "OK":
             raise ClienteImapErrorTransitorio("examinar", detalle=typ)
 
+        conexion = self._conexion_activa()
         typ_uv, dat_uv = conexion.response("UIDVALIDITY")
         if typ_uv != "UIDVALIDITY" or not dat_uv or dat_uv[0] is None:
             raise ClienteImapErrorTransitorio("uidvalidity-ausente")
@@ -1024,8 +1176,9 @@ class ClienteImap:
 
     def _fetch_uno(self, uid: int, items: str) -> tuple[str, bytes | None]:
         self._asegurar_carpeta_seleccionada()
-        conexion = self._conexion_activa()
-        typ, dat = _invocar_conexion("fetch", lambda: conexion.uid("FETCH", str(uid), f"({items})"))
+        typ, dat = self._invocar_con_reintento(
+            "fetch", lambda conexion: conexion.uid("FETCH", str(uid), f"({items})"), carpeta=self._carpeta_actual
+        )
         if typ != "OK" or not dat or dat[0] is None:
             raise ClienteImapErrorTransitorio("fetch", detalle=typ)
         return _unir_respuesta_fetch(dat)
@@ -1038,8 +1191,6 @@ class ClienteImap:
         uidvalidity: int,
         uidnext: int | None,
     ) -> list[int]:
-        conexion = self._conexion_activa()
-
         if cursor_previo is not None and cursor_previo[0] == uidvalidity:
             uid_resumir = cursor_previo[1] + 1
             if uidnext is not None and uid_resumir >= uidnext:
@@ -1055,7 +1206,9 @@ class ClienteImap:
             # the pass's own date cursor, never from UID zero.
             criterio = ("SINCE", _formato_fecha_imap(desde))
 
-        typ, dat = _invocar_conexion("buscar", lambda: conexion.uid("SEARCH", *criterio))
+        typ, dat = self._invocar_con_reintento(
+            "buscar", lambda conexion: conexion.uid("SEARCH", *criterio), carpeta=self._carpeta_actual
+        )
         if typ != "OK":
             raise ClienteImapErrorTransitorio("buscar", detalle=typ)
         cadena = dat[0].decode("ascii", errors="replace") if dat and dat[0] else ""
