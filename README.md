@@ -202,7 +202,11 @@ The commands:
   appears the same way, only when not zero: a SUBSET of `omitidos_por_reglas`, never a second total --
   how many of this pass's own rule-skips carried a PDF/XML/ZIP attachment anyway, the shape a real bank
   or employer receipt almost always has (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E`, see "Telling a rule
-  gap apart from ordinary mail" below). Nothing personal. Below that, a
+  gap apart from ordinary mail" below). For a Graph/Gmail/IMAP source, `coincididos_por_remitente_original`
+  also appears the same way, only when not zero: a SUBSET of `reenviados`, how many of this pass's own
+  forwards were matched on their ORIGINAL (bank) sender rather than the outer, forwarding one
+  (`BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`, see "How an ordinary source now recovers the original
+  sender" below). Nothing personal. Below that, a
   compact table of up to 5 PREVIOUS passes (`finalizado_en`, `vistos`, `reenviados`,
   `duplicados`, `omitidos`, `errors`), most recent first, read from that source's own `historial.jsonl`
   (`BUZON-ESTADO-HISTORIAL-PASADAS-1`) -- so a pass that forwarded nothing, or failed, no longer hides what
@@ -778,7 +782,7 @@ a rule:
 |---|---|---|
 | Sender/subject case and accents | `_normalizar` casefolds and strips combining accents before every `palabras` comparison; `_remitente_coincide` casefolds the address and its domain | No mismatch |
 | A bank that changes its sender address, or widens to a new subdomain | A `remitentes` domain entry already matches any subdomain (`hetzner.com` also matches `mail.hetzner.com`); a genuinely NEW address or domain has no rule and is correctly skipped -- this is `reglas.json` needing an update, which no code change can substitute for | No mismatch -- a data problem, not a code one |
-| A forwarded email whose sender is the forwarder | For the dedicated `reenvio` source kind, `extraer_origen` already reads the ORIGINAL sender out of a nested `message/rfc822` attachment or a quoted plain-text block, never the forwarding mailbox. An ordinary source (Microsoft/IMAP/Gmail) has no such extraction at all -- its `remitente` is always the `From` header Graph/IMAP/Gmail itself reports, so a bank email a THIRD PARTY auto-forwarded into one of Carlos's own mailboxes (rather than through the dedicated forwarding address) matches on the forwarder's own address, not the bank's | **Found, not fixed here**: a real gap, but reusing `reenvio.extraer_origen` for an ordinary source means parsing a message body this connector does not otherwise read at all for those providers -- a bigger, riskier change than this slice's own budget, named as the follow-up below |
+| A forwarded email whose sender is the forwarder | For the dedicated `reenvio` source kind, `extraer_origen` already reads the ORIGINAL sender out of a nested `message/rfc822` attachment or a quoted plain-text block, never the forwarding mailbox. An ordinary source (Microsoft/IMAP/Gmail) has no such extraction at all -- its `remitente` is always the `From` header Graph/IMAP/Gmail itself reports, so a bank email a THIRD PARTY auto-forwarded into one of Carlos's own mailboxes (rather than through the dedicated forwarding address) matches on the forwarder's own address, not the bank's | **Fixed here (BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1)** for the quoted-plain-text-block shape (the common "hit Forward in Gmail/Outlook" case); the nested `message/rfc822` "forward as attachment" shape stays a named follow-up -- see below |
 | A new bank Carlos has not configured at all | Rule (c) already matches ANY XML/ZIP attachment unconditionally, regardless of sender -- a safe default for that shape. A PDF-only receipt from an unconfigured sender has no such default: rule (b) needs a `palabras` hit too, so it is skipped, correctly, until `reglas.json` is updated | A real gap, addressed by the fix below -- not by loosening the rule (which would also forward every unrelated PDF -- invoices, attachments, scanned forms -- a much louder failure than the one being fixed), but by making the skip itself visible |
 | Can the operator see WHAT was dropped and why, in counts, never content? | Before this slice: `omitidos_por_reglas` was a single total -- indistinguishable from the overwhelming majority of ordinary, correctly-skipped mail (newsletters, personal correspondence, anything with no financial shape at all) | **Fixed here** |
 
@@ -794,15 +798,60 @@ only when nonzero, in `estado`'s own per-source line and in `estado.json` -- the
 found something" rule every other optional counter here already follows. A run of passes where this number
 keeps climbing is the signal to go look at `reglas.json`, with no content ever read or logged to find it.
 
+### How an ordinary source now recovers the original sender (BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1)
+
+Closes the first follow-up this census named, for the quoted-block shape: `sincronizar.ejecutar_pasada`'s
+own per-message loop, for Graph/Gmail/IMAP, now checks a SECOND time when the message's own outer
+sender/subject failed every rule. Gated by `reenvio.asunto_parece_reenviado` (a `Fwd:`/`FW:`/`RV:`/
+`Reenviado:` prefix on the subject -- the one signal already in hand from `listar_mensajes` itself, no
+extra fetch) so a message that is plainly not a forward costs nothing beyond today's `omitidos_por_reglas`
+skip and behaves byte for byte as it always has -- the existing rule tests pin exactly that.
+
+Only when the subject looks forwarded does `sincronizar._candidato_por_remitente_original` fetch that
+ONE message's own body -- `proveedor.obtener_mensaje_completo` called with an EMPTY attachment list, so no
+attachment is EVER fetched for this check -- builds a synthetic single-part message from the outer
+sender/subject plus that body, and hands it to `reenvio.extraer_origen` UNCHANGED (never a second parser):
+its own quoted "From: ... Subject: ..." block recovers the ORIGINAL (bank) sender/subject; its own
+fallback, when no such block is found, returns the outer sender/subject again, which can never newly match
+(it already failed moments ago) -- so a forward of unrelated or non-bank mail still ends up
+`omitidos_por_reglas`, exactly as today. A rule that matches EITHER the outer or the original
+sender/subject matches -- never "original only" -- so a rule written for the forwarding mailbox itself
+(a real, if unusual, case) keeps working unchanged.
+
+The body conversion needed its own `texto.html_a_texto_con_saltos`: the existing `html_a_texto` collapses
+every line break to one space, which would erase the very "From:"/"Subject:" line structure the quoted-
+block regex depends on. The new function keeps real line breaks at block-tag boundaries instead -- used
+ONLY for this check; the `cuerpo_texto` actually posted to Finanzas is untouched, still `html_a_texto`'s own
+single-line form. `MensajeCompleto` carries a new `es_html` field (Graph's own `body.contentType`, Gmail's
+chosen leaf's own MIME type, IMAP's chosen leaf's own BODYSTRUCTURE subtype -- all already known, no new
+fetch) so an already-plain-text body is used as is rather than run through an HTML parser, which would
+read a bank's own `<address@banco.com>` as a bogus tag and silently drop it.
+
+A message matched this way is counted in the new `Contadores.coincididos_por_remitente_original` -- a
+SUBSET of `reenviados`, never a second total -- shown by `registro.linea_resumen`, hence `estado`/
+`estado.json`, only when nonzero.
+
+**Per-pass cost**, exactly what point 3 of this slice asked to be said plainly: Gmail pays nothing extra at
+all -- its own `listar_mensajes` already fetches `format=full` for every candidate message regardless of
+this slice, so the body-only re-check is a cache hit. Graph pays one extra `$select=body` GET for every
+rule-skipped message whose subject looks forwarded (and, if it then matches via the original sender, a
+SECOND `$select=body` GET for the real post that follows -- `GraphClient` caches nothing across calls).
+IMAP pays one extra `BODY.PEEK[<n>]` FETCH the same way, and a second one on a real match, for the same
+reason. None of the three ever fetches an attachment for this check.
+
+Deliberately NOT covered: a forward built the OTHER way reenvio's own extractor also recognises -- a real
+nested `message/rfc822` MIME part ("forward as attachment", rather than a quoted plain-text block).
+Recognising that shape for Graph/Gmail/IMAP without ever fetching a real attachment's own bytes needs a
+provider-specific peek (Graph's own item-attachment `$expand`, Gmail's own nested-payload walk, IMAP's own
+`MESSAGE/RFC822` BODYSTRUCTURE leaf) whose cost model differs enough per provider to deserve its own slice
+-- `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, left open below.
+
 ### Open follow-ups this census found, ranked
 
-1. `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` -- an ordinary source's own forwarded-sender gap (table
-   above): give Microsoft/IMAP/Gmail sources the
-   same original-sender extraction `reenvio.extraer_origen` already has for the dedicated forwarding
-   address, so a bank email a third party auto-forwarded into one of Carlos's own mailboxes matches on the
-   bank's own address, not the forwarder's. Real, but a bigger change than this slice's own budget -- it
-   means reading and parsing a message's own body for a nested or quoted original, something these
-   providers' own `listar_mensajes` never does today.
+1. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
+   shape (table above), for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
+   quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
+   ever fetching a real attachment's own bytes needs its own, provider-specific design.
 2. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
 3. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
@@ -815,6 +864,8 @@ keeps climbing is the signal to go look at `reglas.json`, with no content ever r
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
    diff does not touch.
+7. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of this slice's own fix either:
+   its own tests were never part of this slice's `touches:` scope, which named Graph/IMAP/Gmail only.
 
 ## Gate
 

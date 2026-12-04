@@ -89,6 +89,22 @@ def test_omitidos_por_confirmar_aparece_cuando_no_es_cero() -> None:
     )
 
 
+def test_coincididos_por_remitente_original_ausente_cuando_es_cero() -> None:
+    # Every pass before BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1, and
+    # every pass since where nothing matched through a forwarded message's
+    # original sender, never had anything to report here.
+    linea = linea_resumen(Contadores())
+    assert "coincididos_por_remitente_original" not in linea
+
+
+def test_coincididos_por_remitente_original_aparece_cuando_no_es_cero() -> None:
+    linea = linea_resumen(Contadores(reenviados=3, coincididos_por_remitente_original=1))
+    assert linea == (
+        "vistos=0 reenviados=3 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 coincididos_por_remitente_original=1"
+    )
+
+
 def test_marca_buzon_fallo_ausente_cuando_es_cero() -> None:
     # Every pass that measured its marker fine, and every pass before
     # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1, never had anything to report here.

@@ -8823,3 +8823,217 @@ slice merges on green without waiting for further approval, inside the standing 
 7. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (its own `permisos`
    line's `archivos_no_0600` count not distinguishing an intentionally-non-0600 file, should one ever be
    added): still not a problem today, unchanged by this slice.
+
+## BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- an ordinary source now matches a rule on a forwarded message's original sender too (2026-12-04)
+
+### Why
+
+Named by the previous slice's own census (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E`, `DECISIONS.md:8701`,
+commit `4148533`): the dedicated `reenvio` source already recovers a forwarded message's ORIGINAL (bank)
+sender via `reenvio.extraer_origen`; an ordinary source (Graph/Gmail/IMAP) had no such extraction at all --
+its own `candidato.remitente` was always the outer `From` header the provider itself reports -- so a bank
+email a person, or a mail rule, forwarded INTO one of Carlos's own connected mailboxes matched on the
+forwarder's own address, not the bank's, and a sender-based bank rule silently dropped it. That is the one
+failure that matters in Buzon: a real movement never reaching Finanzas.
+
+### What changed
+
+**`reenvio.asunto_parece_reenviado`** (`src/duna_buzon/reenvio.py`), new: `True` when a subject carries a
+common forward prefix (`Fwd:`/`FW:` English, `RV:`/`Reenviado:`/`Reenviar:` Spanish, with an optional
+bracket), at the start -- the cheap, already-known signal from `listar_mensajes` itself, no extra fetch.
+`False` for `None` or a subject with no such prefix: a forward whose client added none, or whose subject
+was edited, is a deliberate, documented gap, never a bug -- the outer sender keeps deciding for it, exactly
+as before this slice.
+
+**`sincronizar._candidato_por_remitente_original`** (`src/duna_buzon/sincronizar.py`), new: called from
+`ejecutar_pasada`'s own existing `if not coincide(candidato, reglas):` branch, ONLY when `reenvio.
+asunto_parece_reenviado(mensaje.asunto)` is `True` -- a message whose subject is plainly not a forward pays
+nothing beyond today's `omitidos_por_reglas` skip, proven by the EXISTING, unchanged
+`tests/test_sincronizar.py::test_mensaje_sin_coincidencia_se_omite_sin_leer_cuerpo_ni_adjuntos` (asserts
+zero body calls) still passing byte for byte. Fetches `proveedor.obtener_mensaje_completo(mensaje.id, [])`
+-- an EMPTY attachment list, so no attachment is EVER fetched for this check (point 3 of this slice's own
+spec) -- builds a synthetic single-part `email.message.EmailMessage` from the outer sender/subject plus
+that body (`texto.html_a_texto_con_saltos`, below), and hands it to `reenvio.extraer_origen` UNCHANGED
+(point 1 -- never a second parser): its own quoted "From: ... Subject: ..." block recovers the ORIGINAL
+sender/subject; its own fallback (no such block) returns the outer sender/subject again, which re-checking
+`coincide` on can never newly match (it already failed moments ago), so `None` is returned in both that
+case and a genuine non-match on the recovered values -- the caller keeps today's `omitidos_por_reglas`
+outcome either way. `ejecutar_pasada`'s own pre-existing generic `except Exception:` (BUZON-SIGUIENTE-
+SEGUIMIENTO-2026-12-03-D) already catches anything this raises (e.g. a corrupted subject carrying an
+embedded CR/LF, which `email.message.EmailMessage.__setitem__` itself rejects with `ValueError` --
+confirmed interactively before writing the fixture), counting it like any other message this pass could
+not turn into a postable entry (`omitidos_por_413_422`) -- never a crash, never blocking the rest of the
+pass.
+
+Point 2 of this slice's own spec, "either, not original only": a rule written for the FORWARDING mailbox
+itself (an unusual but real case -- Carlos naming his own forwarding habit in `reglas.json`) keeps matching
+on the outer sender exactly as before, since the outer check always runs first and the original-sender
+check is only ever a fallback for what it missed.
+
+**`texto.html_a_texto_con_saltos`** (`src/duna_buzon/texto.py`), new: `html_a_texto`'s own final
+`" ".join(texto.split())` collapses EVERY line break to one space -- which, run on a quoted-forward block,
+erases the very "From:"/"Subject:" LINE structure `reenvio._PATRON_BLOQUE_REENVIADO`'s own `^`/`$`-anchored
+regex depends on (confirmed interactively: the existing function flattens a forward block into one
+unmatchable line). The new function keeps a real `\n` at every block-tag boundary instead of a space, and
+only trims the HORIZONTAL whitespace within each resulting line -- `_ExtractorDeTexto` itself gained a
+`separador` parameter (default `" "`, so `html_a_texto` is byte-for-byte unchanged) rather than becoming a
+second, duplicate HTML walker. Used ONLY by `_candidato_por_remitente_original` -- the `cuerpo_texto`
+actually posted to Finanzas stays `html_a_texto`'s own single-line form, untouched.
+
+**`MensajeCompleto.es_html`** (`src/duna_buzon/graph.py`), new field, default `True`: whether `cuerpo_html`
+is actually HTML or already plain text. Found interactively, not guessed: feeding a genuinely plain-text
+body (IMAP's/Gmail's own `text/plain` leaf, which can carry a quoted block's `Banco Ejemplo
+<alertas@banco-ejemplo.com>` line verbatim, angle brackets included) through an HTML parser reads
+`<alertas@banco-ejemplo.com>` as a bogus start tag and silently drops it -- the SAME `_ExtractorDeTexto`
+every HTML-to-text conversion in this repository already uses. `GraphClient.obtener_mensaje_completo` sets
+it from Graph's own `body.contentType` (`"text"` means `False`), read off the SAME `$select=body` response
+already fetched, no extra call; `GmailClient.obtener_mensaje_completo` from the chosen leaf's own
+`tipo_mime`; `ClienteImap.obtener_mensaje_completo` from the chosen leaf's own BODYSTRUCTURE `subtipo` --
+all three already known, zero new fetches. `_candidato_por_remitente_original` is the only reader: real
+HTML goes through `html_a_texto_con_saltos`; already-plain text is used as is (only `\r\n` normalised to
+`\n`). The field defaults `True` so every existing `MensajeCompleto(...)` construction in this repository
+and its tests (`zoho.py` included, untouched by this slice) stays valid with no change.
+
+**`Contadores.coincididos_por_remitente_original`** (`src/duna_buzon/sincronizar.py`), new field, default
+`0`: a SUBSET of the pre-existing `reenviados`, never a second total -- `cli._agregar_historial`'s own
+`omitidos` sum (`src/duna_buzon/cli.py:594-600`) does not include `reenviados` at all today and gains
+nothing here either, so `historial.jsonl`'s own shape is untouched. `registro.linea_resumen` prints
+`coincididos_por_remitente_original=<n>`, only when nonzero, the same "only shown when it found something"
+rule every other optional counter in that function already follows -- the ONE place the number surfaces,
+`estado`'s own per-source line and `estado.json` (the same `linea` string written verbatim) both read it
+for free.
+
+**`README.md`**: the census table's own forwarded-sender row now reads "Fixed here" for the quoted-block
+shape; a new "How an ordinary source now recovers the original sender" section carries the mechanism and
+the measured per-pass cost; the `estado` command's own description and the open-follow-ups list are each
+updated, naming the narrower remaining gap as `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` and Zoho's own
+exclusion as `BUZON-ZOHO-REMITENTE-ORIGINAL-1`.
+
+### Per-pass cost, measured against each provider's own existing call shape (point 3 of this slice)
+
+Gmail pays nothing extra at all: `GmailClient.listar_mensajes` already fetches `format=full` for EVERY
+candidate message regardless of this slice (Gmail's own list endpoint returns only ids), caches the parsed
+result per message for the duration of that one message's processing, and `obtener_mensaje_completo(id,
+[])` is a cache hit -- confirmed by `test_gmail_mensaje_no_reenviado_se_omite_sin_llamadas_extra`, which
+asserts exactly 2 HTTP calls (one list, one `format=full`) whether or not this slice's own check runs.
+Graph pays one extra `$select=body` GET for every rule-skipped message whose subject looks forwarded, and
+-- `GraphClient` caches nothing across calls -- a SECOND `$select=body` GET for the real post that follows
+when that check actually matches. IMAP pays one extra `BODY.PEEK[<n>]` FETCH the same way, and a second one
+on a real match, for the identical reason (`ClienteImap`'s own `_cache_hojas` reuses the BODYSTRUCTURE
+parse, never the content literal). None of the three ever fetches an attachment for this check -- proven
+for IMAP by asserting no `BODY[...]`/`BODY.PEEK[...]` content fetch beyond the one combined header FETCH
+for a non-forward message, and for Graph/IMAP by the "forward of a non-bank email" tests asserting
+`reenviados == 0` with the body fetched but no attachment-shaped call ever made.
+
+### Deviations
+
+The spec named all three forward shapes `reenvio.extraer_origen` itself recognises (nested `message/rfc822`,
+quoted plain-text block, auto-forward headers). This slice covers the quoted-block shape (tier 2) and the
+auto-forward shape (tier 3, already handled with NO code change -- an auto-forward's own `From` header IS
+the bank's, so today's existing outer-sender check already matches it). The nested `message/rfc822`
+"forward as attachment" shape (tier 1) is NOT covered: recognising it per provider without ever fetching a
+real attachment's own bytes (point 3's own "never fetch attachments" line) needs a provider-specific peek
+(Graph's own item-attachment `$expand`, Gmail's own nested-payload walk, IMAP's own `MESSAGE/RFC822`
+BODYSTRUCTURE leaf) whose cost model differs enough per provider to deserve its own slice -- named below as
+`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, since building it inside this slice's own budget would have
+meant guessing at an untested shape for three different wire formats at once. Zoho (REST) gets none of this
+fix either -- this slice's own `touches:` named Graph/IMAP/Gmail tests only, and Zoho's own REST client has
+a different enough shape (`ZohoMailClient`, no `AdjuntoMetadata`/`MensajeCompleto` reuse checked here) that
+extending to it without its own fixtures would be guessing -- named below as
+`BUZON-ZOHO-REMITENTE-ORIGINAL-1`.
+
+### Tests
+
+New: `tests/test_sincronizar_remitente_original.py` (11 -- per provider: Graph (a forwarded bank email
+matched by the bank rule and posted with the ORIGINAL remitente/asunto; a non-forward omitted with zero
+body calls; a forward of a non-bank email still omitted with the body fetched once; a malformed/CRLF-
+injected forward-looking subject omitted and counted via `omitidos_por_413_422`, the other message in the
+same pass unaffected), Gmail (the same match, posted with the ORIGINAL remitente/asunto; a non-forward
+omitted with exactly the 2 calls Gmail's own listing always makes, zero extra; a forward of a non-bank
+email still omitted; the same malformed/CRLF scenario, Gmail-shaped), IMAP (the same match, against a real
+fake IMAP server, proving every content FETCH still says `BODY.PEEK[...]`, never `BODY[...]`; a non-forward
+omitted with no second content FETCH; a forward of a non-bank email still omitted with zero attachment
+FETCHes)); `tests/test_registro.py` (2 -- the new counter absent at 0, present and in the documented
+position when nonzero).
+
+The IMAP malformed-subject scenario was deliberately NOT built the same way as Graph/Gmail's: an embedded
+CR/LF cannot survive IMAP's own RFC 822 header-line wire intact (confirmed interactively -- the fake
+server's own header block round-trips it into a SEPARATE header line, silently un-corrupting the fixture),
+so that specific failure mode is Graph/Gmail-only by construction, not an IMAP gap this slice left
+untested.
+
+### Gate, measured
+
+Base floor, cited from this repository's own immediately prior ledger entry
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E`, `DECISIONS.md:8763-8772`) -- not re-measured, since the two
+commits between that entry and this slice's own branch point (`c63bba9` the ledger entry itself, `4148533`
+naming the follow-up's id) touch only `DECISIONS.md`/`README.md` (`git show --stat`, checked on both before
+citing this):
+
+    uv run pytest -q --collect-only
+    1147 tests collected
+
+    uv run pytest -q
+    1127 passed, 20 skipped in 85.31s (0:01:25)
+
+Collected and run on this slice's own final tree, before the merge:
+
+    uv run pytest -q --collect-only
+    1160 tests collected in 4.35s
+
+    uv run pytest -q
+    1140 passed, 20 skipped in 131.38s (0:02:11)
+
+Reconciled against the base floor above: 1160 - 1147 = 13 new collected, 1140 - 1127 = 13 new passed, 20 -
+20 = 0 new skipped -- matching exactly the 13 new `def test_` functions named above (11 + 2), every one
+running, 0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Branched from `main` at `4148533ed8d07a447f42244c1df6cc695bf612c5` (`git merge-base
+feat/buzon-remitente-original-fuentes-ordinarias-1 main` equalled that same sha exactly, confirmed before
+any edit, so the branch carried no other change). Slice commit
+`4be36dfc88020acb8145c59219b50c49cebb62ee` on `feat/buzon-remitente-original-fuentes-ordinarias-1`.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed:
+`Contadores.coincididos_por_remitente_original` and `MensajeCompleto.es_html` are new in-memory fields,
+neither persisted to `historial.jsonl` (deliberately, see "What changed" above); `estado.json` keeps
+carrying whatever `registro.linea_resumen` already produces, just with one more optional token. No
+cross-repo contract or DTO change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched, and the wire
+to Finanzas gains nothing (point 4 of this slice's own spec: `MetaEntrada`'s own fields are unchanged; only
+the VALUE `remitente`/`asunto` carry, for a message matched this way, differs, never the shape). No
+customer-facing bytes, for the same reasoning `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`/`-E` already
+recorded and this slice re-applies rather than re-arguing: this repository has no product, no UI and no
+customer or operator other than Carlos acting as this system's own administrator -- the new `estado`/
+`estado.json` token is an operator diagnostic, never a product surface a customer, operator-app or owner-
+app user reads inside a Duna product. All three conditions clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. **New, named here**: `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward
+   as attachment" shape, for an ordinary source (Deviations above): this slice covers the quoted-
+   plain-text-block shape only. Recognising a real nested-message attachment per provider without ever
+   fetching a real attachment's own bytes needs its own, provider-specific design (Graph's own
+   item-attachment `$expand`, Gmail's own nested-payload walk, IMAP's own `MESSAGE/RFC822` BODYSTRUCTURE
+   leaf) -- a bigger, riskier change than this slice's own budget.
+2. **New, named here**: `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of this
+   slice's own fix: its own tests were never part of this slice's `touches:`, which named Graph/IMAP/Gmail
+   only, and `ZohoMailClient`'s own shape (no `AdjuntoMetadata`/`MensajeCompleto` reuse checked here) was
+   never verified against this mechanism.
+3. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   cross-repo, outside this repository's own `touches:`.
+4. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+5. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   RULING for whoever owns `deploy/` next, untouched by this slice.
+6. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
+7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
+   diff does not touch.
+8. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+   slice).

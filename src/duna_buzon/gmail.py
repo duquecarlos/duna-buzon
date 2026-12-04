@@ -514,6 +514,11 @@ class GmailClient:
             candidatos_cuerpo[0] if candidatos_cuerpo else None
         )
         cuerpo_html = (elegido.datos or b"").decode("utf-8", errors="replace") if elegido else ""
+        # `elegido` is the chosen body leaf's OWN MIME type -- `text/html`
+        # preferred, `text/plain` only when there is no HTML leaf at all
+        # (see `elegido`'s own selection above). `MensajeCompleto.es_html`'s
+        # own docstring names the one reader this feeds.
+        es_html = elegido.tipo_mime == "text/html" if elegido is not None else True
 
         # BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- keyed by `id_adjunto`, real or
         # the synthetic one `_mensaje_completo_crudo` already gave an
@@ -545,4 +550,4 @@ class GmailClient:
                 )
             )
 
-        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos))
+        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos), es_html=es_html)

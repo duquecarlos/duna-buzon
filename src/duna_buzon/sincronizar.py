@@ -26,6 +26,7 @@ them regardless of its value.
 from __future__ import annotations
 
 import datetime
+import email.message
 from dataclasses import dataclass, field
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
@@ -36,7 +37,7 @@ from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, trun
 from duna_buzon.proveedor import Proveedor
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
-from duna_buzon.texto import html_a_texto
+from duna_buzon.texto import html_a_texto, html_a_texto_con_saltos
 
 
 def _motivo_finanzas(resultado: ResultadoEnvio) -> str:
@@ -82,6 +83,15 @@ class Contadores:
     # object stays in `pendientes/` for the next pass. Always 0 for every
     # other source kind.
     omitidos_por_confirmar: int = 0
+    # BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- a SUBSET of
+    # `reenviados` (never a second total): how many of those were matched
+    # not on the message's own outer sender/subject (`listar_mensajes`'s
+    # own fields), but on the ORIGINAL sender/subject recovered from a
+    # forwarded message's own body (`reenvio.extraer_origen`, reused
+    # unchanged). Lets an operator see this path actually firing, never a
+    # sender or a subject -- a count only, same as every other counter
+    # here.
+    coincididos_por_remitente_original: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,6 +117,68 @@ class ResultadoPasada:
             or self.detenida_por_error_transitorio
             or self.detenida_por_rechazo_permanente
         )
+
+
+def _candidato_por_remitente_original(
+    proveedor: Proveedor, mensaje: MensajeResumen, candidato: MensajeCandidato, reglas: Reglas
+) -> MensajeCandidato | None:
+    """`candidato` already failed `coincide` on `mensaje`'s own OUTER
+    sender/subject, from an ORDINARY source (Graph/Gmail/IMAP) -- never the
+    dedicated `reenvio` source, which already runs `reenvio.extraer_origen`
+    over a real `.eml`. Called ONLY when the subject already looks
+    forwarded (`reenvio.asunto_parece_reenviado`, the caller's own cheap
+    gate) -- a message a provider's listing already shows is NOT a forward
+    costs nothing beyond today's `omitidos_por_reglas` skip.
+
+    Fetches ONLY this message's own body: `proveedor.obtener_mensaje_
+    completo` called with an EMPTY attachment list, so no attachment is
+    ever fetched for this check (point 3 of this slice's own spec) --
+    `texto.html_a_texto_con_saltos` turns it into plain text WITHOUT
+    collapsing it to one line, unlike the `html_a_texto` a matched message
+    is actually posted with: the quoted-block regex below needs real line
+    breaks. A synthetic single-part message is built from
+    the OUTER sender/subject plus that body text and handed to `reenvio.
+    extraer_origen` (never a second parser) -- its own tier 2 (a quoted
+    "From: ... Subject: ..." block) recovers the ORIGINAL sender/subject
+    when the body carries one; its own tier 3 fallback (no such block)
+    returns the outer sender/subject unchanged, which can never newly
+    match here (it already failed `coincide` moments ago) -- `None` in
+    both that case and a genuine non-match on the recovered values; the
+    nested-message-attachment shape (tier 1) is a named follow-up, never
+    attempted here, since recognising it without ever fetching a real
+    attachment's own bytes needs a provider-specific peek this slice does
+    not build. Attachment NAMES stay the real outer message's own (never
+    reconstructed from the body), exactly like `reenvio.py`'s own tier 2
+    already keeps the outer message's real attachments."""
+    from duna_buzon import reenvio
+
+    completo = proveedor.obtener_mensaje_completo(mensaje.id, [])
+    if not completo.cuerpo_html:
+        cuerpo_texto = ""
+    elif completo.es_html:
+        cuerpo_texto = html_a_texto_con_saltos(completo.cuerpo_html)
+    else:
+        # Already plain text (a genuine `text/plain` leaf IMAP/Gmail
+        # chose) -- never run through an HTML parser, which would read a
+        # bank's own `<address@banco.com>` as a bogus tag and drop it.
+        cuerpo_texto = completo.cuerpo_html.replace("\r\n", "\n")
+
+    sintetico = email.message.EmailMessage()
+    if mensaje.remitente:
+        sintetico["From"] = mensaje.remitente
+    if mensaje.asunto is not None:
+        sintetico["Subject"] = mensaje.asunto
+    sintetico.set_content(cuerpo_texto)
+
+    origen = reenvio.extraer_origen(sintetico.as_bytes(), clave_objeto=mensaje.internet_message_id)
+    candidato_original = MensajeCandidato(
+        remitente=origen.remitente,
+        asunto=origen.asunto,
+        nombres_adjuntos=candidato.nombres_adjuntos,
+    )
+    if not coincide(candidato_original, reglas):
+        return None
+    return candidato_original
 
 
 def ejecutar_pasada(
@@ -179,15 +251,36 @@ def ejecutar_pasada(
                     asunto=mensaje.asunto,
                     nombres_adjuntos=nombres_adjuntos,
                 )
+                remitente_entrada = mensaje.remitente
+                asunto_entrada = mensaje.asunto
+
                 if not coincide(candidato, reglas):
-                    contadores.omitidos_por_reglas += 1
-                    if parece_financiero_sin_coincidir(candidato):
-                        contadores.omitidos_por_reglas_con_adjunto_financiero += 1
-                    _avanzar(mensaje)
-                    continue
+                    # BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- the
+                    # outer sender/subject never matched a rule; before
+                    # giving up, see if the ORIGINAL (bank) sender inside a
+                    # forwarded message's own body would have -- gated by
+                    # `asunto_parece_reenviado` so a message that is plainly
+                    # not a forward pays nothing extra (no body fetch) and
+                    # behaves byte for byte as it did before this slice.
+                    from duna_buzon import reenvio
+
+                    candidato_original = (
+                        _candidato_por_remitente_original(proveedor, mensaje, candidato, reglas)
+                        if reenvio.asunto_parece_reenviado(mensaje.asunto)
+                        else None
+                    )
+                    if candidato_original is None:
+                        contadores.omitidos_por_reglas += 1
+                        if parece_financiero_sin_coincidir(candidato):
+                            contadores.omitidos_por_reglas_con_adjunto_financiero += 1
+                        _avanzar(mensaje)
+                        continue
+                    contadores.coincididos_por_remitente_original += 1
+                    remitente_entrada = candidato_original.remitente
+                    asunto_entrada = candidato_original.asunto
 
                 if excede_limites_no_truncables(
-                    id_externo=mensaje.internet_message_id, remitente=mensaje.remitente
+                    id_externo=mensaje.internet_message_id, remitente=remitente_entrada
                 ):
                     contadores.omitidos_por_413_422 += 1
                     _avanzar(mensaje)
@@ -195,12 +288,12 @@ def ejecutar_pasada(
 
                 completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
                 cuerpo_texto = html_a_texto(completo.cuerpo_html) if completo.cuerpo_html else None
-                asunto = truncar_asunto(mensaje.asunto) if mensaje.asunto is not None else None
+                asunto = truncar_asunto(asunto_entrada) if asunto_entrada is not None else None
 
                 meta = MetaEntrada(
                     fuente=FUENTE_CORREO,
                     id_externo=mensaje.internet_message_id,
-                    remitente=mensaje.remitente,
+                    remitente=remitente_entrada,
                     asunto=asunto,
                     recibido_en=mensaje.recibido_en,
                     cuerpo_texto=cuerpo_texto,
