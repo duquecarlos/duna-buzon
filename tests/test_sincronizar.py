@@ -124,8 +124,13 @@ def _config_finanzas(tmp_path) -> Config:
     )
 
 
-def _cliente_finanzas(tmp_path, handler) -> FinanzasClient:
-    return FinanzasClient(_config_finanzas(tmp_path), transport=httpx.MockTransport(handler))
+def _cliente_finanzas(tmp_path, handler, *, dormir=lambda segundos: None) -> FinanzasClient:
+    # `dormir` defaults to a no-op so a test simulating a persistent
+    # transient failure never actually sleeps through the in-pass retry
+    # backoff (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R).
+    return FinanzasClient(
+        _config_finanzas(tmp_path), transport=httpx.MockTransport(handler), dormir=dormir
+    )
 
 
 _CURSOR_INICIAL = datetime.datetime(2026, 2, 1, tzinfo=datetime.UTC)
@@ -1421,18 +1426,22 @@ def test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitori
     # store here, shared across BOTH simulated passes below, keyed on
     # `recibido_en` (unique per message in this test) read back off the
     # SAME multipart body `_meta_json_desde_multipart` already parses
-    # elsewhere in this file. `m-viejo`'s own entry 503s exactly once, the
-    # transient failure this test forces; every other call -- including the
-    # SAME entry retried on restart -- succeeds, reporting `duplicada=True`
-    # only for a `recibido_en` already stored.
+    # elsewhere in this file. `m-viejo`'s own entry 503s for `_INTENTOS_
+    # FINANZAS` calls in a row -- EXHAUSTING `finanzas.py`'s own in-pass
+    # retry budget (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R), the genuinely
+    # transient failure this test forces, never a single blip the client
+    # would already have recovered from on its own -- then succeeds on
+    # every call after that, including the SAME entry retried on restart,
+    # reporting `duplicada=True` only for a `recibido_en` already stored.
     almacenados: set[str] = set()
-    fallo_ya_forzado = {"viejo": False}
+    fallos_viejo = {"n": 0}
+    _INTENTOS_FINANZAS = 3  # 1 + `finanzas._REINTENTOS_MAXIMOS` (2)
 
     def finanzas_real_simulada(request: httpx.Request) -> httpx.Response:
         meta = _meta_json_desde_multipart(request.read())
         clave = meta["recibido_en"]
-        if clave == recibido_viejo.isoformat() and not fallo_ya_forzado["viejo"]:
-            fallo_ya_forzado["viejo"] = True
+        if clave == recibido_viejo.isoformat() and fallos_viejo["n"] < _INTENTOS_FINANZAS:
+            fallos_viejo["n"] += 1
             return httpx.Response(503, text="no file store")
         # `finanzas.py`'s own `enviar_entrada`: 200 means `duplicated`, 201
         # means `forwarded` -- the HTTP STATUS decides, never a body field.

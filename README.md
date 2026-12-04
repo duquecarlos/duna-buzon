@@ -52,7 +52,12 @@ attachment that made it a receipt silently gone on Finanzas' own side and nothin
 fixed and counted (`adjuntos_omitidos_por_finanzas`) by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N.
 `carpetas-graph <id>`'s own Junk Email row reported only a running total (`total_junk`), never the actual
 Microsoft twin of the IMAP report's own 7-day ARRIVAL count the way `carpetas <id>` already had --
-now fixed, with `ultimos_7_dias`, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Q. See
+now fixed, with `ultimos_7_dias`, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Q. A fresh look at what happens
+when Finanzas itself is down or slow found the POST to it had no in-pass retry at all, unlike Graph's own LIST
+call -- one momentary blip (one dropped packet, one slow GC pause) stopped a source's whole pass, every time,
+even though the very next attempt would very likely have succeeded; `enviar_entrada` now retries that same
+transient class in-pass, with Graph's own retry budget and backoff, before this still stops the pass exactly as
+before, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R. See
 `CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md`
 for the operator steps.
 
@@ -233,7 +238,18 @@ The commands:
   always has (BUZON-GRAPH-TIMEOUT-1, widened to the whole 5xx transient class by BUZON-GRAPH-502-1). If the LIST
   call keeps failing even after that, BUZON-GRAPH-502-1 retries the same page once at `$top=10`, then once more at
   `$top=1`, before finally giving up -- the same messages, in the same order, just fewer per page; see "When Graph
-  can't list the whole mailbox" below.
+  can't list the whole mailbox" below. The POST to Finanzas itself gets the identical in-pass retry now too
+  (`finanzas.FinanzasClient.enviar_entrada`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R): a transport failure, a
+  timeout, 408, 429 or any 5xx from Finanzas is retried up to twice, same backoff, same `Retry-After` honouring,
+  before this pass stops exactly as it always has (cursor unmoved, stop reason recorded, service exits non-zero) --
+  a single momentary blip no longer throws away the rest of a source's backlog for a whole 10-minute cycle. Safe to
+  resend: the attachments posted are already plain bytes, never a stream a first attempt could exhaust, and a retry
+  Finanzas already processed the first time (the response was lost, not the request) comes back `200 duplicated` --
+  the same `id_externo` dedup this connector already relies on for the cuenta/local overlap (see "The same real
+  mailbox can be configured TWICE at once" above) -- never a second stored entry. A source stuck on the SAME
+  message failing this way on every pass (as opposed to a one-off blip a retry already clears) still has no
+  dedicated `ALERTA` of its own -- unlike an auth failure or a permanent rejection, it is visible only in
+  `historial.jsonl`'s own `errors` field and in the exit code, a named follow-up below, not built by this slice.
 - `estado [--pasadas <n>]` -- prints every source's own cursor and last-pass counts, when that pass finished,
   how many Graph retries it used, and -- for a Microsoft source -- the `$top` it was last using.
   `omitidos_por_error_proveedor` also appears, but only when not zero: how many folders, messages or LIST
