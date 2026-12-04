@@ -97,11 +97,11 @@ sudo visudo -c
 ```
 sudo -n /usr/local/sbin/duna-deploy-buzon status
 sudo -n /usr/local/sbin/duna-deploy-buzon deploy [--dry-run]
-sudo -n /usr/local/sbin/duna-deploy-buzon entrar [<id>]
-sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script
+sudo -n /usr/local/sbin/duna-deploy-buzon entrar [<id>] [--dry-run]
+sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script [--dry-run]
 sudo -n /usr/local/sbin/duna-deploy-buzon carpetas <id>
-sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>...
-sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> --todas
+sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>... [--dry-run]
+sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> --todas [--dry-run]
 sudo -n /usr/local/sbin/duna-deploy-buzon registros <unidad> [n]
 sudo -n /usr/local/sbin/duna-deploy-buzon rebobinar-cursor <id> <fecha ISO> [--aplicar]
 sudo -n /usr/local/sbin/duna-deploy-buzon reglas-ver <fuente>
@@ -109,7 +109,23 @@ sudo -n /usr/local/sbin/duna-deploy-buzon reglas <fuente> [--aplicar]
 sudo -n /usr/local/sbin/duna-deploy-buzon env-tiene <clave>
 sudo -n /usr/local/sbin/duna-deploy-buzon env-set <clave> <valor> [--aplicar]
 sudo -n /usr/local/sbin/duna-deploy-buzon alertas
+sudo -n /usr/local/sbin/duna-deploy-buzon help | --help | -h
+sudo -n /usr/local/sbin/duna-deploy-buzon <verbo> --help | <verbo> -h
 ```
+
+### Help, preview, and unknown flags (`BUZON-WRAPPER-AYUDA-SEGURA-1`)
+
+`help`, `--help`, `-h` (bare, or after any verb, anywhere in that verb's own arguments) always print
+usage and exit 0 WITHOUT acting -- root or not, before anything else, including `deploy`'s own
+autoactualizar. Every verb that changes anything either already previewed by default
+(`rebobinar-cursor`/`reglas`/`env-set`: no flag means preview, `--aplicar` writes) or now has its own
+`--dry-run`: `rollback-script`, `fijar-carpetas` (both forms), and `entrar` (it writes the token
+cache) -- `deploy` already had one. `rollback-script` with NO flag still acts, exactly as before, but
+now prints the one line naming what it is about to restore FIRST, before touching anything; `--dry-run`
+prints that same line and changes nothing. A flag this script does not recognize refuses with usage (a
+non-zero exit) -- it is never read as data and never acted on, closing the same trap Lugares' own
+`rollback-script` closed there (`LUGARES-ROLLBACK-SCRIPT-AYUDA-1.G`): a bare `rollback-script`,
+`fijar-carpetas`, and `entrar` each used to act on every call with no way to preview first.
 
 `status` is read-only: the owner's own `git` HEAD, `duna-buzon.timer`'s `systemctl is-active`,
 `duna-buzon.service`'s `systemctl is-active` (automatically followed by its own last 30 redacted
@@ -127,9 +143,12 @@ one subcommand for CARLOS HIMSELF, run directly in his own SSH terminal (never t
 session): it signs in interactively and prints Microsoft's own device-code URL to that terminal. `<id>` is
 optional while exactly one source is configured (`BUZON-ENTRAR-FUENTE-1`) -- the moment a second source
 exists, name the one to sign in: `sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos`, which
-forwards straight to `python -m duna_buzon entrar --fuente hotmail-carlos`.
+forwards straight to `python -m duna_buzon entrar --fuente hotmail-carlos`. `entrar` writes the token
+cache, so it also takes `--dry-run` (see "Help, preview, and unknown flags" above).
 `rollback-script` restores this entry script and its sudoers fragment from the `.prev` copies
-autoactualizar kept, undoing its most recent install. `carpetas <id>` and `fijar-carpetas <id> ...` are
+autoactualizar kept, undoing its most recent install -- it still acts with no flag, but prints what it
+is about to restore first; `--dry-run` prints that same line and changes nothing. `carpetas <id>` and
+`fijar-carpetas <id> ...` (the second also taking `--dry-run`) are
 `BUZON-CARPETAS-MICROSOFT-CLI-1`'s operator tooling over an existing source's `carpetas` setting -- see
 "Choosing and setting `carpetas`" below. `registros <unidad> [n]` is read-only: see "Reading a unit's
 own log (`registros`)" below. `rebobinar-cursor <id> <fecha> [--aplicar]` rewinds one source's own

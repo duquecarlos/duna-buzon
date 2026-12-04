@@ -7,11 +7,11 @@
 #
 #   sudo -n /usr/local/sbin/duna-deploy-buzon status
 #   sudo -n /usr/local/sbin/duna-deploy-buzon deploy [--dry-run]
-#   sudo -n /usr/local/sbin/duna-deploy-buzon entrar [<id>]
-#   sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script
+#   sudo -n /usr/local/sbin/duna-deploy-buzon entrar [<id>] [--dry-run]
+#   sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script [--dry-run]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon carpetas <id>
-#   sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>...
-#   sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> --todas
+#   sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>... [--dry-run]
+#   sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> --todas [--dry-run]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon registros <unidad> [n]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon rebobinar-cursor <id> <fecha> [--aplicar]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon reglas-ver <fuente>
@@ -19,6 +19,8 @@
 #   sudo -n /usr/local/sbin/duna-deploy-buzon env-tiene <CLAVE>
 #   sudo -n /usr/local/sbin/duna-deploy-buzon env-set <CLAVE> <VALOR> [--aplicar]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon alertas
+#   sudo -n /usr/local/sbin/duna-deploy-buzon help | --help | -h
+#   sudo -n /usr/local/sbin/duna-deploy-buzon <verbo> --help | <verbo> -h
 #
 # BUZON-ALERTA-AUTH-1 / BUZON-ALERTA-SILENCIO-1 -- `alertas` is read-only:
 # it just runs `python -m duna_buzon alertas --json`, as `duna`, the same
@@ -128,10 +130,26 @@
 # (deploy/host/README.md's "Update" section) -- autoactualizar only takes
 # over from the second `deploy` onward.
 #
+# BUZON-WRAPPER-AYUDA-SEGURA-1 -- `help`/`--help`/`-h` (bare, or after any
+# verb, anywhere in that verb's own arguments) always prints usage and
+# exits 0 WITHOUT acting, whether or not the caller is root, checked before
+# anything else in parse_args runs -- the same rule Lugares already runs
+# live (LUGARES-ROLLBACK-SCRIPT-AYUDA-1.G), closing the same trap here: a
+# bare `rollback-script`, `fijar-carpetas`, and `entrar` (it writes the
+# token cache) each act on every call with no way to preview first. Every
+# verb that changes anything now either already previewed by default
+# (`rebobinar-cursor`/`reglas`/`env-set`, unchanged: no flag means preview,
+# `--aplicar` writes) or gains its own `--dry-run` here: `rollback-script`,
+# `fijar-carpetas` (both forms), and `entrar` -- `deploy` already had one.
+# `rollback-script` with no flag still acts, but prints what it is about to
+# restore FIRST, before touching anything; `--dry-run` prints the same line
+# and changes nothing. A flag this script does not recognize refuses with
+# usage (a non-zero exit), never by guessing and acting on it.
+#
 # Every path below is a CONSTANT, never taken from argv or the environment:
-# the only things argv may select are the four subcommands, --dry-run, and
+# every subcommand this script accepts, --dry-run/--aplicar, --help/-h, and
 # --internal-reexec (set only by autoactualizar's own re-exec, never meant
-# to be typed by a caller).
+# to be typed by a caller) are the only things argv may select.
 set -Eeuo pipefail
 
 # Fixed PATH, independent of the caller's shell -- this script trusts no
@@ -199,12 +217,46 @@ DENYLIST_SECRETO_RE='(TOKEN|SECRET|PASSWORD|CLAVE|_KEY|CIFRADO|CLIENT_ID|DSN|PRI
 LIMITE_REGLAS_BYTES=65536
 
 usage() {
-    echo "usage: duna-deploy-buzon {status|deploy [--dry-run]|entrar [<id>]|rollback-script|" \
-        "carpetas <id>|fijar-carpetas <id> <carpeta>...|fijar-carpetas <id> --todas|" \
-        "registros <unidad> [n]|rebobinar-cursor <id> <fecha> [--aplicar]|" \
-        "reglas-ver <fuente>|reglas <fuente> [--aplicar]|" \
-        "env-tiene <clave>|env-set <clave> <valor> [--aplicar]|alertas}" >&2
+    _texto_uso >&2
     exit 2
+}
+
+# The one usage/help text, shared by `usage` above (stderr, exit 2 -- a
+# real argument error) and `mostrar_ayuda` below (stdout, exit 0 --
+# `help`/`--help`/`-h`, bare or after any verb): every verb, its own
+# flags, and whether it is READ-ONLY or CHANGES THINGS
+# (BUZON-WRAPPER-AYUDA-SEGURA-1). `printf`, not the external concatenation
+# coreutils command this script is checked elsewhere to never invoke at
+# all (test_los_archivos_de_entorno_nunca_se_leen_con_cat).
+_texto_uso() {
+    printf '%s\n' \
+        'usage: duna-deploy-buzon <verbo> [opciones]' \
+        '' \
+        'READ-ONLY (never writes, never restarts, never installs anything):' \
+        '  status' \
+        '  registros <unidad> [n]' \
+        '  carpetas <id>' \
+        '  reglas-ver <fuente>' \
+        '  env-tiene <clave>' \
+        '  alertas' \
+        '' \
+        'CHANGES THINGS (no flag means preview, unless noted -- see each one):' \
+        '  deploy [--dry-run]' \
+        '  entrar [<id>] [--dry-run]                      (writes the token cache)' \
+        '  rollback-script [--dry-run]                    (acts even with no flag; prints what it restores first)' \
+        '  fijar-carpetas <id> <carpeta>... [--dry-run]' \
+        '  fijar-carpetas <id> --todas [--dry-run]' \
+        '  rebobinar-cursor <id> <fecha ISO> [--aplicar]  (no flag = preview)' \
+        '  reglas <fuente> [--aplicar]                    (no flag = preview)' \
+        '  env-set <clave> <valor> [--aplicar]            (no flag = preview)' \
+        '' \
+        'help | --help | -h              show this and exit 0, never acting' \
+        '<verbo> --help | <verbo> -h     show this and exit 0, never acting'
+}
+
+mostrar_ayuda() {
+    _texto_uso
+    exit 0
 }
 
 # -- argument shape, checked BEFORE the EUID refusal, so a usage mistake is
@@ -213,8 +265,30 @@ parse_args() {
     if [[ $# -lt 1 ]]; then
         usage
     fi
+
+    # `help`/`--help`/`-h` as the very first argument -- prints usage and
+    # exits 0, root or not, before SUBCOMMAND is even read.
+    case "$1" in
+        help | --help | -h)
+            mostrar_ayuda
+            ;;
+    esac
+
     SUBCOMMAND="$1"
     shift
+
+    # `<verbo> --help`/`-h`, anywhere in that verb's own arguments -- same
+    # guarantee, for EVERY verb, checked before any shape or business-logic
+    # check below (BUZON-WRAPPER-AYUDA-SEGURA-1).
+    local _arg_ayuda
+    for _arg_ayuda in "$@"; do
+        case "$_arg_ayuda" in
+            --help | -h)
+                mostrar_ayuda
+                ;;
+        esac
+    done
+
     DRY_RUN=0
     # --internal-reexec is set only by autoactualizar's own re-exec of this
     # same script, never meant to be typed by a caller -- it just tells THIS
@@ -238,15 +312,35 @@ parse_args() {
     ENV_SET_VALOR=""
     ENV_SET_APLICAR=0
     case "$SUBCOMMAND" in
-        status | rollback-script | alertas)
+        status | alertas)
             [[ $# -eq 0 ]] || usage
             ;;
-        entrar)
-            [[ $# -eq 0 || $# -eq 1 ]] || usage
-            if [[ $# -eq 1 ]]; then
-                ENTRAR_ID="$1"
-                [[ "$ENTRAR_ID" =~ $ID_FUENTE_RE ]] || usage
+        rollback-script)
+            if [[ $# -eq 1 && "$1" == "--dry-run" ]]; then
+                DRY_RUN=1
+            elif [[ $# -ne 0 ]]; then
+                usage
             fi
+            ;;
+        entrar)
+            [[ $# -le 2 ]] || usage
+            local entrada_arg
+            for entrada_arg in "$@"; do
+                case "$entrada_arg" in
+                    --dry-run)
+                        [[ "$DRY_RUN" -eq 0 ]] || usage
+                        DRY_RUN=1
+                        ;;
+                    --*)
+                        usage
+                        ;;
+                    *)
+                        [[ -z "$ENTRAR_ID" ]] || usage
+                        ENTRAR_ID="$entrada_arg"
+                        [[ "$ENTRAR_ID" =~ $ID_FUENTE_RE ]] || usage
+                        ;;
+                esac
+            done
             ;;
         deploy)
             local arg
@@ -278,16 +372,28 @@ parse_args() {
             FIJAR_ID="$1"
             [[ "$FIJAR_ID" =~ $ID_FUENTE_RE ]] || usage
             shift
+            # A trailing --dry-run is stripped BEFORE the rest is read as
+            # --todas or a folder list, so it is never matched against
+            # $CARPETA_RE as if it were a literal folder name. "${!#}" is
+            # the value of the LAST positional parameter -- portable,
+            # unlike the ${@: -1} slice form.
+            if [[ $# -ge 1 && "${!#}" == "--dry-run" ]]; then
+                DRY_RUN=1
+                set -- "${@:1:$#-1}"
+            fi
+            [[ $# -ge 1 ]] || usage
             if [[ $# -eq 1 && "$1" == "--todas" ]]; then
                 FIJAR_TODAS=1
             else
                 local carpeta
                 for carpeta in "$@"; do
                     # "--todas" alongside other arguments is the ambiguous
-                    # shape (remove everything AND keep some folder?) --
-                    # refused by name, never read as a literal folder
-                    # named "--todas" just because it fits $CARPETA_RE.
-                    [[ "$carpeta" != "--todas" ]] || usage
+                    # shape (remove everything AND keep some folder?), and
+                    # any OTHER "--something" is an unrecognized flag, not
+                    # a folder name -- both refused by name here, never
+                    # read as literal data just because they fit
+                    # $CARPETA_RE.
+                    [[ "$carpeta" != --* ]] || usage
                     [[ "$carpeta" =~ $CARPETA_RE ]] || usage
                     FIJAR_CARPETAS+=("$carpeta")
                 done
@@ -1046,8 +1152,8 @@ cmd_carpetas() {
 # `python -m duna_buzon fijar-carpetas` itself validates the id and the
 # provider and writes `fuente.json` atomically.
 cmd_fijar_carpetas() {
-    local id="$1" todas="$2"
-    shift 2
+    local id="$1" todas="$2" dry_run="$3"
+    shift 3
     local -a comando=("$REPO/.venv/bin/python" "-m" "duna_buzon" "fijar-carpetas" "$id")
     if [[ "$todas" == "1" ]]; then
         comando+=("--todas")
@@ -1056,6 +1162,10 @@ cmd_fijar_carpetas() {
         for carpeta in "$@"; do
             comando+=("--carpeta" "$carpeta")
         done
+    fi
+    if [[ "$dry_run" == "1" ]]; then
+        echo "+ systemd-run --pipe --quiet --wait --uid=duna --gid=duna --property=EnvironmentFile=$ENV_CLIENTE --property=EnvironmentFile=$ENV_TOKEN --property=WorkingDirectory=$REPO -- ${comando[*]}"
+        return 0
     fi
     systemd-run --pipe --quiet --wait --uid=duna --gid=duna \
         --property="EnvironmentFile=$ENV_CLIENTE" --property="EnvironmentFile=$ENV_TOKEN" \
@@ -1097,7 +1207,16 @@ cmd_rebobinar_cursor() {
 # Finanzas token. Refuses, before any of that, if `deploy` has never created
 # the venv.
 cmd_entrar() {
-    local id="$1"
+    local id="$1" dry_run="$2"
+    if [[ "$dry_run" == "1" ]]; then
+        if [[ -n "$id" ]]; then
+            echo "+ runuser -u duna -- sign in interactively for fuente=$id (writes the token cache; env via fd 3/4)"
+        else
+            echo "+ runuser -u duna -- sign in interactively (writes the token cache; env via fd 3/4)"
+        fi
+        return 0
+    fi
+
     if [[ ! -x "$REPO/.venv/bin/python" ]]; then
         echo "duna-deploy-buzon: refusing: run \`duna-deploy-buzon deploy\` first" >&2
         exit 1
@@ -1126,20 +1245,36 @@ cmd_entrar() {
 # no-op left by autoactualizar never happening yet (no `.prev` copy at all)
 # is refused by name, not silently treated as success.
 cmd_rollback_script() {
+    local dry_run="$1"
     local restaurado=0
+    [[ -f "$ENTRY_PREV" ]] && restaurado=1
+    [[ -f "$SUDOERS_PREV" ]] && restaurado=1
+    if [[ "$restaurado" -eq 0 ]]; then
+        echo "duna-deploy-buzon: refusing: no previous copy found to roll back to" >&2
+        exit 1
+    fi
+
+    # Names what this call restores BEFORE touching anything -- with no
+    # flag or with --dry-run alike; --dry-run stops here and changes
+    # nothing (BUZON-WRAPPER-AYUDA-SEGURA-1).
+    if [[ -f "$ENTRY_PREV" ]]; then
+        echo "duna-deploy-buzon: rollback-script would restore $ENTRY_INSTALADO from $ENTRY_PREV"
+    fi
+    if [[ -f "$SUDOERS_PREV" ]]; then
+        echo "duna-deploy-buzon: rollback-script would restore $SUDOERS_INSTALADO from $SUDOERS_PREV"
+    fi
+
+    if [[ "$dry_run" == "1" ]]; then
+        return 0
+    fi
+
     if [[ -f "$ENTRY_PREV" ]]; then
         install -o root -g root -m 0755 "$ENTRY_PREV" "$ENTRY_INSTALADO"
         echo "duna-deploy-buzon: restored $ENTRY_INSTALADO from $ENTRY_PREV"
-        restaurado=1
     fi
     if [[ -f "$SUDOERS_PREV" ]]; then
         install -o root -g root -m 0440 "$SUDOERS_PREV" "$SUDOERS_INSTALADO"
         echo "duna-deploy-buzon: restored $SUDOERS_INSTALADO from $SUDOERS_PREV"
-        restaurado=1
-    fi
-    if [[ "$restaurado" -eq 0 ]]; then
-        echo "duna-deploy-buzon: refusing: no previous copy found to roll back to" >&2
-        exit 1
     fi
 }
 
@@ -1148,10 +1283,10 @@ dispatch() {
     case "$subcommand" in
         status) cmd_status "$dry_run" ;;
         deploy) cmd_deploy "$dry_run" "$reexec" ;;
-        entrar) cmd_entrar "$ENTRAR_ID" ;;
-        rollback-script) cmd_rollback_script ;;
+        entrar) cmd_entrar "$ENTRAR_ID" "$dry_run" ;;
+        rollback-script) cmd_rollback_script "$dry_run" ;;
         carpetas) cmd_carpetas "$CARPETA_ID" ;;
-        fijar-carpetas) cmd_fijar_carpetas "$FIJAR_ID" "$FIJAR_TODAS" "${FIJAR_CARPETAS[@]+"${FIJAR_CARPETAS[@]}"}" ;;
+        fijar-carpetas) cmd_fijar_carpetas "$FIJAR_ID" "$FIJAR_TODAS" "$dry_run" "${FIJAR_CARPETAS[@]+"${FIJAR_CARPETAS[@]}"}" ;;
         registros) cmd_registros "$REGISTROS_UNIDAD" "$REGISTROS_N" ;;
         rebobinar-cursor) cmd_rebobinar_cursor "$REBOBINAR_ID" "$REBOBINAR_FECHA" "$REBOBINAR_APLICAR" ;;
         reglas-ver) cmd_reglas_ver "$REGLAS_VER_ID" ;;

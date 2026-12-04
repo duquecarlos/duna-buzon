@@ -1548,3 +1548,266 @@ def test_fragmento_sudoers_no_necesita_cambio_para_alertas() -> None:
     lineas = contenido.splitlines()
     assert len(lineas) == 1
     assert lineas[0] == "carlos ALL=(root) NOPASSWD: /usr/local/sbin/duna-deploy-buzon"
+
+
+# ---------------------------------------------------------------------------
+# BUZON-WRAPPER-AYUDA-SEGURA-1 -- `help`/`--help`/`-h` never act, a
+# `--dry-run` on every verb that changes anything, `rollback-script` names
+# what it restores before acting even with no flag, and an unknown flag
+# refuses instead of being silently read as data.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bandera", ["help", "--help", "-h"])
+def test_ayuda_de_nivel_superior_no_actua(bandera: str) -> None:
+    # Works even though this test process is not root -- help is checked
+    # before require_root, root or not.
+    resultado = _run(bandera)
+    assert resultado.returncode == 0, resultado.stderr
+    assert resultado.stderr == ""
+    assert "usage" in resultado.stdout.lower()
+
+
+@pytest.mark.parametrize(
+    "verbo",
+    [
+        "status",
+        "deploy",
+        "entrar",
+        "rollback-script",
+        "carpetas",
+        "fijar-carpetas",
+        "registros",
+        "rebobinar-cursor",
+        "reglas-ver",
+        "reglas",
+        "env-tiene",
+        "env-set",
+        "alertas",
+    ],
+)
+@pytest.mark.parametrize("bandera", ["--help", "-h"])
+def test_ayuda_por_verbo_no_actua_ni_requiere_otros_argumentos(verbo: str, bandera: str) -> None:
+    # No other argument this verb would otherwise require is given here --
+    # proving --help/-h is checked before any shape or business-logic
+    # check, for EVERY verb, root or not.
+    resultado = _run(verbo, bandera)
+    assert resultado.returncode == 0, resultado.stderr
+    assert resultado.stderr == ""
+    assert "usage" in resultado.stdout.lower()
+
+
+def test_ayuda_de_nivel_superior_se_verifica_antes_de_leer_subcommand() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("parse_args() {") : contenido.index('SUBCOMMAND="$1"')]
+    assert "mostrar_ayuda" in bloque
+
+
+def test_ayuda_por_verbo_se_verifica_antes_del_case_de_subcomandos() -> None:
+    contenido = _contenido()
+    bloque_parse = contenido[contenido.index("parse_args() {") : contenido.index('case "$SUBCOMMAND" in')]
+    # The top-level intercept and the per-verb scan each call mostrar_ayuda
+    # once, both before the big subcommand case statement.
+    assert bloque_parse.count("mostrar_ayuda") >= 2
+
+
+def test_texto_uso_es_compartido_por_usage_y_mostrar_ayuda() -> None:
+    contenido = _contenido()
+    assert "_texto_uso() {" in contenido
+    assert "usage() {" in contenido
+    assert "mostrar_ayuda() {" in contenido
+
+    indice_usage = contenido.index("usage() {")
+    bloque_usage = contenido[indice_usage : contenido.index("}", indice_usage) + 1]
+    assert "_texto_uso" in bloque_usage
+    assert "exit 2" in bloque_usage
+
+    indice_ayuda = contenido.index("mostrar_ayuda() {")
+    bloque_ayuda = contenido[indice_ayuda : contenido.index("}", indice_ayuda) + 1]
+    assert "_texto_uso" in bloque_ayuda
+    assert "exit 0" in bloque_ayuda
+
+
+def test_texto_de_ayuda_marca_solo_lectura_y_cambia_algo() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("_texto_uso() {") : contenido.index("mostrar_ayuda() {")]
+    assert "READ-ONLY" in bloque
+    assert "CHANGES THINGS" in bloque
+    for verbo_ro in (
+        "status",
+        "registros <unidad>",
+        "carpetas <id>",
+        "reglas-ver <fuente>",
+        "env-tiene <clave>",
+        "alertas",
+    ):
+        assert verbo_ro in bloque
+    for verbo_cambia in (
+        "deploy [--dry-run]",
+        "entrar [<id>] [--dry-run]",
+        "rollback-script [--dry-run]",
+        "fijar-carpetas <id> <carpeta>",
+        "fijar-carpetas <id> --todas",
+        "rebobinar-cursor <id>",
+        "reglas <fuente>",
+        "env-set <clave>",
+    ):
+        assert verbo_cambia in bloque
+
+
+# -- `rollback-script [--dry-run]` --
+
+
+@pytest.mark.parametrize("argumentos", [("rollback-script", "--dry-run")])
+def test_rollback_script_dry_run_pasa_el_chequeo_de_forma_y_solo_falla_por_euid(
+    argumentos: tuple[str, ...],
+) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 1
+    assert "root" in resultado.stderr.lower()
+    assert "usage" not in resultado.stderr.lower()
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("rollback-script", "--bogus"),
+        ("rollback-script", "--dry-run", "extra"),
+        ("rollback-script", "--dryrun"),
+    ],
+)
+def test_rollback_script_forma_desconocida_se_rechaza_con_uso(argumentos: tuple[str, ...]) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 2
+    assert "usage" in resultado.stderr.lower()
+
+
+def test_cmd_rollback_script_nombra_lo_que_restaura_antes_de_actuar_y_dry_run_no_instala_nada() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_rollback_script() {") : contenido.index("dispatch() {")]
+
+    indice_preview = bloque.index("would restore")
+    indice_dry_run_check = bloque.index('if [[ "$dry_run" == "1" ]]')
+    indice_return = bloque.index("return 0", indice_dry_run_check)
+    indice_primer_install = bloque.index("install -o root -g root", indice_dry_run_check)
+
+    # The preview lines run unconditionally (no flag or --dry-run alike),
+    # strictly before the dry-run check, which itself returns strictly
+    # before the real installs.
+    assert indice_preview < indice_dry_run_check < indice_return < indice_primer_install
+
+
+# -- `fijar-carpetas <id> ... [--dry-run]` --
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("fijar-carpetas", "legal-duna", "--todas", "--dry-run"),
+        ("fijar-carpetas", "legal-duna", "Inbox", "--dry-run"),
+        ("fijar-carpetas", "legal-duna", "Inbox", "Archive Folder", "--dry-run"),
+    ],
+)
+def test_fijar_carpetas_dry_run_pasa_el_chequeo_de_forma_y_solo_falla_por_euid(
+    argumentos: tuple[str, ...],
+) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 1
+    assert "root" in resultado.stderr.lower()
+    assert "usage" not in resultado.stderr.lower()
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("fijar-carpetas", "legal-duna", "--bogus"),
+        ("fijar-carpetas", "legal-duna", "Inbox", "--bogus"),
+        ("fijar-carpetas", "legal-duna", "--todas", "Inbox", "--dry-run"),
+        ("fijar-carpetas", "legal-duna", "--dry-run"),
+    ],
+)
+def test_fijar_carpetas_forma_desconocida_se_rechaza_con_uso(argumentos: tuple[str, ...]) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 2
+    assert "usage" in resultado.stderr.lower()
+
+
+def test_cmd_fijar_carpetas_dry_run_no_ejecuta_systemd_run_real() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_fijar_carpetas() {") : contenido.index("cmd_registros() {")]
+
+    indice_dry_run_check = bloque.index('if [[ "$dry_run" == "1" ]]')
+    indice_return = bloque.index("return 0", indice_dry_run_check)
+    # The real call quotes its --property values; the dry-run preview
+    # (built with "${comando[*]}" inside a plain echo string) does not --
+    # so this anchor can only match the real, bare systemd-run call.
+    indice_real = bloque.index('--property="EnvironmentFile=$ENV_CLIENTE"', indice_return)
+    assert indice_dry_run_check < indice_return < indice_real
+
+
+# -- `entrar [<id>] [--dry-run]` --
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("entrar", "--dry-run"),
+        ("entrar", "hotmail-carlos", "--dry-run"),
+        ("entrar", "--dry-run", "hotmail-carlos"),
+    ],
+)
+def test_entrar_dry_run_pasa_el_chequeo_de_forma_y_solo_falla_por_euid(
+    argumentos: tuple[str, ...],
+) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 1
+    assert "root" in resultado.stderr.lower()
+    assert "usage" not in resultado.stderr.lower()
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("entrar", "--bogus"),
+        ("entrar", "hotmail-carlos", "--bogus"),
+        ("entrar", "--dry-run", "--dry-run"),
+        # One letter short of --dry-run -- still starts with "--", so it
+        # must never be silently accepted as a source id just because it
+        # also happens to fit $ID_FUENTE_RE.
+        ("entrar", "--dry-ru"),
+    ],
+)
+def test_entrar_bandera_desconocida_se_rechaza_con_uso_nunca_como_id(
+    argumentos: tuple[str, ...],
+) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 2
+    assert "usage" in resultado.stderr.lower()
+
+
+def test_cmd_entrar_dry_run_no_ejecuta_runuser_real() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_entrar() {") : contenido.index("dispatch() {")]
+
+    indice_dry_run_check = bloque.index('if [[ "$dry_run" == "1" ]]')
+    indice_return = bloque.index("return 0", indice_dry_run_check)
+    indice_exec_real = bloque.index("exec runuser -u duna", indice_return)
+    assert indice_dry_run_check < indice_return < indice_exec_real
+
+
+# -- `rebobinar-cursor`/`reglas`/`env-set`: unchanged, already preview by
+# default (no flag means preview, `--aplicar` writes) -- BUZON-WRAPPER-
+# AYUDA-SEGURA-1 adds no new flag to these, only confirms --help works.
+
+
+def test_rebobinar_cursor_reglas_env_set_siguen_con_vista_previa_por_defecto() -> None:
+    contenido = _contenido()
+    assert '[[ "$3" == "--aplicar" ]] || usage' in contenido[
+        contenido.index("rebobinar-cursor)") : contenido.index("reglas-ver)")
+    ]
+    assert '[[ "$2" == "--aplicar" ]] || usage' in contenido[
+        contenido.index("reglas)\n") : contenido.index("env-tiene)")
+    ]
+    assert '[[ "$3" == "--aplicar" ]] || usage' in contenido[
+        contenido.index("env-set)") : contenido.index("*)\n            usage")
+    ]
