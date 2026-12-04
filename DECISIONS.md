@@ -10430,3 +10430,200 @@ truncate-in-place state-file writer, and closed it for every file that shared it
     storage-sanitisation question, respectively.
 11. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
     slice).
+
+## BUZON-SYSTEMD-ENDURECIMIENTO-1 -- `duna-buzon.service` sandboxed to exactly `$BUZON_DATOS`, nothing wider (2026-12-04)
+
+### Why
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-K`'s own census (README.md, "The unit's hardening" row):
+`deploy/systemd/duna-buzon.service` runs as `User=duna` but sets none of `NoNewPrivileges=`/
+`ProtectSystem=`/`ProtectHome=`/`ReadWritePaths=`, so the process can write anywhere `duna` can, not only
+its own state directory. This slice's own spec (`ORCH-CARLOS-DELEGATES-TIER-1-1`) asked for an enumerated
+write list and a host-verifiable check, since the risk on a unit like this is a too-tight sandbox breaking
+a scheduled pass, not too loose a diff.
+
+### Starting state
+
+Base `main` at `6471fce014dc41b6ede14fb9a441f0942caad512` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-K`'s own
+ledger entry commit). Clean tree, confirmed before writing anything (`git status --porcelain` empty).
+
+### The write set, by file:line -- nothing guessed
+
+Every writer in this codebase ultimately derives its path from `directorio_datos`
+(`Config.directorio_datos`, `config.py:220`, `BUZON_DATOS`, default `/srv/duna/data/buzon` --
+`config.py:16,82,264`) or `directorio_fuente` (always `directorio_datos/fuentes/<id>`, `fuentes.py:160-
+161`) -- confirmed by grepping every `.write_text(`/`.write_bytes(`/`open(...'w'`/`os.chmod(`/`os.replace(`/
+`os.rename(`/`.unlink(`/`.replace(destino`/`.mkdir(` call in `src/duna_buzon/` and tracing each `ruta`/
+`destino` variable back to one of those two. None reaches outside `directorio_datos`.
+
+| Path (relative to `$BUZON_DATOS`) | Writer(s) | Reader(s) |
+|---|---|---|
+| the data root itself (mode 0700) | `cripto.asegurar_directorio_datos`, `cripto.py:58-61`, called with the root in `cursor.py:75`, `cli.py:374` | `cripto.reparar_permisos_datos`, `cripto.py:173-242` (chmod sweep, operator-only, not run by `sincronizar`) |
+| `cursor.json` | `cursor.guardar_cursor`/`_escribir_json_atomico`, `cursor.py:21,28,57-64,71-77` | `cursor.cargar_cursor`, `cursor.py:35-41`; `cli.py:1442-1444` (`estado`) |
+| `cursor_proveedor.json` | `cursor.guardar_cursor_proveedor`/`borrar_cursor_proveedor`, `cursor.py:22,31-32,100-105,108-119` | `cursor.cargar_cursor_proveedor`, `cursor.py:88-96` |
+| `cuenta_estado.json` (top level) | `cli._actualizar_cuenta_estado`, `cli.py:136,347-348,365-375` | `cli._leer_cuenta_estado`, `cli.py:351-362` |
+| `reglas.json` (legacy, top level) | moved (never rewritten) into `fuentes/hotmail-carlos/` by the one-time migration, `fuentes.py:469-502` | n/a (pre-migration layout only) |
+| `fuentes/<id>/fuente.json` | `fuentes.guardar_fuente`/`guardar_fuente_atomico`, `fuentes.py:64,156-165,306-346` | `fuentes.cargar_fuente`/`listar_fuentes_con_errores`, `fuentes.py:275-399` |
+| `fuentes/<id>/credencial.bin` | `auth._guardar_cache_si_cambio`, `auth.py:79-100`; `credencial_imap.py:36,73-74` | `auth._cargar_cache_serializada`, `auth.py:83-90`; `credencial_imap.py` |
+| `fuentes/<id>/reglas.json` | written only by the root wrapper's own `reglas --aplicar` (`deploy/host/duna-deploy-buzon:992-1001`, direct `mv -f`, never through this unit) | `reglas.cargar_reglas`, `reglas.py:96-99`, called from `cli.py:687-689,894-896` |
+| `fuentes/<id>/estado.json` | `cli.py:668-669,848-849,886-887,928-929,1277-1278` (all `cripto.escribir_archivo_sensible`) | `cli.py:1457-1459` (`.read_text()`, never parsed) |
+| `fuentes/<id>/historial.jsonl` | `historial._escribir_atomico_bytes` via `historial.agregar_pasada`, `historial.py:81,131,176-193` | `historial.py:207` |
+| `fuentes/<id>/ultimo_exito.json` | `historial.py:82,134-135,261` | n/a (write-mostly marker) |
+| `fuentes/<id>/total_diario.json` | `historial.py:83,138-139,325` | `historial.py:238,274` |
+| `fuentes/<id>/alerta.json` | `alerta.marcar_auth_fallando`, `alerta.py:67,74-75,109-111` | `alerta.cargar_auth_fallando_desde`, `alerta.py:94-98` |
+| `fuentes/<id>/visto.json` | `alerta.py:68,78-79,133-135` | `alerta.py:125` (via its own loader) |
+| `fuentes/<id>/primera_pasada.json` | `alerta.py:69,82-83,156-158` | `alerta.py:144` |
+| `fuentes/<id>/carpetas_actual.json` | `alerta.py:70,86-87,181-183,202` (also `.unlink`) | `alerta.py:164` |
+| `fuentes/<id>/carpetas_base.json` | `alerta.py:71,90-91,211-213` | `alerta.py:164`-equivalent loader |
+
+Every `tempfile.mkstemp` call this codebase makes (`cripto.py:79`, `cursor.py:58`, `fuentes.py:340`,
+`historial.py:178`) passes `dir=str(ruta.parent)` explicitly -- the temp file for every atomic write
+already lands beside its own final file, under the SAME tree, never the system temp directory. Confirmed
+by reading all four call sites directly, not assumed from one.
+
+**Nothing in this codebase writes anywhere else.** `adjuntos.py` (attachment sniffing/packing) builds
+everything in memory and never touches disk. `r2.py`/`reenvio.py` (the `reenvio` R2-backed source) do
+every object read/move/write over HTTPS against Cloudflare R2's own S3-compatible API -- `R2Client` has no
+local-file method at all. `finanzas.py`/`graph.py`/`gmail.py`/`zoho.py`/`cliente_imap.py` are all pure
+network clients. There is no quarantine directory, no attachment temp file, and no separate log file
+anywhere in this repository -- the one log line per pass (invariant 2) goes to stdout, captured by the
+systemd journal, never a file this process opens itself.
+
+**What the service reads that it does not write:** the application directory and its venv
+(`WorkingDirectory=/srv/duna/repos/duna-buzon`, `ExecStart=.../. venv/bin/python`,
+`deploy/systemd/duna-buzon.service:9,15`) -- read-only by construction, `uv sync --frozen` runs as the
+repo's owner, never as `duna`, and never while this unit is running. The two env files
+(`EnvironmentFile=/srv/duna/env/buzon.env`, `.../buzon-conector.env`, same unit, lines 13-14) are read by
+systemd ITSELF, before this process is even exec'd, into its environment -- the process never reopens
+either file by path, so no filesystem access to `/srv/duna/env/` is needed at runtime at all.
+
+### What changed
+
+`deploy/systemd/duna-buzon.service` -- added, in the `[Service]` section, after `ExecStart=`:
+`NoNewPrivileges=yes`, `PrivateTmp=yes` (safe: confirmed above that no temp file this codebase writes ever
+lands outside `ReadWritePaths=`), `ProtectSystem=strict` with `ReadWritePaths=/srv/duna/data/buzon` --
+exactly the one root every writer above lands under, nothing wider -- `ProtectHome=yes` (the FULL-deny
+form: the app and its venv live under `/srv/duna/repos`, never `/home` or `/root`, so there is nothing
+under either this unit ever needs to read, let alone write, and the weaker `read-only` form would only
+expose a path with no purpose here), `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
+`ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`,
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX` (every network call this connector makes -- Graph/
+Gmail/Zoho/Finanzas/R2 over HTTPS, IMAP over TCP -- is AF_INET/AF_INET6; AF_UNIX is kept for NSS/resolver
+lookups glibc may route over it, e.g. `pwd.getpwuid` in `cripto._propietario` or a `systemd-resolved` stub
+lookup), and `UMask=0077` (consistent with the existing 0700/0600 permission discipline,
+`BUZON-PERMISOS-EXISTENTES-1`).
+
+Left out, by the spec's own instruction to omit anything uncertain: every directive NOT in the spec's own
+enumerated candidate list (`SystemCallFilter=`, `MemoryDenyWriteExecute=`, `RestrictNamespaces=`,
+`ProtectClock=`/`ProtectHostname=`/`ProtectKernelLogs=`, `PrivateDevices=`, `PrivateNetwork=` (would break
+every network call this connector makes), `CapabilityBoundingSet=`, `ProtectProc=`/`ProcSubset=`) -- none
+of these were asked for, and guessing one risks exactly the failure mode the spec itself named (a too-tight
+sandbox breaking a scheduled pass) with no file:line evidence behind it.
+
+**The wrapper's `systemd-run` calls (`estado`/`alertas`/`carpetas`/`carpetas-graph`/`fijar-carpetas`/
+`rebobinar-cursor`, `deploy/host/duna-deploy-buzon:672,688,1144,1163,1189,1213`) needed no change.** Each
+one starts its OWN separate transient unit (`systemd-run --uid=duna --gid=duna --property=EnvironmentFile=
+... --property=WorkingDirectory=...`), carrying only those two properties explicitly -- none of them
+reads `duna-buzon.service`'s own unit file or inherits anything from it, so hardening that one unit cannot
+break any of them; confirmed by reading every `systemd-run` invocation in the wrapper directly, not
+assumed from the spec's own wording. They also stay LESS sandboxed than the scheduled pass now is -- an
+intentional, not-closed inconsistency: widening them to match would mean adding `--property=` flags to six
+call sites, several of which (`fijar-carpetas`, `rebobinar-cursor`) already write under `$BUZON_DATOS`
+through the exact same code paths censused above and would need the identical `ReadWritePaths=` value
+repeated six times with no file:line evidence that doing so fixes anything a real operator has hit --
+exactly the "guessed, not measured" risk the spec warned against. Left as a named follow-up, not guessed
+here.
+
+`src/`, `tests/`, `runbooks/`, `README.md` -- `tests/test_systemd_endurecimiento.py` (new, 14 tests) parses
+the unit as TEXT, the same way `tests/test_host_deploy_entry_script.py` already checks the wrapper -- no
+real systemd, no root, no live unit. It asserts: `ReadWritePaths=` matches the wrapper's own `$DATOS_DIR`
+literal exactly (`duna-deploy-buzon:162`), covers every one of the sixteen relative paths in the table
+above, and is EXACTLY `[/srv/duna/data/buzon]` -- never wider (checked against the code directory, the env
+directory, `/srv`, and `/` by name) nor narrower; and that every other directive above is set to its exact
+expected value, `User=` is still `duna`, and `ExecStart=`/`EnvironmentFile=` are byte-for-byte unchanged.
+`runbooks/systemd-endurecimiento.md` (new) gives the desk the after-deploy check (`systemd-analyze
+security duna-buzon.service`, read-only, compared before/after) and the rollback path (`git revert` the
+unit, re-run `deploy`) for a pass that starts failing with a permission error. `README.md` marks the
+census row this slice closes, adds a section describing the hardening and the `systemd-run` decision above,
+and removes the now-closed follow-up from its own ranked list (leaving its number's gap, matching this
+list's own existing gap at 4).
+
+### Tests, measured
+
+14 new `def test_` in `tests/test_systemd_endurecimiento.py` (counted directly from the file): the unit
+file exists; `ReadWritePaths=` matches the wrapper's `$DATOS_DIR`; it covers every path in the write-set
+table above; it grants nothing outside that one path (checked by name against the code directory, the env
+directory, `/srv`, and `/`); `ProtectSystem=strict`; `NoNewPrivileges=yes`; `PrivateTmp=yes`;
+`ProtectHome=yes`; the three kernel/cgroup directives; `RestrictSUIDSGID=`/`LockPersonality=yes`;
+`RestrictAddressFamilies=` is exactly `AF_INET AF_INET6 AF_UNIX`; `UMask=0077`; `User=duna`; and
+`ExecStart=`/`EnvironmentFile=` are unchanged. Every pre-existing test passes unchanged.
+
+### Gate, measured
+
+`uv run pytest` on this slice's own final tree (merge commit `2d1fd7dac85a5b7cbc3e71c2887743f6efb49418`,
+tree `2a7920d80dba009a06746178f2549fd9dc3cd58f` -- identical to the branch tip's own tree,
+`feat/buzon-systemd-endurecimiento-1` at `15a13138bc4c5ee00d26df2dc3b4c377bc5bdf84`, same tree sha, so no
+`git diff` was needed to prove it): **1211 passed, 21 skipped, 0 failed**, wall time 129.01s. 1211 is the
+prior slice's own measured floor (1197) plus exactly the 14 tests this slice adds. The 21 skips are the
+same `no_es_windows`-guarded permission-mode tests this Windows host always skips, with a reason -- unrelated
+to this slice's own diff.
+
+### Tree identity
+
+Branch `feat/buzon-systemd-endurecimiento-1` tip `15a13138bc4c5ee00d26df2dc3b4c377bc5bdf84`, tree
+`2a7920d80dba009a06746178f2549fd9dc3cd58f`. Merge commit `2d1fd7dac85a5b7cbc3e71c2887743f6efb49418`, tree
+`2a7920d80dba009a06746178f2549fd9dc3cd58f` -- the exact same tree sha, proving the merge introduced no
+further change.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the diff touches no `src/duna_buzon/`
+module at all: `git diff main --stat` against the branch lists only `README.md`,
+`deploy/systemd/duna-buzon.service`, `runbooks/systemd-endurecimiento.md`,
+`tests/test_systemd_endurecimiento.py`. No cross-repo contract or DTO change -- `finanzas.py`, `limites.py`
+and `cuenta.py` are untouched; the wire to Finanzas and Cuenta Duna is neither read nor modified. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; the new runbook paragraph and README section are operator
+documentation, the same category every other paragraph in those files already is, and the systemd unit
+file itself is host configuration, not a byte any person reads as output. All three conditions clear, so
+this slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-K`'s own census as a defense-in-depth gap, picked up by
+this slice under the standing instruction to keep every queue moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+Every write this connector makes was already confined to `$BUZON_DATOS` by the CODE (no part of this
+slice's own work changed WHERE anything is written) -- this slice only told the UNIT the same thing the
+code already enforced, with a test that keeps the two from drifting apart.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
+   `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=` -- still a RULING for whoever owns
+   `deploy/` next.
+2. **New, named here**: `BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1` -- the wrapper's own `systemd-run` calls
+   (`estado`/`alertas`/`carpetas`/`carpetas-graph`/`fijar-carpetas`/`rebobinar-cursor`) run as separate
+   transient units with none of `duna-buzon.service`'s new sandbox directives; `fijar-carpetas` and
+   `rebobinar-cursor` write under `$BUZON_DATOS` through the same code paths censused above, so the same
+   `ReadWritePaths=/srv/duna/data/buzon` would be consistent there too, added via `--property=` on each of
+   the six call sites -- not attempted here, since the spec scoped this slice to the service UNIT and
+   widening six wrapper call sites with no host-verifiable check of its own was judged a guess, not a
+   measurement.
+3. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (unchanged, named by
+   `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`): the nested `message/rfc822` forward-as-attachment
+   shape, for an ordinary source.
+5. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
+   folding the unread-backlog count into `status` automatically.
+6. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`, unchanged):
+   IMAP has no HTTP status/`Retry-After` concept to retry against.
+7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half /
+   `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` /
+   `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (unchanged): cross-repo,
+   untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps.
+8. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (unchanged): no live "catching up: N of M" signal.
+9. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (unchanged): Zoho's own inline-attachment-always-dropped gap.
+10. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged): a
+    cosmetic name-only gap and a cross-repo storage-sanitisation question, respectively.
+11. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
