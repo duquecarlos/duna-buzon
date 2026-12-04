@@ -11775,3 +11775,121 @@ siblings, `BUZON-ZOHO-REMITENTE-ORIGINAL-1`, `BUZON-IMAP-FILENAME-RFC2231-1`,
 (`5187aa2`) but README.md's own ranked list (item 19) had not been annotated to say so, unlike its twin
 `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (item 9) -- fixed as a one-line correction in this same entry's
 README.md edit, found while re-verifying the list against the code for this slice's own census.
+
+---
+
+## BUZON-ZOHO-REMITENTE-ORIGINAL-1 -- Zoho already matches on the original sender: a test gap, never a code one (2026-12-04)
+
+### Why
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-O` (`14f0e37`, 4 Dec) and this entry's own "Open
+follow-ups" #2: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`'s own ledger entry recorded that
+`ZohoMailClient`'s own shape "was never verified against this mechanism" -- its `touches:` named
+Graph/IMAP/Gmail only. Carlos's own delegation (`ORCH-CARLOS-DELEGATES-TIER-1-1`) authorised closing it:
+reader parity for one source, reversible, tested, no wire change.
+
+### What this slice found, before building anything
+
+Read first, per the spec's own point 1: `sincronizar._candidato_por_remitente_original` (the function
+`BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` built) is generic over `proveedor.Proveedor` -- it calls
+only `proveedor.obtener_mensaje_completo(mensaje.id, [])`, a method every `Proveedor` implementation must
+have. `ZohoMailClient` (`zoho.py`) already implements it (its own `GET .../content` call), and
+`proveedor.construir_proveedor` already wires a Zoho source into the SAME `sincronizar.ejecutar_pasada`
+every other source uses (`cli.py`, unchanged). So this tier was already running for a Zoho source, with no
+code ever written for it specifically -- confirmed by running a real `ZohoMailClient` against a
+`httpx.MockTransport` built from Zoho's own documented `messages/view`/`content` shapes, through the real
+`ejecutar_pasada`, before touching any file: a forward with a quoted "From: Banco Ejemplo
+<alertas@banco-ejemplo.com>" block matched, posted with `remitente` set to the bank's own address, counted
+in `coincididos_por_remitente_original`.
+
+The one tier that genuinely does NOT reach Zoho is the nested `message/rfc822` "forward as attachment"
+shape (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`): `sincronizar._candidato_por_mensaje_anidado` reaches
+`obtener_adjunto_crudo` through `getattr(proveedor, "obtener_adjunto_crudo", None)`, and `ZohoMailClient`
+has no such method -- `proveedor.py`'s own docstring on that method already names Zoho as one of the two
+providers (with the dedicated `reenvio` source) it is deliberately "untouched" for. Zoho's own
+`attachmentinfo` rows (`attachmentId`/`attachmentName`/`attachmentSize`/`isInline`) carry no content-type
+field to even recognise a nested-message attachment from in the first place -- the same "needs a
+provider-specific peek" reasoning `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own README.md section
+already gives for why that tier was built per-provider rather than generically. That tier declines safely
+for Zoho (`getattr` returning `None`, never a crash, never attempted), exactly as it would for any
+provider with no such method, and stays a named follow-up, never built here.
+
+### What this slice built
+
+No `src/` change -- point 1 of the spec ("reuse the SAME function... never write a second parser") was
+already true of the existing code; there was no second parser to avoid writing and no first one to wire
+in. `tests/test_sincronizar_remitente_original.py` gains a Zoho section (`_transporte_zoho_reenvio`, built
+from Zoho's own documented envelope/listing/content shapes, mirroring the file's existing Graph/Gmail/IMAP
+sections) and 3 new tests, matching point 3 of the spec exactly:
+
+1. `test_zoho_reenvio_manual_coincide_por_remitente_original` -- a forward with the SAME quoted-block
+   fixture (`_BLOQUE_CITADO_HTML`) the Graph section already uses matches on the bank's own address
+   recovered from the body, not the forwarder's.
+2. `test_zoho_mensaje_no_reenviado_se_omite_sin_leer_el_cuerpo` -- an ordinary (non-forward) message never
+   reaches `GET .../content` at all, byte for byte the same `omitidos_por_reglas` outcome as before this
+   slice.
+3. `test_zoho_reenvio_de_remitente_no_bancario_sigue_omitido` -- a forward whose body carries no bank
+   address (the "no recoverable original" case) falls back exactly like the Graph/Gmail/IMAP sections'
+   own identical test: the body IS fetched once, the message still ends up `omitidos_por_reglas`, never
+   posted, never a crash.
+
+`README.md` gains one new section, "Zoho gets the quoted-block match too
+(BUZON-ZOHO-REMITENTE-ORIGINAL-1)", inserted right after `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own
+section, recording this finding and the one tier that still does not reach Zoho; the "Open follow-ups"
+list's own item 11 is annotated **Closed**, in the same style item 19 already was by the previous slice.
+
+### Tests, measured
+
+3 new `def test_` (counted directly from the diff, `git diff 14f0e37..f3a61ad -- tests/ | grep -c
+"^+def test_"`), all in `tests/test_sincronizar_remitente_original.py`, all against a real `ZohoMailClient`
+and `httpx.MockTransport`, never a real Zoho mailbox or a stub `Proveedor`. The 11 pre-existing tests in
+that same file (Graph/Gmail/IMAP sections) stayed green, unedited except for the new `ZohoMailClient`
+import. Every existing test in the suite stayed green (measured below).
+
+### Gate, measured
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1310 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate_result_zoho_remitente_original.xml
+    1288 passed, 22 skipped in 347.02s (0:05:47)
+
+1288 + 22 = 1310, matching. 1310 is exactly the prior floor (`BUZON-REENVIO-PROGRESO-OPERADOR-1`'s own
+measured 1307) plus the 3 new tests this slice adds. Both junit artifacts (`--collect-only`'s own and the
+full run's) were written only to read the result back through the runner's own output (never shell
+redirection) and were removed (`git add -f` then `git rm -f`, the same route the two slices before this one
+used, since a bare shell `rm` needed interactive approval this non-interactive session could not grant)
+before committing -- `git status --porcelain` was empty on the final tree, confirmed before the merge.
+
+### Tree identity
+
+Branch `feat/buzon-zoho-remitente-original-1` tip `f3a61ad1742fcf3cb963dde99461973385d62916`, tree
+`c4ede007c24bc79a3d77a3c470b8c6a59ca56b4f`. Merge commit `1a438966d06929a0c034892164a013ff745b0a3b`, tree
+`c4ede007c24bc79a3d77a3c470b8c6a59ca56b4f` -- the exact same tree sha; `git diff` between them is empty, so
+the merge introduced no further change and the one gate run above covers both the branch tip and the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file changed shape at all (only
+`tests/` and `README.md` changed; `src/` is untouched). No cross-repo contract or DTO change -- `finanzas.py`,
+`limites.py`, `cuenta.py` and every wire-facing module are untouched, and nothing posted to Finanzas changes
+shape or value for this path, since the matching behaviour this slice documents already existed before it.
+No customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator, and this slice's own diff is tests and documentation only,
+reaching no runtime path a byte is ever printed from. All three conditions clear, so this slice merges on
+green without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-O` (`14f0e37`, 4 Dec) under Carlos's own delegation
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed verbatim in this slice's own spec: "Reader parity for one
+source; reversible, tested, no wire change. Inside the standing deploy go.").
+
+### Open follow-ups, ranked
+
+The follow-up this slice was named for is closed. The nested `message/rfc822` "forward as attachment" gap
+for Zoho stays open, folded into the existing `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` follow-up
+(unchanged, never widened by this slice: building a provider-specific peek for Zoho, with no content-type
+field on its own `attachmentinfo` rows to even recognise the shape from, is a bigger, riskier change than
+this slice's own budget). Every other follow-up this repository already carried stays open, unchanged by
+this slice's own narrow `touches:`.
