@@ -65,6 +65,30 @@ sent that value before. The pass's own exit code needed no change:
 `comando_sincronizar` already returns `1` whenever any source's own `motivo`
 is not `None`, and this new stop reason is exactly that, so
 `duna-buzon.timer`/alerting on the host already notices.
+
+A source stopped on a PERMANENT Finanzas rejection (400/403/404/405) gets
+its own visibility the same way (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`):
+before this slice, `estado`'s own `parada=finanzas enviar http=...` line and
+the matching stderr line were the ONLY place this ever showed -- `alertas
+--json` (what Main's hub check actually reads) and the Cuenta heartbeat both
+stayed silent, because this never looks like an auth failure (no credential
+is involved) and never looks like a quiet mailbox either (the source keeps
+"seeing" the one stuck message every pass, since the cursor is frozen on it,
+so `ultimo_visto_en` keeps moving and the silence alert never fires). Yet a
+permanent rejection never heals on its own: the cursor (or, for `reenvio`,
+the object in `pendientes/`) never advances past it, so every message or
+object queued behind it is blocked, forever, with no automated signal
+reaching Carlos at all unless he reads the raw journal by hand. `historial.
+RegistroPasada.rechazo_permanente`, persisted directly by `_agregar_
+historial`'s own caller from `ResultadoPasada`/`ResultadoPasadaReenvio`'s own
+`detenida_por_rechazo_permanente` (the same "persist the fact at the one
+place that knows" convention `leyo_buzon` already set), now drives
+`_entrada_rechazo_permanente`: a new `estado` ALERTA line, a new `"tipo":
+"rechazo_permanente"` entry in `alertas --json`, and -- reusing the
+contract's already-agreed `alerta="error"` value, never a new wire member --
+the Cuenta heartbeat too. Deliberately no time threshold, unlike the auth or
+silence alerts: a permanent rejection is already final the moment it
+happens, not merely at risk of becoming one.
 """
 
 from __future__ import annotations
@@ -272,6 +296,50 @@ def _remedio_silencio(fuente: FuenteConfig) -> str:
     )
 
 
+def _remedio_rechazo_permanente(fuente: FuenteConfig, motivo: str | None) -> str:
+    """Never a token, address or message content -- only the stop reason
+    (`motivo`) already in this connector's own content-free vocabulary
+    (`sincronizar.py`'s own `_motivo_finanzas`), and what to go check: a
+    permanent rejection does not resolve itself by retrying -- the cursor
+    (or, for `reenvio`, the object) never advances past it, so the SAME
+    item keeps failing until the request it describes, or Finanzas' own
+    handling of it, changes."""
+    detalle = motivo or "finanzas enviar http=?"
+    return (
+        f"Finanzas rechazo de forma permanente un mensaje de la fuente {fuente.id!r} "
+        f"({detalle}): el cursor no avanza, por lo que cada pasada reintenta ese MISMO "
+        "mensaje y bloquea todo lo que llego despues en esta fuente -- revise por que "
+        "Finanzas lo rechazo; esto no se resuelve solo con mas reintentos"
+    )
+
+
+def _entrada_rechazo_permanente(config: Config, fuente: FuenteConfig) -> dict[str, object] | None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A -- `None` unless this
+    source's MOST RECENT retained pass stopped on a permanent Finanzas
+    rejection (`historial.RegistroPasada.rechazo_permanente`, set directly by
+    `_agregar_historial`'s own caller from `sincronizar.ResultadoPasada.
+    detenida_por_rechazo_permanente` / `reenvio.ResultadoPasadaReenvio.
+    detenida_por_rechazo_permanente`). Deliberately NO time threshold, unlike
+    `_estado_alerta`/`_entrada_silencio`: those wait out a possible one-off
+    blip that might clear on the very next pass on its own, but a permanent
+    rejection is already final the moment it happens -- the cursor (or
+    object) never advances, so the very first occurrence already means every
+    later message or object in this source is blocked, not merely at risk of
+    being. Shared by `estado` and `alertas --json`, so both always agree,
+    the same convention `_entrada_silencio` already set."""
+    directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+    registros, _ = modulo_historial.leer_historial(directorio)
+    if not registros or not registros[-1].rechazo_permanente:
+        return None
+    ultimo = registros[-1]
+    return {
+        "fuente": fuente.id,
+        "tipo": "rechazo_permanente",
+        "desde": ultimo.finalizado_en,
+        "remedio": _remedio_rechazo_permanente(fuente, ultimo.errors),
+    }
+
+
 def _ruta_cuenta_estado(config: Config) -> Path:
     return Path(config.directorio_datos) / NOMBRE_ARCHIVO_CUENTA_ESTADO
 
@@ -445,6 +513,7 @@ def _agregar_historial(
     leyo_buzon: bool,
     omitidos_por_error_proveedor: int = 0,
     omitidos_por_fecha_proveedor: int = 0,
+    rechazo_permanente: bool = False,
 ) -> None:
     """Appends this pass's summary to the source's bounded history
     (`historial.py`), right beside the `estado.json` write that already
@@ -464,7 +533,19 @@ def _agregar_historial(
     later from `errors`' own prefix. `True` also overwrites `ultimo_exito.
     json` with this same pass's numbers, so a source whose retained window
     eventually becomes entirely failures still has a true last-success time
-    to report."""
+    to report.
+
+    `rechazo_permanente` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A) is THIS
+    pass's own `detenida_por_rechazo_permanente` -- also persisted directly,
+    the same reasoning as `leyo_buzon`: a permanent Finanzas rejection
+    (400/403/404/405) never advances the cursor (or, for `reenvio`, never
+    moves the object out of `pendientes/`), so the SAME message or object is
+    retried, and rejected again, on every future pass -- blocking every
+    message or object queued behind it, forever, until something changes.
+    This never shows up as an auth failure (no credential is involved) or a
+    quiet mailbox (the source keeps "seeing" the stuck item every pass, so
+    `ultimo_visto_en` keeps moving and the silence alert never fires) --
+    `_entrada_rechazo_permanente` is the one place that reads it back."""
     registro_pasada = modulo_historial.RegistroPasada(
         finalizado_en=registro.formato_fecha_utc(finalizado_en),
         vistos=contadores.vistos,
@@ -479,6 +560,7 @@ def _agregar_historial(
         ),
         errors=motivo,
         leyo_buzon=leyo_buzon,
+        rechazo_permanente=rechazo_permanente,
     )
     modulo_historial.agregar_pasada(directorio, registro_pasada)
     if leyo_buzon:
@@ -704,6 +786,7 @@ def _ejecutar_una_fuente(
         leyo_buzon=True,
         omitidos_por_error_proveedor=omitidos_proveedor,
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
+        rechazo_permanente=resultado.detenida_por_rechazo_permanente,
     )
     return linea, resultado.motivo, resultado.detenida_por_autenticacion
 
@@ -772,7 +855,14 @@ def _ejecutar_una_fuente_reenvio(
     linea = registro.linea_resumen(resultado.contadores, resultado.motivo, finalizado_en=momento, reintentos=0)
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-    _agregar_historial(directorio, resultado.contadores, resultado.motivo, momento, leyo_buzon=True)
+    _agregar_historial(
+        directorio,
+        resultado.contadores,
+        resultado.motivo,
+        momento,
+        leyo_buzon=True,
+        rechazo_permanente=resultado.detenida_por_rechazo_permanente,
+    )
     return linea, resultado.motivo, False
 
 
@@ -951,9 +1041,12 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     tell the person on Cuenta's screen their mail is flowing when it is
     not.
 
-    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for the one other
-    case this connector can now attribute to a single source: its MOST
-    RECENT retained pass stopped on something `comando_sincronizar`'s own
+    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for two cases this
+    connector can now attribute to a single source, checked in this order:
+    its MOST RECENT retained pass stopped on a permanent Finanzas rejection
+    (`registros[-1].rechazo_permanente`, BUZON-SIGUIENTE-SEGUIMIENTO-
+    2026-12-04-A -- the cursor never advances past it, so it never self-
+    heals), or it stopped on something `comando_sincronizar`'s own
     per-source boundary caught (`_fallo_inesperado_fuente` -- rules
     loading, a cursor read, a token-cache read, building the provider...),
     never an auth problem (checked first, above, and never both at once by
@@ -961,9 +1054,10 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio` already turned
     into an auth marker). This is the contract's OTHER `alerta` member
     (`cuenta.AlertaEstadoWire`, `cuenta.py:92`) -- named by the contract but,
-    before this slice, never actually sent. `None` otherwise -- a `reglas
-    error=...`/`r2 error=no_configurado` stop, or no stop at all, is not
-    something this connector attributes to a single source either.
+    before `BUZON-CLI-PER-SOURCE-CATCHALL-1`, never actually sent. `None`
+    otherwise -- a `reglas error=...`/`r2 error=no_configurado` stop, or no
+    stop at all, is not something this connector attributes to a single
+    source either.
 
     `fuente_conectada_id` (`CUENTA-BUZON-FUENTE-ID-ECO-2`) is the Cuenta
     Duna id Cuenta itself sent for this mailbox, echoed back so Cuenta can
@@ -989,6 +1083,18 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
         alerta = "reingreso_requerido"
     elif modulo_alerta.cargar_auth_fallando_desde(directorio) is not None:
         alerta = "reingreso_requerido"
+    elif registros and registros[-1].rechazo_permanente:
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A -- a permanent Finanzas
+        # rejection never advances this source's own cursor, so the SAME
+        # message is retried, and rejected again, forever: the contract's
+        # OTHER `alerta` member (`"error"`, `cuenta.AlertaEstadoWire`) is the
+        # right one here too, the same value `BUZON-CLI-PER-SOURCE-
+        # CATCHALL-1` already sends for an unexpected per-source exception --
+        # this is a DIFFERENT condition reaching the SAME already-agreed wire
+        # value, never a new one. `leyo_buzon` is `True` for this pass (the
+        # mailbox WAS reached), so the existing `PREFIJO_ERROR_INESPERADO`
+        # check below never also fires for it.
+        alerta = "error"
     elif (
         registros
         and not _leyo_buzon(registros[-1])
@@ -1251,31 +1357,42 @@ def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
                 f"reconectar: {_remedio_credencial(fuente)}"
             )
         else:
-            # BUZON-ESTADO-ALERTA-SILENCIO-1 -- `comando_alertas` has shown
-            # a silence alert since BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1, but
-            # `estado` (what `duna-deploy-buzon status` actually runs) never
-            # printed its twin: a source gone quiet read exactly like one
-            # that is fine, right here, where Carlos and Main actually look.
-            # Checked only when there is no auth alert already, same
-            # priority `comando_alertas` already gives the two (an auth
-            # failure already explains the silence).
-            # BUZON-SILENCIO-SIN-CORREO-NUEVO-1 -- split in two: the
-            # provider itself having nothing new is not something to
-            # revise, so it never prints as "ALERTA".
-            entrada_silencio = _entrada_silencio(config, fuente, _ahora())
-            if entrada_silencio is not None:
-                if entrada_silencio["tipo"] == "silencio_info":
-                    print(
-                        f"fuente={fuente.id} sin correo nuevo en el proveedor desde "
-                        f"{entrada_silencio['desde']} ({entrada_silencio['horas']} h): "
-                        "nada que revisar en Buzon"
-                    )
-                else:
-                    print(
-                        f"fuente={fuente.id} ALERTA silencio desde "
-                        f"{entrada_silencio['desde']} ({entrada_silencio['horas']} h) -- "
-                        f"{entrada_silencio['remedio']}"
-                    )
+            # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A -- checked next,
+            # same priority as the auth alert above (a stuck source is not
+            # "silent": it keeps seeing the one stuck item every pass, so
+            # the silence check below would never catch it on its own).
+            entrada_rechazo = _entrada_rechazo_permanente(config, fuente)
+            if entrada_rechazo is not None:
+                print(
+                    f"fuente={fuente.id} ALERTA rechazo permanente desde "
+                    f"{entrada_rechazo['desde']} -- {entrada_rechazo['remedio']}"
+                )
+            else:
+                # BUZON-ESTADO-ALERTA-SILENCIO-1 -- `comando_alertas` has shown
+                # a silence alert since BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1, but
+                # `estado` (what `duna-deploy-buzon status` actually runs) never
+                # printed its twin: a source gone quiet read exactly like one
+                # that is fine, right here, where Carlos and Main actually look.
+                # Checked only when there is no auth alert already, same
+                # priority `comando_alertas` already gives the two (an auth
+                # failure already explains the silence).
+                # BUZON-SILENCIO-SIN-CORREO-NUEVO-1 -- split in two: the
+                # provider itself having nothing new is not something to
+                # revise, so it never prints as "ALERTA".
+                entrada_silencio = _entrada_silencio(config, fuente, _ahora())
+                if entrada_silencio is not None:
+                    if entrada_silencio["tipo"] == "silencio_info":
+                        print(
+                            f"fuente={fuente.id} sin correo nuevo en el proveedor desde "
+                            f"{entrada_silencio['desde']} ({entrada_silencio['horas']} h): "
+                            "nada que revisar en Buzon"
+                        )
+                    else:
+                        print(
+                            f"fuente={fuente.id} ALERTA silencio desde "
+                            f"{entrada_silencio['desde']} ({entrada_silencio['horas']} h) -- "
+                            f"{entrada_silencio['remedio']}"
+                        )
 
         _imprimir_historial(fuente.id, directorio, limite_pasadas)
 
@@ -1285,17 +1402,20 @@ def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
 def comando_alertas(config: Config) -> int:
     """Machine-readable: every source currently past its own auth-failure
     threshold (BUZON-ALERTA-AUTH-1), OR -- when it is not already an auth
-    alert, the auth failure already explains the silence -- past its own
-    mail-silence threshold (BUZON-ALERTA-SILENCIO-1), as a JSON list --
-    `[]` when none. A silence entry's own `tipo` (BUZON-SILENCIO-SIN-
-    CORREO-NUEVO-1) is `"silencio_info"` when the provider itself has
-    nothing new (no action needed) or `"silencio"` when it moved while
-    Buzon forwarded nothing -- `_entrada_silencio` is the one place that
-    decides, shared with `estado`'s own printed line, so both always agree.
-    Read-only, exits 0 either way: Main's own session-start hub check reads
-    this through `duna-deploy-buzon alertas` to relay a dead credential or
-    a genuinely gone-quiet source to the desk, never a token, password or
-    address beyond the source's own id."""
+    alert -- stopped on a permanent Finanzas rejection
+    (`"tipo": "rechazo_permanente"`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A,
+    no threshold: see `_entrada_rechazo_permanente`), OR -- when neither of
+    those explains it -- past its own mail-silence threshold
+    (BUZON-ALERTA-SILENCIO-1), as a JSON list -- `[]` when none. A silence
+    entry's own `tipo` (BUZON-SILENCIO-SIN-CORREO-NUEVO-1) is
+    `"silencio_info"` when the provider itself has nothing new (no action
+    needed) or `"silencio"` when it moved while Buzon forwarded nothing --
+    `_entrada_silencio` is the one place that decides, shared with
+    `estado`'s own printed line, so both always agree. Read-only, exits 0
+    either way: Main's own session-start hub check reads this through
+    `duna-deploy-buzon alertas` to relay a dead credential, a source stuck
+    on a permanent rejection, or a genuinely gone-quiet source to the desk,
+    never a token, password or address beyond the source's own id."""
     _migrar_si_necesario(config)
     todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
     ahora = _ahora()
@@ -1313,6 +1433,10 @@ def comando_alertas(config: Config) -> int:
                     "remedio": _remedio_credencial(fuente),
                 }
             )
+            continue
+        entrada_rechazo = _entrada_rechazo_permanente(config, fuente)
+        if entrada_rechazo is not None:
+            alertas.append(entrada_rechazo)
             continue
         entrada_silencio = _entrada_silencio(config, fuente, ahora)
         if entrada_silencio is None:

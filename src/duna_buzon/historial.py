@@ -26,6 +26,18 @@ remembered to add to that list. `None` for every line written before this
 slice; `cli.py` falls back to the prefix rule for those, read-only, never
 rewriting them.
 
+`rechazo_permanente` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A) is whether
+THIS pass stopped on a permanent Finanzas rejection
+(`sincronizar.ResultadoPasada.detenida_por_rechazo_permanente` /
+`reenvio.ResultadoPasadaReenvio.detenida_por_rechazo_permanente`) -- set
+directly by `cli.py` at the one place that knows, the same convention
+`leyo_buzon` already established, rather than inferred later from `errors`'
+own text. Unlike `leyo_buzon`, this needs no tri-state: a line written
+before this field existed never had this condition tracked at all, and
+`False` is the correct, non-fabricated default for it, not a guess -- it
+simply was never flagged by the alert this field now drives
+(`cli._entrada_rechazo_permanente`).
+
 `ultimo_exito.json`, beside this same file (BUZON-ESTADO-REAL-2), carries the
 LATEST pass whose `leyo_buzon` was `True` -- finish time, `vistos`,
 `reenviados` only, the same three numbers the heartbeat reports -- kept
@@ -65,6 +77,9 @@ class RegistroPasada:
     # `None` for every line written before BUZON-ESTADO-REAL-2 -- see this
     # module's own docstring.
     leyo_buzon: bool | None = None
+    # `False` for every line written before BUZON-SIGUIENTE-SEGUIMIENTO-
+    # 2026-12-04-A -- see this module's own docstring.
+    rechazo_permanente: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,6 +109,7 @@ def _a_dict(registro: RegistroPasada) -> dict[str, object]:
         "omitidos": registro.omitidos,
         "errors": registro.errors,
         "leyo_buzon": registro.leyo_buzon,
+        "rechazo_permanente": registro.rechazo_permanente,
     }
 
 
@@ -110,6 +126,11 @@ def _registro_desde_dict(datos: dict[str, object]) -> RegistroPasada:
         # what must come back, so `cli.py` can tell "never recorded" apart
         # from "recorded as not having read the mailbox".
         leyo_buzon=datos.get("leyo_buzon"),  # type: ignore[arg-type]
+        # `.get(..., False)`: absent on a line written before this field
+        # existed, and `False` is simply correct there -- that pass was
+        # never flagged by the alert this field drives, not a fact being
+        # guessed.
+        rechazo_permanente=bool(datos.get("rechazo_permanente", False)),
     )
 
 

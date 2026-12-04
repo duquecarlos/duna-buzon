@@ -183,6 +183,7 @@ def _agregar_pasada_historial(
     vistos: int = 0,
     errors: str | None = None,
     leyo_buzon: bool | None = None,
+    rechazo_permanente: bool = False,
 ) -> None:
     from duna_buzon import historial
 
@@ -196,6 +197,7 @@ def _agregar_pasada_historial(
             omitidos=0,
             errors=errors,
             leyo_buzon=leyo_buzon,
+            rechazo_permanente=rechazo_permanente,
         ),
     )
 
@@ -3560,6 +3562,239 @@ def test_estado_auth_tiene_prioridad_sobre_silencio_en_la_linea_alerta(
     salida = capsys.readouterr().out
     assert "ALERTA credencial caida" in salida
     assert "ALERTA silencio" not in salida
+
+
+# ---------------------------------------------------------------------------
+# A source stuck on a permanent Finanzas rejection becomes visible too
+# (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A)
+# ---------------------------------------------------------------------------
+
+
+def test_estado_rechazo_permanente_muestra_alerta_sin_umbral(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unlike the auth or silence alert, this one needs no threshold at
+    all: the very first pass whose MOST RECENT historial entry carries
+    `rechazo_permanente=True` already means the cursor is frozen on that
+    message, forever, with nothing marked via `alerta.marcar_*` at all."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=403",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "fuente=hotmail-carlos ALERTA rechazo permanente desde 2026-12-04T09:00:00Z" in salida
+    assert "finanzas enviar http=403" in salida
+
+
+def test_estado_rechazo_permanente_tiene_prioridad_sobre_silencio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source stuck on a permanent rejection keeps "seeing" the one stuck
+    message every pass, so `ultimo_visto_en` never goes stale on its own --
+    but even if it somehow did, the rechazo check must still win: a stuck
+    source is never merely "quiet"."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    desde = datetime.datetime(2026, 11, 19, 8, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_ultimo_visto(str(directorio), desde)
+    monkeypatch.setattr(cli, "_ahora", lambda: desde + datetime.timedelta(hours=30))
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=400",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA rechazo permanente" in salida
+    assert "ALERTA silencio" not in salida
+
+
+def test_estado_auth_tiene_prioridad_sobre_rechazo_permanente(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 11, 19, 8, tzinfo=datetime.UTC))
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=400",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA credencial caida" in salida
+    assert "ALERTA rechazo permanente" not in salida
+
+
+def test_estado_una_pasada_limpia_tras_el_rechazo_permanente_limpia_la_alerta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only the MOST RECENT retained pass is read: once a source clears
+    (the stuck message was fixed, or the connector was), the next clean
+    pass's own entry stops the alert -- there is no separate marker file
+    to clear by hand."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=400",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+    _agregar_pasada_historial(
+        directorio, finalizado_en="2026-12-04T09:10:00Z", vistos=1, leyo_buzon=True, rechazo_permanente=False
+    )
+
+    assert cli.comando_estado(config) == 0
+    assert "ALERTA" not in capsys.readouterr().out
+
+
+def test_alertas_json_lista_rechazo_permanente(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=404",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert len(salida) == 1
+    assert salida[0]["fuente"] == "hotmail-carlos"
+    assert salida[0]["tipo"] == "rechazo_permanente"
+    assert salida[0]["desde"] == "2026-12-04T09:00:00Z"
+    assert "finanzas enviar http=404" in salida[0]["remedio"]
+
+
+def test_alertas_json_rechazo_permanente_tiene_prioridad_sobre_silencio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    desde = datetime.datetime(2026, 11, 19, 8, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_ultimo_visto(str(directorio), desde)
+    monkeypatch.setattr(cli, "_ahora", lambda: desde + datetime.timedelta(hours=30))
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=400",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert [entrada["tipo"] for entrada in salida] == ["rechazo_permanente"]
+
+
+def test_rechazo_permanente_persistido_en_el_historial_tras_una_pasada_real(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end through `comando_sincronizar`: a pass that stops on a
+    permanent Finanzas rejection writes `rechazo_permanente=True` into this
+    source's own `historial.jsonl`, and `estado`/`alertas --json` pick it
+    up on the very next read -- no separate wiring needed between the two
+    commands."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    resultado_falso = ResultadoPasada(
+        contadores=Contadores(vistos=1),
+        detenida_por_rechazo_permanente=True,
+        motivo="finanzas enviar http=400",
+    )
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
+
+    assert cli.comando_sincronizar(config) == 1
+    capsys.readouterr()
+
+    from duna_buzon import historial as modulo_historial
+
+    registros, _ = modulo_historial.leer_historial(str(directorio))
+    assert registros[-1].rechazo_permanente is True
+
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert [entrada["tipo"] for entrada in salida] == ["rechazo_permanente"]
+
+
+# ---------------------------------------------------------------------------
+# The Cuenta heartbeat gets the same visibility (BUZON-SIGUIENTE-
+# SEGUIMIENTO-2026-12-04-A)
+# ---------------------------------------------------------------------------
+
+
+def test_estado_wire_para_rechazo_permanente_manda_alerta_error(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-01T09:00:00Z", vistos=2, leyo_buzon=True)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=403",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "error"
+    # The LAST pass that reached the mailbox is this stuck one itself
+    # (`leyo_buzon=True`): its own (small, stuck-forever) numbers are what
+    # the heartbeat reports, never the earlier clean pass's.
+    assert wire.ultimo_paso_en == "2026-12-04T09:00:00Z"
+    assert wire.vistos == 1
+
+
+def test_estado_wire_para_rechazo_permanente_no_pisa_la_alerta_de_auth(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=403",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 12, 4, tzinfo=datetime.UTC))
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
 
 
 def test_estado_umbral_personalizado_via_config(
