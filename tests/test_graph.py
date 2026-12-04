@@ -844,6 +844,58 @@ def test_listar_carpetas_sin_ninguna_bien_conocida() -> None:
     assert carpetas[0].bien_conocida is None
 
 
+def test_listar_carpetas_junk_email_lleva_total_junk() -> None:
+    # BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- the Junk Email probe's own
+    # `totalItemCount`, read off the SAME GET, never an extra call.
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request.url.path)
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {"displayName": "Bandeja de entrada", "id": "AAA"},
+                        {"displayName": "Correo no deseado", "id": "CCC"},
+                    ]
+                },
+            )
+        if segmentos[-1] == "inbox":
+            return httpx.Response(200, json={"id": "AAA"})
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC", "totalItemCount": 9})
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    cliente = _cliente_con(handler)
+    carpetas = cliente.listar_carpetas()
+    cliente.cerrar()
+
+    por_nombre = {c.nombre: c for c in carpetas}
+    assert por_nombre["Correo no deseado"].bien_conocida == "junkemail"
+    assert por_nombre["Correo no deseado"].total_junk == 9
+    # Never carried on an unrelated row.
+    assert por_nombre["Bandeja de entrada"].total_junk is None
+    # One GET for the junkemail probe, same as every other well-known-name
+    # probe -- no second call for the count.
+    assert sum(1 for ruta in llamadas if ruta.endswith("junkemail")) == 1
+
+
+def test_listar_carpetas_sin_junk_email_total_junk_es_none() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(200, json={"value": [{"displayName": "Clientes", "id": "X1"}]})
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    cliente = _cliente_con(handler)
+    carpetas = cliente.listar_carpetas()
+    cliente.cerrar()
+
+    assert carpetas[0].total_junk is None
+
+
 def test_listar_carpetas_401_lanza_error_de_autenticacion() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": "nope"})

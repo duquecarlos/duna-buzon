@@ -33,8 +33,12 @@ arrived" apart from "mail is there and we are not seeing it"; the silence alert'
 fallback (`primera_pasada.json`) so a source that has NEVER once seen mail can still raise it, instead of
 staying invisible forever -- both by BUZON-CARPETAS-CONTEO-1. Gained a fourth source kind, `"reenvio"`:
 a private forwarding address (`<token>@entrada.duna.solutions`) that lets ANY bank email reach Finanzas by
-forwarding alone, with no OAuth connection at all, by BUZON-REENVIO-RECEPTOR-1. See `CLAUDE.md` for the gate
-and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md` for the operator steps.
+forwarding alone, with no OAuth connection at all, by BUZON-REENVIO-RECEPTOR-1. `carpetas <id>`/
+`carpetas-graph <id>` now also report MESSAGES/UIDNEXT (and, for a Junk/Spam folder, a 7-day arrival count)
+for every folder a source would NOT read, so a mailbox stuck at `nuevos=0` on every READ folder can be told
+apart from one where mail is piling up somewhere this connector was never going to look, by
+BUZON-CARPETAS-CONTEO-NO-LEIDAS-1. See `CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the
+ledger, and `deploy/host/README.md` for the operator steps.
 
 ## Shape
 
@@ -206,11 +210,19 @@ The commands:
   every folder it would read, also prints that folder's own MESSAGES, UIDNEXT and UIDVALIDITY, this source's
   own stored UID watermark (`marca`, or "sin marca" when none is stored yet), and how many messages carry a
   UID past it (`nuevos`) -- counts and UIDs only, via one more `UID SEARCH`, never a FETCH
-  (`BUZON-CARPETAS-CONTEO-1`; see "Telling apart no mail from mail we are not seeing" below). Never prints
-  message content or the credential itself -- see "Narrowing an IMAP source to specific folders" below.
+  (`BUZON-CARPETAS-CONTEO-1`; see "Telling apart no mail from mail we are not seeing" below). For every
+  folder it would NOT read, also prints that folder's own MESSAGES and UIDNEXT (never UIDVALIDITY or a
+  watermark -- this source has none for a folder it has never synced), and, for a Junk/Spam folder among
+  them, how many messages arrived in the last 7 days (`ultimos_7_dias`, one more read-only `UID SEARCH
+  SINCE`) or `ultimos_7_dias=desconocido` with the server's own reason when that count itself cannot be
+  measured (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`; see "Telling apart no mail from mail piling up somewhere
+  we never look" below). Never prints message content or the credential itself -- see "Narrowing an IMAP
+  source to specific folders" below.
 - `carpetas-graph <id>` -- read-only, for ONE microsoft source (`BUZON-CARPETAS-MICROSOFT-CLI-1`): the
   imap `carpetas <id>`'s own twin, listing every top-level Graph mail folder's display name, id, and
-  well-known name (`inbox`, `archive`, ...) where one applies. Never prints message content.
+  well-known name (`inbox`, `archive`, ...) where one applies. The Junk Email row also prints its own
+  `totalItemCount` as `total_junk` (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), read off the same GET, never an
+  extra call. Never prints message content.
 - `fijar-carpetas <id> [--carpeta <nombre> ...] [--todas]` -- sets (or, with `--todas`, removes) an
   EXISTING imap or microsoft source's `carpetas` setting (same slice), for when a source was created
   without `--carpeta` or needs it changed later. Validates the id exists, writes `fuente.json`
@@ -400,10 +412,11 @@ under what name, without touching the cursor or sending anything to Finanzas:
 
 ```
 $ uv run python -m duna_buzon carpetas legal-duna
-carpeta='INBOX' banderas=- leida=no
+carpeta='INBOX' banderas=- leida=no mensajes=3 uidnext=200
 carpeta='Legal' banderas=- leida=si mensajes=42 uidnext=1500 uidvalidity=1000 marca=1000:1480 nuevos=12
 carpeta='Legal/Facturas' banderas=- leida=si mensajes=7 uidnext=9 uidvalidity=1000 marca=sin marca nuevos=sin marca
-carpeta='Sent' banderas=\Sent leida=no
+carpeta='Sent' banderas=\Sent leida=no mensajes=58 uidnext=61
+carpeta='Spam' banderas=\Junk leida=no mensajes=4 uidnext=19 ultimos_7_dias=1
 ```
 
 Changing `carpetas` on an existing source takes effect the next `sincronizar` pass: a folder's own stored cursor
@@ -423,6 +436,22 @@ worth investigating (an excluded folder that should be included, a `carpetas` en
 a stuck connection). `marca=sin marca` on a folder means this source has never stored a watermark for it
 yet -- its next pass falls back to the date cursor (`cursor.json`), never to `nuevos`, so that field reads
 "sin marca" too: there is nothing stored to count against.
+
+### Telling apart no mail from mail piling up somewhere we never look (BUZON-CARPETAS-CONTEO-NO-LEIDAS-1)
+
+The counts above only ever cover a folder this source WOULD read. Before this slice, `carpetas <id>` had
+nothing to say about every OTHER folder beyond its own name and flags -- so an operator looking at a Zoho
+source where every read folder sits at `nuevos=0` had no way to tell "this mailbox genuinely got nothing"
+from "a bank or customer email is piling up in Spam, which this source was never going to look at in the
+first place". Every unread folder (`leida=no`) now also prints its own MESSAGES and UIDNEXT, from the same
+read-only EXAMINE the read folders already get -- never UIDVALIDITY or a watermark, since this source has
+no cursor at all for a folder it has never synced and never will. A Junk/Spam folder among them (`\Junk`,
+or the provider's own name for it, e.g. Zoho's "Spam") also gets `ultimos_7_dias`: how many messages arrived
+there in the last 7 days, one more read-only `UID SEARCH SINCE`. Whenever the server itself refuses that
+one SEARCH, this prints `ultimos_7_dias=desconocido` with the reason -- never a guessed count -- while
+MESSAGES and UIDNEXT, already known from the EXAMINE, are still printed. `carpetas-graph <id>`'s own Junk
+Email row carries the same idea as `total_junk` (that folder's own `totalItemCount`, read off the GET this
+command already issues, never an extra call) for a Microsoft source.
 
 ### One broken folder or message never blocks the rest (BUZON-IMAP-MENSAJE-AISLADO-1)
 

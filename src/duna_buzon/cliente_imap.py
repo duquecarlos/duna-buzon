@@ -143,6 +143,25 @@ later) or names a UIDVALIDITY the server no longer has: in both cases a
 count against today's UID sequence would mean nothing, since the live pass
 itself would fall back to the date cursor rather than compare UIDs.
 
+BUZON-CARPETAS-CONTEO-NO-LEIDAS-1: `diagnosticar_carpeta_no_leida`, for the
+`carpetas` operator command only -- never called from `listar_mensajes`.
+BUZON-CARPETAS-CONTEO-1 above already answers "is a READ folder stuck", but
+had nothing to say about a folder this source was never going to read at
+all: before this slice, `carpetas <id>` printed such a folder's name and
+flags and stopped there, so an operator staring at every READ folder sitting
+at `nuevos=0` could not tell "nothing arrived anywhere" from "mail is piling
+up in Spam, which this source never looked at in the first place". Reuses
+the exact same read-only EXAMINE `diagnosticar_carpeta` already issues --
+MESSAGES and UIDNEXT only, never UIDVALIDITY or a watermark, since this
+source has no cursor at all for a folder it has never synced. For a
+Junk/Spam folder specifically (`_carpeta_es_spam`, the `\\Junk`-first,
+name-fallback-only-when-no-OTHER-SPECIAL-USE-attribute rule
+`_carpeta_excluida` already applies, narrowed to Junk/Spam), also counts how
+many messages arrived in the last 7 days with one more `UID SEARCH SINCE`
+-- never a FETCH, so no content is ever read -- and never guesses: a SEARCH
+the server itself refuses is reported as unknown, with its own reason,
+rather than silently omitted or assumed zero.
+
 BUZON-IMAP-BODYSTRUCTURE-CACHE-1: before this slice, a message with an
 attachment that matched a rule had its own BODYSTRUCTURE fetched THREE
 times over the wire for the exact same, unchanged structure -- once inside
@@ -439,6 +458,32 @@ def _carpeta_excluida(banderas: Sequence[str], nombre: str) -> bool:
     return nombre.casefold() in _NOMBRES_EXCLUIDOS
 
 
+# BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- the Junk/Spam subset of
+# `_BANDERAS_EXCLUIDAS`/`_NOMBRES_EXCLUIDOS` above, used only to decide
+# whether an UNREAD folder's own 7-day arrival count is worth asking the
+# server for at all: `carpetas`'s own report has nothing useful to say
+# about a Trash, Sent, Drafts or All-Mail folder filling up, only about a
+# Junk/Spam one, since that is the one place bank or customer mail could be
+# silently piling up unseen.
+_BANDERA_JUNK = "\\junk"
+_NOMBRES_JUNK = frozenset(n.casefold() for n in ("Junk", "Junk E-mail", "Junk Email", "Spam"))
+
+
+def _carpeta_es_spam(banderas: Sequence[str], nombre: str) -> bool:
+    """Whether `nombre` is a Junk/Spam folder -- `\\Junk` (RFC 6154) first,
+    the same flag-first, name-fallback-only-when-no-OTHER-known-SPECIAL-USE
+    attribute rule `_carpeta_excluida` already applies above, scoped to
+    Junk/Spam only: a folder flagged `\\Trash` (or any other known
+    SPECIAL-USE attribute) is never mistaken for Junk by this check, even
+    if it happens to be named "Spam"."""
+    banderas_cf = {b.casefold() for b in banderas}
+    if _BANDERA_JUNK in banderas_cf:
+        return True
+    if banderas_cf & _ATRIBUTOS_SPECIAL_USE_CONOCIDOS:
+        return False
+    return nombre.casefold() in _NOMBRES_JUNK
+
+
 def _carpeta_en_lista(nombre: str, delimitador: str | None, carpetas: Sequence[str]) -> bool:
     """`nombre` matches one of `carpetas`' own entries exactly, or sits
     under one of them in the server's own hierarchy (`entrada +
@@ -698,6 +743,28 @@ class DiagnosticoCarpeta:
     nuevos: int | None
 
 
+@dataclass(frozen=True)
+class DiagnosticoCarpetaNoLeida:
+    """One folder THIS source would NOT read today, diagnosed read-only for
+    the `carpetas` operator command (BUZON-CARPETAS-CONTEO-NO-LEIDAS-1):
+    its own MESSAGES/UIDNEXT, from the same EXAMINE `diagnosticar_carpeta`
+    already issues for a read folder -- never UIDVALIDITY or a watermark,
+    since this source has no cursor at all for a folder it has never
+    synced and never will. `es_spam` is `_carpeta_es_spam`'s own verdict
+    for this folder. `ultimos_7_dias` is a Junk/Spam folder's own count of
+    messages whose INTERNALDATE falls in the last 7 days (`UID SEARCH
+    SINCE`, counts only, never a FETCH) -- `None` for any other folder,
+    which has nothing extra to report, OR whenever the server's own SEARCH
+    refused to answer (`ultimos_7_dias_error` then carries the reason):
+    never a guessed count in its place."""
+
+    mensajes: int
+    uidnext: int | None
+    es_spam: bool
+    ultimos_7_dias: int | None
+    ultimos_7_dias_error: str | None
+
+
 class ClienteImap:
     def __init__(
         self,
@@ -865,6 +932,58 @@ class ClienteImap:
             return 0
         conexion = self._conexion_activa()
         typ, dat = _invocar_conexion("buscar", lambda: conexion.uid("SEARCH", "UID", f"{uid_resumir}:*"))
+        if typ != "OK":
+            raise ClienteImapErrorTransitorio("buscar", detalle=typ)
+        cadena = dat[0].decode("ascii", errors="replace") if dat and dat[0] else ""
+        return len({int(tok) for tok in cadena.split()})
+
+    def diagnosticar_carpeta_no_leida(
+        self, nombre: str, banderas: Sequence[str], *, desde_7_dias: datetime.datetime
+    ) -> DiagnosticoCarpetaNoLeida:
+        """For the `carpetas` operator command (BUZON-CARPETAS-CONTEO-NO-
+        LEIDAS-1): `nombre` is a folder THIS source would NOT read, but is
+        EXAMINEd anyway -- the same read-only EXAMINE `diagnosticar_carpeta`
+        already issues above -- so an operator can tell a silent source
+        (every READ folder stuck at `nuevos=0`) apart from one where mail is
+        piling up somewhere this provider was never going to look at all.
+        Reports only MESSAGES and UIDNEXT: never UIDVALIDITY or a watermark,
+        since this source has no cursor for a folder it has never synced.
+        A folder whose own EXAMINE the server refuses raises
+        `ClienteImapErrorTransitorio`, exactly like `diagnosticar_carpeta`
+        already does, for the SAME caller-side handling (one folder's own
+        reason printed, the listing continues). For a Junk/Spam folder
+        (`_carpeta_es_spam`), also counts how many messages arrived in the
+        last 7 days (`_contar_desde_fecha`, `UID SEARCH SINCE`, counts only,
+        never a FETCH) -- that count's OWN failure never kills this folder's
+        line, since MESSAGES/UIDNEXT are still good: `ultimos_7_dias_error`
+        carries the reason instead, never a guessed count. Read-only: never
+        advances any cursor, since it is diagnostic, not a pass."""
+        _uidvalidity, uidnext, mensajes = self._examinar_carpeta(nombre)
+        es_spam = _carpeta_es_spam(banderas, nombre)
+        ultimos_7_dias: int | None = None
+        ultimos_7_dias_error: str | None = None
+        if es_spam:
+            try:
+                ultimos_7_dias = self._contar_desde_fecha(desde_7_dias)
+            except ClienteImapErrorTransitorio as exc:
+                ultimos_7_dias_error = str(exc)
+        return DiagnosticoCarpetaNoLeida(
+            mensajes=mensajes,
+            uidnext=uidnext,
+            es_spam=es_spam,
+            ultimos_7_dias=ultimos_7_dias,
+            ultimos_7_dias_error=ultimos_7_dias_error,
+        )
+
+    def _contar_desde_fecha(self, desde: datetime.datetime) -> int:
+        """How many messages the currently-EXAMINEd folder holds with an
+        INTERNALDATE at or after `desde` -- counts only, via `UID SEARCH
+        SINCE`, never a FETCH, for `diagnosticar_carpeta_no_leida`'s own
+        Junk/Spam 7-day count."""
+        conexion = self._conexion_activa()
+        typ, dat = _invocar_conexion(
+            "buscar", lambda: conexion.uid("SEARCH", "SINCE", _formato_fecha_imap(desde))
+        )
         if typ != "OK":
             raise ClienteImapErrorTransitorio("buscar", detalle=typ)
         cadena = dat[0].decode("ascii", errors="replace") if dat and dat[0] else ""

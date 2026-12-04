@@ -143,6 +143,12 @@ _CARPETAS_BIEN_CONOCIDAS: tuple[str, ...] = (
     "outbox",
 )
 
+# BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- the one well-known name above whose
+# probe also asks for `totalItemCount`, so `carpetas-graph` can tell the
+# operator how much mail sits in Junk Email, the Microsoft twin of the IMAP
+# report's own Junk/Spam 7-day count.
+_CARPETA_JUNK = "junkemail"
+
 # BUZON-GRAPH-502-1 -- the page-size ladder a persistently failing LIST page
 # degrades through, smallest last, before giving up: `$top=10`, then
 # `$top=1`. Each step is tried only if the page's current size is still
@@ -270,6 +276,11 @@ class CarpetaGraph:
     nombre: str
     id: str
     bien_conocida: str | None
+    # BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- the Junk Email folder's own
+    # `totalItemCount`, read off the SAME probe GET `listar_carpetas`
+    # already issues for it, never an extra call. `None` for every other
+    # row, and for Junk Email itself when this mailbox has none.
+    total_junk: int | None = None
 
 
 @dataclass(frozen=True)
@@ -559,7 +570,11 @@ class GraphClient:
         `fijar-carpetas` without guessing. One `/me/mailFolders` LIST
         call, plus one `/me/mailFolders/{nombre}` GET per well-known
         name this client probes -- every one of them a GET, like every
-        other call this client makes."""
+        other call this client makes. The Junk Email probe
+        (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`) also asks for
+        `totalItemCount` on that SAME GET -- no extra call -- carried on
+        its own row as `CarpetaGraph.total_junk`, `None` for every other
+        row and for Junk Email itself when this mailbox has none."""
         respuesta = self._get(
             "/me/mailFolders", params={"$top": "250", "$select": "displayName,id"}, paso="carpetas"
         )
@@ -567,12 +582,17 @@ class GraphClient:
         filas = respuesta.json().get("value", [])
 
         id_a_bien_conocida: dict[str, str] = {}
+        total_junk: int | None = None
         for nombre_bk in _CARPETAS_BIEN_CONOCIDAS:
+            select = "id,totalItemCount" if nombre_bk == _CARPETA_JUNK else "id"
             respuesta_bk = self._get(
-                f"/me/mailFolders/{nombre_bk}", params={"$select": "id"}, paso="carpetas"
+                f"/me/mailFolders/{nombre_bk}", params={"$select": select}, paso="carpetas"
             )
             if respuesta_bk.status_code == 200:
-                id_a_bien_conocida[respuesta_bk.json()["id"]] = nombre_bk
+                cuerpo_bk = respuesta_bk.json()
+                id_a_bien_conocida[cuerpo_bk["id"]] = nombre_bk
+                if nombre_bk == _CARPETA_JUNK:
+                    total_junk = cuerpo_bk.get("totalItemCount")
 
         return sorted(
             (
@@ -580,6 +600,9 @@ class GraphClient:
                     nombre=fila.get("displayName") or "",
                     id=fila["id"],
                     bien_conocida=id_a_bien_conocida.get(fila["id"]),
+                    total_junk=(
+                        total_junk if id_a_bien_conocida.get(fila["id"]) == _CARPETA_JUNK else None
+                    ),
                 )
                 for fila in filas
             ),
