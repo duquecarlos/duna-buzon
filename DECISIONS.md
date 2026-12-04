@@ -9668,3 +9668,202 @@ build.
    out-of-`touches:` gaps this slice's own diff does not touch.
 9. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
    slice).
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H -- a per-source TODAY total survives `historial.jsonl`'s own 20-pass window (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This slice's own FRESH lens was THE OPERATOR'S VIEW: Carlos and the
+desk only see this connector through `duna-deploy-buzon status` (`comando_estado`), `registros` (the
+systemd journal) and `alertas` (`comando_alertas`) -- censused against what an operator needs at a
+glance: per source, the last good read, the unread backlog, what was forwarded and skipped TODAY, why a
+source stopped and the one command that fixes it, and whether a warning repeats forever or ages out. The
+failure that matters is a problem nobody notices, or a line so noisy it stops being read.
+
+### Investigation, with file:line
+
+Censused each area the spec named, against `cli.comando_estado`/`comando_alertas` and the files they read:
+
+- **Per source, the last good read** -- already true and durable: `historial.cargar_ultimo_exito`/
+  `alerta.cargar_auth_fallando_desde` (BUZON-ESTADO-REAL-1/-2) answer "when did this source last actually
+  sync" for the Cuenta heartbeat even once every retained pass has failed. The console path never needed
+  a separate fix: `_estado_alerta`'s own ALERTA line (`cli.py:194`) already names the instant the CURRENT
+  failure streak began -- the same fact, stated the other way round. No mismatch.
+- **Unread backlog** -- `comando_carpetas` (`cli.py:1602`) already answers this precisely
+  (BUZON-CARPETAS-CONTEO-NO-LEIDAS-1), but only on demand, as a command separate from `status`; `estado`
+  never folds it in automatically. Weighed and set aside: an EXAMINE/SEARCH round trip per folder is a
+  real cost to add to the command run most often (every 10 minutes, same cadence as a pass), for a number
+  that changes far more slowly -- named below as `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, a cadence/opt-in
+  design question, not a plain reuse.
+- **What was forwarded and skipped TODAY** -- **found and fixed here.** `deploy/systemd/duna-buzon.timer:5`
+  (`OnCalendar=*:0/10`) runs a pass every 10 minutes, 144 times a day, against `historial.py:87`
+  (`CAPACIDAD = 20`) -- roughly 3.3 hours of retained per-pass detail, and `comando_estado`'s own default
+  (`PASADAS_PREDETERMINADAS = 5`, `cli.py:141`) shows only 50 minutes of it. There was no way to answer
+  "what did this source do today" without manually summing a window that does not even reach back a full
+  day, and for most of the day it reaches back none of it at all. Confirmed by grepping every source file
+  for `today`/`hoy`: every match was a comment about present-day BEHAVIOUR, never a totals feature.
+- **Why a source stopped, and the one command that fixes it** -- already solid: `_remedio_credencial`
+  (`cli.py:177`) names `_comando_entrar_host`'s own exact host command for an auth failure
+  (BUZON-REMEDIO-COMANDO-HOST-1); `_entrada_rechazo_permanente` (`cli.py:320`) names the stuck HTTP status
+  (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A); `_entrada_silencio` (`cli.py:257`) names its own remedy
+  (BUZON-ALERTA-SILENCIO-1). No mismatch.
+- **Whether a warning repeats forever or ages out** -- every ALERTA line is recomputed LIVE on each call
+  from the CURRENT condition (`_estado_alerta`/`_entrada_rechazo_permanente`/`_entrada_silencio`), never
+  logged once and replayed: it clears the instant the condition genuinely resolves, and a permanent
+  rejection correctly keeps showing because the underlying block really does persist until something
+  changes. No stale-forever alert defect found.
+
+`BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`) was weighed again under this
+slice's own lens and does not rank first: it is a narrow, two-sources-configured-at-once overlap, already
+named with its own RULING-shaped options, while the TODAY-totals gap is a plain, additive, no-RULING
+fix that applies to every source, every day, and matches the spec's own named failure exactly.
+
+### What changed
+
+`src/duna_buzon/historial.py` -- a new `total_diario.json`, beside `historial.jsonl`/`ultimo_exito.json`:
+`TotalDiario` (`fecha`, `vistos`, `reenviados`, `duplicados`, `omitidos`, `pasadas`), `cargar_total_diario`
+(same corrupt/missing-is-`None` tolerance as `cargar_ultimo_exito`) and `acumular_total_diario`, which
+folds one pass's own `RegistroPasada` into whatever is stored: starts fresh the moment the stored `fecha`
+differs from the one passed in (a new day never inherits the one before it), otherwise adds and counts one
+more `pasadas`. Written atomically, same as every other file in this module.
+
+`src/duna_buzon/cli.py` -- `_agregar_historial` (the single choke point every source's own pass, ordinary
+or `reenvio`, success or stop, already passes through) now also calls `acumular_total_diario`, keyed by
+`finalizado_en.date().isoformat()` -- the PASS's own UTC date, never the clock at read time. A new
+`_imprimir_total_diario` prints `fuente=<id> hoy(<fecha>) vistos=<n> reenviados=<n> duplicados=<n>
+omitidos=<n> pasadas=<n>` in `comando_estado`'s own per-source loop, right after the latest pass's own
+`estado.json` line -- but ONLY when the stored `fecha` equals `_ahora()`'s own date: a source stuck for
+days keeps a stale date on disk (by design, since nothing contributed to today), and printing that
+labelled "hoy" would claim activity that never happened, so it stays silent and lets the ALERTA/silence
+line already printed above it explain why.
+
+`README.md` gains a new "The operator's own view" census section (between the attachments section and the
+final ranked follow-up list), documenting this table and the fix, a new `fuentes/<id>/total_diario.json`
+line in the Shape section, and the ranked follow-up list is rewritten: names one new item
+(`BUZON-STATUS-BACKLOG-AUTOMATICO-1`) and re-ranks `BUZON-DEDUPE-SIN-MESSAGE-ID-1` down, since this
+census weighed it again and it did not rank first.
+
+### What was NOT built
+
+- **`BUZON-STATUS-BACKLOG-AUTOMATICO-1`** -- folding the unread-backlog count into `status` automatically:
+  a real cost (an extra round trip per folder) on the command run most often, for a number that moves far
+  more slowly than that -- a cadence/opt-in design question for whoever picks it up, not a plain reuse of
+  `comando_carpetas`.
+- **`BUZON-DEDUPE-SIN-MESSAGE-ID-1`** -- weighed again under this slice's own spec point 3 ("take it only
+  if it ranks first") and set aside: see Investigation above.
+- A background midnight-rollover job for `total_diario.json` -- never needed: the reset happens lazily,
+  correctly, the moment the next pass's own date differs from what is stored.
+- Folding `total_diario.json` into the Cuenta heartbeat (`_estado_wire_para`) -- that contract's own
+  `FuenteEstadoWire` shape (`cuenta.py`) is cross-repo; adding a field to it was never part of this
+  slice's own `touches:` and was never asked for.
+
+### Tests, full list
+
+`tests/test_historial.py`, 8 new, mirroring `ultimo_exito`'s own test shape:
+- `test_total_diario_sin_archivo_es_none`
+- `test_total_diario_primera_pasada_del_dia_arranca_desde_cero`
+- `test_total_diario_suma_varias_pasadas_del_mismo_dia`
+- `test_total_diario_una_pasada_fallida_sigue_contando_con_ceros`
+- `test_total_diario_un_nuevo_dia_nunca_hereda_el_total_anterior`
+- `test_total_diario_archivo_corrupto_es_none`
+- `test_total_diario_archivo_corrupto_se_reemplaza_en_la_siguiente_pasada`
+- `test_total_diario_archivo_es_modo_0600` (skipped on Windows, same as `ultimo_exito`'s own twin)
+
+`tests/test_cli.py`, 4 new:
+- `test_estado_sin_total_diario_no_muestra_la_linea_de_hoy` -- no file, no line.
+- `test_estado_muestra_el_total_diario_de_hoy` -- two same-day passes sum correctly in `estado`'s own
+  printed line.
+- `test_estado_total_diario_de_ayer_no_se_muestra_como_si_fuera_hoy` -- a stale stored date never prints
+  as "hoy".
+- `test_total_diario_persistido_tras_una_pasada_real` -- end to end through `comando_sincronizar` with a
+  real `_agregar_historial` call (mirroring `test_rechazo_permanente_persistido_en_el_historial_tras_
+  una_pasada_real`'s own pattern): a real pass's counts land in `total_diario.json`, and `estado` reads
+  them back on the very next run.
+
+### Gate, measured
+
+Base floor, this repository's own immediately prior ledger entry (`BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-G`, `DECISIONS.md:9593-9607`), the exact tree this slice branched from (`main` at
+`ba3ad6773bd3260704e1933efa592540ee54afcf`, confirmed by `git rev-parse`), not re-measured:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1183 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1163 passed, 20 skipped
+
+Collected and run on this slice's own final tree (branch tip, before the merge):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1195 tests collected in 2.62s
+
+    .venv/Scripts/python.exe -m pytest -q
+    1174 passed, 21 skipped in 107.47s (0:01:47)
+
+Reconciled against the base floor above: 1195 - 1183 = 12 new collected, 1174 - 1163 = 11 new passed, 21 -
+20 = 1 new skipped -- matching exactly the 12 new tests named above (8 + 4), 11 running (the Windows-mode
+test skips on this host, same as `ultimo_exito`'s own twin already does), 0 new failures, nothing
+pre-existing broke.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-h` tip `5da4af34b0024d9c85258931c0937ae5e1758b93`, tree
+`8b83fe0785639da7c9c39d4e5e4c6ba8d7e3fbe9`. Merge commit `fe9e220f005406aab4ba7d528935030590ad4969`, tree
+`8b83fe0785639da7c9c39d4e5e4c6ba8d7e3fbe9` -- identical, and `git diff --stat HEAD feat/buzon-siguiente-
+seguimiento-2026-12-04-h` after the merge printed nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own SHAPE changed for any
+EXISTING file: `total_diario.json` is a brand-new file, parallel to `ultimo_exito.json`, never a new field
+bolted onto one already read by another tool. No cross-repo contract or DTO change -- `finanzas.py`,
+`limites.py` and `cuenta.py` are untouched; nothing posted to Finanzas or Cuenta Duna changes shape. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; the new `README.md` section and the one new `estado`
+line are operator documentation/diagnostics, the same category every other paragraph and counter in this
+repository already is. All three conditions clear, so this slice merges on green without waiting for
+further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`), with a
+fresh lens for this repository: the operator's own view. This slice censused `status`/`registros`/
+`alertas` against what an operator needs at a glance, found that every area the spec named was already
+solid except one -- a day's own forwarded/skipped totals, unreachable once the timer's 10-minute cadence
+had rolled `historial.jsonl`'s own 20-pass window past the start of the day -- fixed it with a new,
+reused-shape running total and twelve new tests, and named the smaller gap (folding the backlog count into
+`status` itself) it chose not to build.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): the
+   systemd `TimeoutStartSec=` RULING for whoever owns `deploy/` next.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (named by `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`,
+   unchanged): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source.
+3. **New, named here**: `BUZON-STATUS-BACKLOG-AUTOMATICO-1` -- fold `carpetas`/`carpetas-graph`'s own
+   unread-backlog counts into `status` automatically, instead of a separate command an operator has to
+   think to run; weighed and set aside this slice as a cadence/opt-in design question (a real per-folder
+   round-trip cost on the command run most often, for a number that moves far more slowly).
+4. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+   unchanged): Zoho's own inline-attachment-always-dropped gap.
+5. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): weighed again
+   this slice under its own spec's point 3 and did not rank first -- see Investigation above.
+6. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged): a cosmetic name-only gap and a cross-repo
+   storage-sanitisation question, respectively.
+7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   cross-repo, outside this repository's own `touches:`.
+8. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+9. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
+10. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+    unchanged): no live "catching up: N of M" signal for a long-running pass.
+11. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` /
+    `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (all named by earlier entries, unchanged): cross-repo,
+    untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps this slice's own diff does not
+    touch.
+12. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+    slice).
