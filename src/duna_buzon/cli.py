@@ -1788,9 +1788,11 @@ def comando_carpetas_graph(config: Config, id_fuente: str) -> int:
     where one applies, so the operator can choose a `carpetas` entry for
     `fijar-carpetas` without guessing. The Junk Email row also prints its
     own `totalItemCount` as `total_junk` (`BUZON-CARPETAS-CONTEO-NO-
-    LEIDAS-1`, `graph.GraphClient.listar_carpetas`'s own twin of the IMAP
-    report's Junk/Spam 7-day count) -- read-only, on a GET this command
-    already issues, never an extra call. Never prints message content."""
+    LEIDAS-1`) and, now, the actual Microsoft twin of the IMAP report's
+    own Junk/Spam 7-day ARRIVAL count as `ultimos_7_dias`
+    (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`,
+    `graph.GraphClient.listar_carpetas`'s own `desde_7_dias`) -- never
+    prints message content."""
     _migrar_si_necesario(config)
     todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
     try:
@@ -1810,9 +1812,10 @@ def comando_carpetas_graph(config: Config, id_fuente: str) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    desde_7_dias = _ahora() - datetime.timedelta(days=7)
     cliente = GraphClient(token)
     try:
-        listado = cliente.listar_carpetas()
+        listado = cliente.listar_carpetas(desde_7_dias=desde_7_dias)
     except GraphError as exc:
         print(f"error: {exc.motivo}", file=sys.stderr)
         return 1
@@ -1824,6 +1827,10 @@ def comando_carpetas_graph(config: Config, id_fuente: str) -> int:
         linea = f"carpeta={carpeta.nombre!r} bien_conocida={bien_conocida} id={carpeta.id}"
         if carpeta.total_junk is not None:
             linea += f" total_junk={carpeta.total_junk}"
+        if carpeta.ultimos_7_dias is not None:
+            linea += f" ultimos_7_dias={carpeta.ultimos_7_dias}"
+        elif carpeta.ultimos_7_dias_error is not None:
+            linea += f" ultimos_7_dias=desconocido error={carpeta.ultimos_7_dias_error}"
         print(linea)
     return 0
 

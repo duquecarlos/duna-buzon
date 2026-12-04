@@ -1997,6 +1997,8 @@ def test_comando_carpetas_graph_junk_email_imprime_total_junk(
             return httpx.Response(200, json={"id": "AAA"})
         if segmentos[-1] == "junkemail":
             return httpx.Response(200, json={"id": "CCC", "totalItemCount": 37})
+        if segmentos[-1] == "messages":
+            return httpx.Response(200, json={"value": [{"id": "m1"}]})
         return httpx.Response(404, json={"error": "not found"})
 
     monkeypatch.setattr(
@@ -2006,7 +2008,51 @@ def test_comando_carpetas_graph_junk_email_imprime_total_junk(
 
     lineas = capsys.readouterr().out.strip().splitlines()
     assert "carpeta='Bandeja de entrada' bien_conocida=inbox id=AAA" in lineas
-    assert "carpeta='Correo no deseado' bien_conocida=junkemail id=CCC total_junk=37" in lineas
+    assert (
+        "carpeta='Correo no deseado' bien_conocida=junkemail id=CCC total_junk=37"
+        " ultimos_7_dias=1" in lineas
+    )
+
+
+def test_comando_carpetas_graph_junk_email_7_dias_falla_imprime_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.graph import GraphClient
+
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path, id="hotmail-carlos", proveedor="microsoft")
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200, json={"value": [{"displayName": "Correo no deseado", "id": "CCC"}]}
+            )
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC", "totalItemCount": 37})
+        if segmentos[-1] == "messages":
+            return httpx.Response(503, json={"error": "unavailable"})
+        return httpx.Response(404, json={"error": "not found"})
+
+    monkeypatch.setattr(
+        cli,
+        "GraphClient",
+        lambda token: GraphClient(
+            token, transport=httpx.MockTransport(handler), dormir=lambda segundos: None
+        ),
+    )
+    assert cli.comando_carpetas_graph(config, "hotmail-carlos") == 0
+
+    salida = capsys.readouterr().out
+    lineas = salida.strip().splitlines()
+    assert (
+        "carpeta='Correo no deseado' bien_conocida=junkemail id=CCC total_junk=37"
+        " ultimos_7_dias=desconocido error=graph carpetas http=503" in lineas
+    )
+    # The error string already carries its own "graph" prefix (`GraphError.
+    # motivo`) -- never doubled.
+    assert "error=graph graph" not in salida
 
 
 def test_comando_carpetas_graph_id_desconocido_es_error(
