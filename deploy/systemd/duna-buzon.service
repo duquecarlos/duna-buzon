@@ -13,6 +13,36 @@ WorkingDirectory=/srv/duna/repos/duna-buzon
 EnvironmentFile=/srv/duna/env/buzon.env
 EnvironmentFile=/srv/duna/env/buzon-conector.env
 ExecStart=/srv/duna/repos/duna-buzon/.venv/bin/python -m duna_buzon sincronizar
+
+# BUZON-SYSTEMD-ENDURECIMIENTO-1 -- defense in depth, not a reaction to any
+# found exploit: every write and every mutable read this connector makes is
+# already confined to $BUZON_DATOS (/srv/duna/data/buzon) by its own code
+# (cripto.py/cursor.py/historial.py/fuentes.py/alerta.py/cli.py -- see this
+# slice's own ledger entry, DECISIONS.md, for the file:line census), so the
+# unit is now told the same thing: nothing under `duna`'s own account
+# outside that one tree needs to be writable for a normal pass to succeed.
+# Directives below are limited to ones with a certain, harmless effect on a
+# plain Python HTTPS/IMAP client -- nothing here touches networking,
+# namespaces, syscalls or kernel logging, none of which this slice's own
+# census covered.
+NoNewPrivileges=yes
+# Safe precisely because nothing in this codebase ever writes through the
+# system temp directory: every `tempfile.mkstemp` call here is given
+# `dir=<the final file's own parent>`, always already under
+# ReadWritePaths= below, never the default TMPDIR.
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/duna/data/buzon
+# The app and its venv live under /srv/duna/repos, never /home or /root, so
+# this can be the stronger, full-deny form rather than ProtectHome=read-only.
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
 # No Restart= -- a refused or crashed pass must stay "failed" until the
 # next scheduled run, never be retried immediately by systemd itself.
 # Nobody watches this unit's stdout on a schedule: a failed-unit state IS

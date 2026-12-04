@@ -1033,7 +1033,7 @@ on disk.
 | A full disk / an unwritable state directory -- does it fail loudly, or corrupt a state file? | `cursor.json`/`cursor_proveedor.json`/`historial.jsonl`/`ultimo_exito.json`/`total_diario.json`/`fuente.json` already write via a temp file plus `os.replace`, so a write that cannot complete leaves the PREVIOUS file in place. But `cache.bin`/`credencial.bin` (`auth.py`/`credencial_imap.py`), `alerta.json`/`visto.json`/`primera_pasada.json`/`carpetas_actual.json`/`carpetas_base.json` (`alerta.py`), and `estado.json` (`cli.py`) -- every one of them written through `cripto.escribir_archivo_sensible` -- were the one remaining truncate-in-place writer: `O_TRUNC`, write, done. A kill mid-write there left the file truncated. **Found and fixed below.** |
 | Clock skew | `_ahora()` (`cli.py`) is the one clock every pass reads, for `total_diario.json`'s own UTC calendar date and the auth/silence alert thresholds -- a skewed host clock could misfile a day's totals or misjudge a threshold, but nothing on this host corrects a clock from software; outside what a code change here can fix. |
 | Log volume and rotation | The systemd journal owns rotation; this connector's own one-line-per-pass summary (invariant 2) is already as small as a useful log line can be. No code-level lever here. |
-| The unit's hardening (`ProtectSystem`, `NoNewPrivileges`, `ReadWritePaths`) | `duna-buzon.service` already runs as `User=duna` (never root) but sets none of these -- a real defense-in-depth gap, smaller and less urgent than the write-corruption gap above. Named as a follow-up below, not built here. |
+| The unit's hardening (`ProtectSystem`, `NoNewPrivileges`, `ReadWritePaths`) | `duna-buzon.service` already runs as `User=duna` (never root) but sets none of these -- a real defense-in-depth gap, smaller and less urgent than the write-corruption gap above. Named as a follow-up below, not built here. **Built by `BUZON-SYSTEMD-ENDURECIMIENTO-1`, see that section below.** |
 
 **The one real, buildable defect this census found, and the one this slice fixes.** `primera_pasada.json`
 is read with a RAW `json.loads`, no `try`/`except` anywhere, at the very FIRST line of every single pass
@@ -1060,17 +1060,38 @@ file. Every caller gets this for free, with no change to its own code: the JSON/
 final mode (0600), and the directory it lands in are all unchanged -- the only difference is that a write
 which does not complete now leaves the PREVIOUS valid file in place instead of a truncated one.
 
+### The unit itself, sandboxed to its own data directory (BUZON-SYSTEMD-ENDURECIMIENTO-1)
+
+Named as a follow-up by the census above: `duna-buzon.service` already ran as `User=duna`, never root,
+but set none of the directives that would stop that process writing anywhere `duna` can write, not only
+its own state. Every write and every mutable read this connector's own code makes was already confined
+to `$BUZON_DATOS` (`/srv/duna/data/buzon` by default) -- censused by file:line in this slice's own ledger
+entry (`DECISIONS.md`) -- so the unit is now told the same thing explicitly: `NoNewPrivileges=yes`,
+`PrivateTmp=yes` (safe because every temp file this codebase writes is already created beside its own
+final file, under `ReadWritePaths=`, never the system temp directory), `ProtectSystem=strict` with
+`ReadWritePaths=/srv/duna/data/buzon` -- exactly that one directory, never the code directory or the env
+directory -- `ProtectHome=yes` (the app and its venv live under `/srv/duna/repos`, never `/home`),
+`ProtectKernelTunables=`/`ProtectKernelModules=`/`ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`,
+`LockPersonality=yes`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, and `UMask=0077` (consistent
+with the existing 0700/0600 permission discipline, `BUZON-PERMISOS-EXISTENTES-1`). `tests/
+test_systemd_endurecimiento.py` parses the unit as text (the same way `tests/
+test_host_deploy_entry_script.py` already checks the wrapper, never a real systemd) and asserts every one
+of those directives is set, that `ReadWritePaths=` matches the wrapper's own `$DATOS_DIR` exactly, and
+that it covers every path this codebase's own writers use and nothing wider.
+
+The wrapper's own `estado`/`alertas`/`carpetas`/`fijar-carpetas`/`rebobinar-cursor` calls run through
+`systemd-run` as a SEPARATE transient unit, not through `duna-buzon.service` itself -- they carry their
+own `--property=EnvironmentFile=`/`--property=WorkingDirectory=` but never inherit this unit's own
+sandbox directives, so none of them needed a change to keep working, and none gained the same hardening
+either. See `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy check
+(`systemd-analyze security`) and what to do if a pass starts failing with a permission error.
+
 ### Open follow-ups, ranked
 
 1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
    `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=`, so a `oneshot` pass recovering a
    genuinely large backlog can still be killed by systemd itself mid-pass -- still a RULING for whoever
    owns `deploy/` next.
-2. **New, named here**: `BUZON-SYSTEMD-ENDURECIMIENTO-1` -- `deploy/systemd/duna-buzon.service` runs as
-   `User=duna` but sets none of `NoNewPrivileges=`/`ProtectSystem=`/`ProtectHome=`/`ReadWritePaths=`: a
-   defense-in-depth gap (the process can write anywhere `duna` can, not only its own data directory), not
-   a defect this slice's own census found evidence of being exploited. Smaller and less urgent than the
-   write-corruption fix this slice built; not attempted here.
 3. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
    shape, for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
    quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
