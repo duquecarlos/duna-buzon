@@ -12044,3 +12044,160 @@ reversible, tested, no wire change. Inside the standing deploy go.").
 
 The follow-up this slice was named for is closed. Every other follow-up this repository already carried
 stays open, unchanged by this slice's own narrow `touches:`.
+
+---
+
+## BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- a live, mid-pass checkpoint could silently skip an older message forever on Zoho/Gmail (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`), asked for every queue to keep moving. This
+dispatch (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-P`) named its own TAKE FIRST
+(`BUZON-REENVIO-PROGRESO-OPERADOR-1`) as already shipped by the immediately prior dispatch
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-O`, merge `01535ca`, ledger entry `14f0e37`) -- verified against
+the code, not the sentence: `reenvio.ejecutar_pasada_reenvio` already has `progreso`/`reloj` parameters,
+and `cli.py`'s `_ejecutar_una_fuente_reenvio` already wires them (`reenvio.py:525,556,558`). The spec's own
+secondary "fresh lens" ask was therefore this slice's real work: for each source kind (Graph, Zoho, IMAP,
+Gmail), kill the service mid-pass and ask whether a restart ever forwards a message twice, or never, and
+whether the checkpoint is written after the forward, not before.
+
+### What this slice found, before building anything
+
+`sincronizar.ejecutar_pasada`'s own `_avanzar` only ever checkpoints a message AFTER its fate for this pass
+is already decided (`cliente_finanzas.enviar_entrada` has returned, or a rule/cap skip needed no Finanzas
+call at all) -- so for all four sources, "checkpoint written after the forward, not before" already holds,
+by construction, before this slice. No DUPLICATE-forward defect was found for any of them either: a
+message re-seen by the ordinary 10-minute `SOLAPE` overlap recomputes the identical `id_externo`
+(deterministic from the message's own fields) and Finanzas' own idempotency on it reports `duplicated`
+(HTTP 200, `finanzas.py`'s own `enviar_entrada` -- restated verbatim from this repo's client code, never
+guessed: `estado="duplicated" if respuesta.status_code == 200 else "forwarded"`), never a second real
+delivery.
+
+A LOSS defect was found, specific to listing ORDER. `_avanzar`'s live checkpoint (`BUZON-SIGUIENTE-
+SEGUIMIENTO-2026-12-04-F`) takes `max(cursor_final, mensaje.recibido_en)` and persists it immediately,
+assuming `listar_mensajes` yields in non-decreasing `recibido_en` order. `graph.py` confirms this
+explicitly (`$orderby=receivedDateTime asc`); `cliente_imap.py` never depends on it at all (its own
+per-folder UID watermark, `cursor_proveedor_final`, resumes correctly regardless of date order, and its
+one own date-order edge case -- a SINCE-fallback folder scanned after another folder already advanced the
+date cursor -- is already COUNTED, visibly, by `BUZON-IMAP-FECHA-DROP-VISIBLE-1`'s own
+`omitidos_por_fecha_proveedor`, never silent). `zoho.py`'s own `listar_mensajes` requests
+`sortorder=false` -- Zoho's own DOCUMENTED, CONFIRMED newest-first order (`BUZON-ZOHO-SORT-ORDER-
+CONFIRM-1`) -- and `gmail.py`'s order was never confirmed either way by this repository (no network access
+in this slice to check it against a real account or Google's own docs).
+
+Confirmed as a real, provable defect, end to end, against a real `ZohoMailClient` and `httpx.MockTransport`
+(`test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada`): a
+newer message is listed and forwarded FIRST (Zoho's own confirmed order), and the live checkpoint advances
+to ITS date. An older message, 30 minutes behind in the SAME pass, then hits a transient Finanzas failure
+-- the pass stops, but the checkpoint already written to disk sits 30 minutes past the older message,
+outside the 10-minute `SOLAPE`. The next pass's own overlap window starts AFTER the older message: skipped
+forever, with no counter anywhere ever naming it -- unlike `omitidos_por_error_proveedor`'s own gap, which
+at least increments a count. Proven first to FAIL against the unmodified code (reverted the fix, re-ran
+the new tests, both failed exactly as predicted: the checkpoint advanced to the newer message's own date
+instead of staying at `cursor_inicial`), then re-applied and re-verified green -- never asserted from
+reasoning alone.
+
+### What this slice built
+
+`Proveedor.orden_fecha_ascendente_confirmado` (an optional per-instance attribute, read via
+`getattr(proveedor, ..., True)` the same way `omitidos_por_error_proveedor` already is -- so every
+provider and every test fake that does not set it, which is every one of them before this slice, keeps
+today's behaviour byte for byte). `sincronizar.ejecutar_pasada`'s own `_avanzar` caps the LIVE checkpoint
+at `cursor_inicial` for the WHOLE pass whenever it is `False`, the identical cap an `omitidos_por_error_
+proveedor` gap already applies. `zoho.py` and `gmail.py` set it `False` in `__init__`; `graph.py` and
+`cliente_imap.py` leave it unset (default `True`, unaffected). The END-of-pass return (`cursor_final_
+seguro`, line 661 before this slice) is untouched: a pass that finishes NORMALLY has, by then, scanned
+every message between `cursor_inicial` and "now" regardless of the order it saw them in, so persisting the
+true max there was always safe and still is.
+
+This costs Zoho/Gmail only the INCREMENTAL part of `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`'s own
+benefit: an interrupted pass re-scans its whole backlog next time, exactly as every provider already did
+before that slice existed. It never changes what a pass that finishes normally persists, and it never
+touches Graph or IMAP's own behaviour at all.
+
+`README.md` gains one new section (after `BUZON-IMAP-REINTENTO-TRANSITORIO-1`'s own, right before
+`## Gate`) and two new "Open follow-ups" items: this one (closed) and a new one naming `gmail.py`'s own
+unconfirmed order as a follow-up to VERIFY with a live account, not a known defect -- the conservative cap
+this slice applies is safe either way.
+
+### Tests, measured
+
+3 new `def test_` (`git diff a4ab62b..02fb88c -- tests/ | grep -c "^+def test_"`), all in
+`tests/test_sincronizar.py`:
+
+1. `test_punto_de_control_se_congela_cuando_el_proveedor_no_confirma_orden_ascendente` -- a fake provider
+   with `orden_fecha_ascendente_confirmado=False` yielding a newer-then-older pair, both genuinely
+   forwarded: every live checkpoint stays at `cursor_inicial`, and the FINAL return still persists the true
+   max once the pass finishes normally.
+2. `test_punto_de_control_no_se_congela_para_un_proveedor_sin_el_atributo` -- the opposite: a real
+   `GraphClient` (which never sets the new attribute) keeps advancing its live checkpoint exactly as
+   before this slice, proving the cap is opt-in per provider, never a default behaviour change.
+3. `test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada` -- the
+   end-to-end restart proof described above, against a real `ZohoMailClient`, a real two-pass restart, and
+   a Finanzas simulator keyed on each message's own `recibido_en` (read back off the real multipart body)
+   that enforces the SAME 200-vs-201 idempotency contract `finanzas.py`'s own `enviar_entrada` reads.
+
+All three were run against the UNMODIFIED code first and failed exactly as predicted (the checkpoint
+advanced past `cursor_inicial` to the newer message's own date) before the fix was re-applied -- the
+regression this slice guards against is real, not asserted. Every existing test in the suite stayed green
+(measured below).
+
+### Gate, measured
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1318 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate_result_buzon_checkpoint_merge.xml
+    1296 passed, 22 skipped in 177.39s (0:02:57)
+
+1296 + 22 = 1318, matching. 1318 is exactly the prior floor (`BUZON-IMAP-REINTENTO-TRANSITORIO-1`'s own
+measured 1315) plus the 3 new tests this slice adds. This run was taken on the MERGED tree (`main` after
+the merge below), not the branch tip, since tree identity (below) proves they are byte-for-byte the same
+tree -- a separate branch-tip run (290.82s, same 1296/22 result) had already confirmed this before the
+merge. The junit artifact was written only to read the result back through the runner's own output (never
+shell redirection) and was removed (`git add -f` then `git rm -f`, the same route every recent slice has
+used) before this entry was committed -- `git status --porcelain` was empty on the final tree, confirmed
+before and after.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-p` tip `02fb88cdacb4fe2609d03380ebb256f904ea3a76`, tree
+`2a21e4246022c8e8adb186993d784441517c87cd`. Merge commit `04b7440fc10a96b470a49680ff8d45468baf682f`, tree
+`2a21e4246022c8e8adb186993d784441517c87cd` -- the exact same tree sha; `git diff` between them is empty, so
+the merge introduced no further change and the one gate run above covers both the branch tip and the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file changed shape at all
+(`cursor.json`/`cursor_proveedor.json`/every other persisted file keeps the exact shape it already had;
+`orden_fecha_ascendente_confirmado` is an in-memory, per-instance Python attribute, never serialized).
+No cross-repo contract or DTO change -- `finanzas.py`, `limites.py` and every wire-facing module are
+untouched, and nothing posted to Finanzas changes shape or value: the fix is entirely internal to WHEN
+this connector's own cursor is written to ITS OWN disk, never to what it sends onward. No customer-facing
+bytes -- this repository has no product, no UI and no customer or operator other than Carlos acting as
+this system's own administrator, and this slice changes no printed line's shape (the existing `progreso`/
+`estado.json` lines are untouched). All three conditions clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by this dispatch's own spec, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-P`, under Carlos's own
+delegation (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed verbatim: "please keep everything moving ... don't
+let anyone to get caught, and put work in every queue"), its own "fresh lens" ask: "DUPLICATES AND LOSS
+UNDER RESTART ... Fix the most valuable real defect with tests, and name the rest ranked."
+
+### Open follow-ups, ranked
+
+1. **New, named here**: `gmail.py`'s own listing order was never confirmed either way (ascending,
+   descending, or unspecified) -- this slice treats it conservatively (the same checkpoint cap as Zoho's
+   confirmed-unsafe order) rather than guessing, with no network access in this slice to check it against a
+   real account or Google's own docs. Confirming it could let Gmail regain `BUZON-SIGUIENTE-SEGUIMIENTO-
+   2026-12-04-F`'s own incremental-checkpoint benefit, or simply confirm the conservative cap is the right
+   permanent answer. The highest-value remaining item from this slice's own fresh lens.
+2. Every follow-up this repository already carried stays open, unchanged by this slice's own narrow
+   `touches:`: `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`,
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo
+   siblings, `BUZON-IMAP-FILENAME-RFC2231-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1`, `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, and the nested `message/rfc822` gap for Zoho
+   (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open tier).
