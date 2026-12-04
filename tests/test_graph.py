@@ -385,6 +385,34 @@ def test_obtener_mensaje_completo_omite_adjuntos_en_linea_sin_pedirlos() -> None
     assert completo.adjuntos_descartados == 0
 
 
+def test_obtener_mensaje_completo_incluye_adjunto_en_linea_con_nombre_financiero() -> None:
+    """A bank that marks a real PDF statement `Content-Disposition: inline`
+    (rather than the usual `attachment`) must not have it silently dropped
+    -- that same filename is exactly why `reglas.coincide` matched the
+    message in the first place (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)."""
+    contenido = base64.b64encode(b"%PDF-extracto").decode("ascii")
+    llamadas_a_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            llamadas_a_adjunto.append(request)
+            return httpx.Response(200, json={"contentBytes": contenido})
+        return httpx.Response(200, json={"body": {"content": "<p>cuerpo</p>"}})
+
+    metadatos = [_metadato(id="a1", nombre="extracto.pdf", es_en_linea=True)]
+    cliente = _cliente_con(handler)
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(llamadas_a_adjunto) == 1
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "extracto.pdf"
+    assert completo.adjuntos[0].contenido == b"%PDF-extracto"
+    assert completo.adjuntos_descartados == 0
+    assert completo.adjuntos_en_linea_incluidos == 1
+
+
 @pytest.mark.parametrize(
     "tipo_odata", ["#microsoft.graph.itemAttachment", "#microsoft.graph.referenceAttachment"]
 )
@@ -406,6 +434,35 @@ def test_obtener_mensaje_completo_descarta_adjuntos_que_no_son_fileattachment(ti
     assert not llamadas_a_adjunto
     assert completo.adjuntos == ()
     assert completo.adjuntos_descartados == 1
+
+
+def test_obtener_mensaje_completo_inline_financiero_que_no_es_fileattachment_sigue_descartado() -> None:
+    """A financial-looking NAME is not enough on its own: an `itemAttachment`
+    or `referenceAttachment` still has no `contentBytes` to fetch, inline or
+    not -- the name-based rescue only ever applies to the inline SKIP, never
+    to the separate `tipo_odata` check right after it."""
+    llamadas_a_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            llamadas_a_adjunto.append(request)
+            return httpx.Response(200, json={"contentBytes": "deberia-no-pedirse"})
+        return httpx.Response(200, json={"body": {"content": "<p>cuerpo</p>"}})
+
+    metadatos = [
+        _metadato(
+            id="a1", nombre="extracto.pdf", es_en_linea=True, tipo_odata="#microsoft.graph.itemAttachment"
+        )
+    ]
+    cliente = _cliente_con(handler)
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert not llamadas_a_adjunto
+    assert completo.adjuntos == ()
+    assert completo.adjuntos_descartados == 1
+    assert completo.adjuntos_en_linea_incluidos == 0
 
 
 def test_obtener_mensaje_completo_mezcla_incluidos_en_linea_y_descartados() -> None:

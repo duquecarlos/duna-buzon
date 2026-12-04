@@ -203,6 +203,7 @@ from typing import Any, Protocol
 from duna_buzon import temporizadores
 from duna_buzon.graph import AdjuntoDescargado, AdjuntoMetadata, MensajeCompleto, MensajeResumen
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
+from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
 BUZON_PREDETERMINADO = "INBOX"
 
@@ -1227,8 +1228,18 @@ class ClienteImap:
             es_html = cuerpo_elegido.subtipo == "HTML"
 
         adjuntos: list[AdjuntoDescargado] = []
+        en_linea_incluidos = 0
         for metadato in metadatos_adjuntos:
-            if metadato.es_en_linea:
+            # An INLINE attachment (BODYSTRUCTURE's own disposition
+            # extension, `_ParteHoja.es_en_linea`) is almost always a
+            # decorative image referenced from the HTML body -- but UNLESS
+            # its own name looks PDF/XML/ZIP-shaped (`reglas.nombre_
+            # parece_adjunto_financiero`), in which case it is fetched and
+            # counted separately (`adjuntos_en_linea_incluidos`) instead of
+            # silently dropped (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G):
+            # that same name is exactly what made `reglas.coincide` match
+            # this message in the first place.
+            if metadato.es_en_linea and not nombre_parece_adjunto_financiero(metadato.nombre):
                 continue
             hoja = hojas.get(metadato.id)
             if hoja is None:
@@ -1236,5 +1247,12 @@ class ClienteImap:
             _, literal = self._fetch_uno(uid, f"BODY.PEEK[{hoja.numero}]")
             contenido = _decodificar_contenido(literal or b"", hoja.codificacion)
             adjuntos.append(AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=contenido))
+            if metadato.es_en_linea:
+                en_linea_incluidos += 1
 
-        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos), es_html=es_html)
+        return MensajeCompleto(
+            cuerpo_html=cuerpo_html,
+            adjuntos=tuple(adjuntos),
+            adjuntos_en_linea_incluidos=en_linea_incluidos,
+            es_html=es_html,
+        )

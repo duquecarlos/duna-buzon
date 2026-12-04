@@ -107,6 +107,7 @@ import httpx
 from duna_buzon import temporizadores
 from duna_buzon.graph import AdjuntoDescargado, AdjuntoMetadata, MensajeCompleto, MensajeResumen
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
+from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
 URL_BASE = "https://gmail.googleapis.com/gmail/v1"
 _TAMANO_PAGINA = 100
@@ -528,8 +529,20 @@ class GmailClient:
         hojas_por_id = {hoja.id_adjunto: hoja for hoja in hojas if hoja.nombre and hoja.id_adjunto}
 
         adjuntos: list[AdjuntoDescargado] = []
+        en_linea_incluidos = 0
         for metadato in metadatos_adjuntos:
-            if metadato.es_en_linea or not metadato.id:
+            # An INLINE attachment (Gmail's own `Content-Disposition`
+            # header, `_es_en_linea`) is almost always a decorative image
+            # referenced from the HTML body -- but UNLESS its own name
+            # looks PDF/XML/ZIP-shaped (`reglas.nombre_parece_adjunto_
+            # financiero`), in which case it is fetched and counted
+            # separately (`adjuntos_en_linea_incluidos`) instead of
+            # silently dropped (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G):
+            # that same name is exactly what made `reglas.coincide` match
+            # this message in the first place.
+            if metadato.es_en_linea and not nombre_parece_adjunto_financiero(metadato.nombre):
+                continue
+            if not metadato.id:
                 continue
             hoja = hojas_por_id.get(metadato.id)
             if hoja is not None and hoja.datos is not None:
@@ -538,16 +551,23 @@ class GmailClient:
                 # a real `attachmentId` to fetch with (a 404 waiting to
                 # happen), it embedded the bytes directly instead.
                 adjuntos.append(AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=hoja.datos))
-                continue
-            respuesta = self._get(
-                f"/users/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"
-            )
-            self._exigir_ok(respuesta, paso="adjunto")
-            datos = respuesta.json().get("data")
-            adjuntos.append(
-                AdjuntoDescargado(
-                    nombre=metadato.nombre or "adjunto", contenido=_decodificar_base64url(datos)
+            else:
+                respuesta = self._get(
+                    f"/users/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"
                 )
-            )
+                self._exigir_ok(respuesta, paso="adjunto")
+                datos = respuesta.json().get("data")
+                adjuntos.append(
+                    AdjuntoDescargado(
+                        nombre=metadato.nombre or "adjunto", contenido=_decodificar_base64url(datos)
+                    )
+                )
+            if metadato.es_en_linea:
+                en_linea_incluidos += 1
 
-        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos), es_html=es_html)
+        return MensajeCompleto(
+            cuerpo_html=cuerpo_html,
+            adjuntos=tuple(adjuntos),
+            adjuntos_en_linea_incluidos=en_linea_incluidos,
+            es_html=es_html,
+        )

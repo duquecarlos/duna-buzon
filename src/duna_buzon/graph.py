@@ -119,6 +119,7 @@ import httpx
 
 from duna_buzon import temporizadores
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
+from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
 URL_BASE = "https://graph.microsoft.com/v1.0"
 _TIPO_ODATA_ADJUNTO_ARCHIVO = "#microsoft.graph.fileAttachment"
@@ -291,6 +292,11 @@ class MensajeCompleto:
     # `itemAttachment` or `referenceAttachment`) -- `contentBytes` only
     # exists on `fileAttachment`, so these are never fetched, only counted.
     adjuntos_descartados: int = 0
+    # An INLINE attachment fetched anyway because its own name looks
+    # PDF/XML/ZIP-shaped (`reglas.nombre_parece_adjunto_financiero`) --
+    # see this module's own `obtener_mensaje_completo` and
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G.
+    adjuntos_en_linea_incluidos: int = 0
     # BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- whether `cuerpo_html`
     # is actually HTML (the default, and every provider/caller before this
     # slice, which always treated it as such) or already plain text (a
@@ -659,7 +665,20 @@ class GraphClient:
         returns -- selecting it in a `$select`/`$expand` over that base
         collection is what produced the 400 this replaces. An
         `itemAttachment` or `referenceAttachment` has no `contentBytes` at
-        all, so it is skipped and counted, never fetched."""
+        all, so it is skipped and counted, never fetched.
+
+        An INLINE attachment is skipped too -- UNLESS its own name looks
+        PDF/XML/ZIP-shaped (`reglas.nombre_parece_adjunto_financiero`,
+        BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G). `isInline` is Graph's own
+        signal for "referenced from the HTML body" (a signature, a logo),
+        never a signal about WHAT the attachment is -- a sender that marks
+        a real statement that way too had it dropped silently before this
+        slice, uncounted, even though that same name is exactly what made
+        `reglas.coincide` match the message in the first place
+        (`sincronizar.py`'s own `nombres_adjuntos` already includes every
+        attachment, inline or not). Counted separately
+        (`adjuntos_en_linea_incluidos`), never folded into `descartados`
+        below, since this attachment is INCLUDED, not dropped."""
         respuesta = self._get(f"/me/messages/{id_mensaje}", params={"$select": "body"}, paso="mensaje")
         self._exigir_ok(respuesta, paso="mensaje")
         cuerpo = respuesta.json()
@@ -674,9 +693,13 @@ class GraphClient:
 
         adjuntos: list[AdjuntoDescargado] = []
         descartados = 0
+        en_linea_incluidos = 0
         for metadato in metadatos_adjuntos:
+            es_en_linea_financiero = False
             if metadato.es_en_linea:
-                continue
+                if not nombre_parece_adjunto_financiero(metadato.nombre):
+                    continue
+                es_en_linea_financiero = True
             if metadato.tipo_odata != _TIPO_ODATA_ADJUNTO_ARCHIVO:
                 descartados += 1
                 continue
@@ -710,9 +733,12 @@ class GraphClient:
             adjuntos.append(
                 AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=contenido)
             )
+            if es_en_linea_financiero:
+                en_linea_incluidos += 1
         return MensajeCompleto(
             cuerpo_html=cuerpo_html,
             adjuntos=tuple(adjuntos),
             adjuntos_descartados=descartados,
+            adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
         )

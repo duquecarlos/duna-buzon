@@ -130,6 +130,15 @@ class Contadores:
     # sender or a subject -- a count only, same as every other counter
     # here.
     coincididos_por_remitente_original: int = 0
+    # How many INLINE attachments (Graph/Gmail/IMAP's own `es_en_linea`)
+    # were fetched and forwarded ANYWAY, because their own name looked
+    # PDF/XML/ZIP-shaped (`reglas.nombre_parece_adjunto_financiero`) rather
+    # than the decorative image `Content-Disposition: inline` almost always
+    # means -- see each provider's own `obtener_mensaje_completo`. Never a
+    # subset of `adjuntos_descartados` (these are INCLUDED, not dropped);
+    # never a filename -- a count only, same as every other counter here
+    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G).
+    adjuntos_en_linea_incluidos: int = 0
 
 
 @dataclass(frozen=True)
@@ -364,6 +373,7 @@ def ejecutar_pasada(
                 continue
 
             contadores.adjuntos_descartados += completo.adjuntos_descartados + empaque.descartados
+            contadores.adjuntos_en_linea_incluidos += completo.adjuntos_en_linea_incluidos
 
             resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
 

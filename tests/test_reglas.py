@@ -10,6 +10,7 @@ from duna_buzon.reglas import (
     ReglasInvalidasError,
     cargar_reglas,
     coincide,
+    nombre_parece_adjunto_financiero,
     parece_financiero_sin_coincidir,
     parsear_reglas,
 )
@@ -261,6 +262,16 @@ def test_parece_financiero_sin_coincidir_falso_sin_ningun_adjunto() -> None:
     candidato = MensajeCandidato(remitente="alguien@otro-dominio.com", asunto="hola", nombres_adjuntos=[])
     assert not coincide(candidato, _reglas())
     assert not parece_financiero_sin_coincidir(candidato)
+
+
+@pytest.mark.parametrize("nombre", ["extracto.pdf", "EXTRACTO.PDF", "datos.xml", "soporte.zip"])
+def test_nombre_parece_adjunto_financiero_reconoce_pdf_xml_zip(nombre: str) -> None:
+    assert nombre_parece_adjunto_financiero(nombre)
+
+
+@pytest.mark.parametrize("nombre", ["logo.png", "firma.jpg", ""])
+def test_nombre_parece_adjunto_financiero_falso_para_imagen_o_vacio(nombre: str) -> None:
+    assert not nombre_parece_adjunto_financiero(nombre)
 
 
 def test_ejemplo_enviado_no_contiene_remitentes_reales() -> None:

@@ -27,6 +27,13 @@ class MensajeFalso:
     asunto: str | None = "hola"
     recibido_en: str = "2026-03-01T10:00:00Z"
     adjuntos: list[tuple[str, bytes]] = field(default_factory=list)
+    # Positions within `adjuntos` (above) that `_transporte_graph` reports
+    # as `isInline: true` -- BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G's own
+    # integration test uses this to prove a REAL `GraphClient` still fetches
+    # and forwards an inline attachment whose own name is why the message
+    # matched a rule in the first place. Empty for every test that does not
+    # set it, unchanged from before this field existed.
+    indices_adjuntos_en_linea: frozenset[int] = field(default_factory=frozenset)
 
 
 def _meta_json_desde_multipart(cuerpo: bytes) -> dict:
@@ -64,7 +71,7 @@ def _transporte_graph(mensajes: list[MensajeFalso]) -> httpx.MockTransport:
                             "id": f"{id_mensaje}-{i}",
                             "name": nombre,
                             "size": len(contenido),
-                            "isInline": False,
+                            "isInline": i in mensaje.indices_adjuntos_en_linea,
                             "@odata.type": "#microsoft.graph.fileAttachment",
                         }
                         for i, (nombre, contenido) in enumerate(mensaje.adjuntos)
@@ -442,6 +449,45 @@ def test_regla_c_con_adjunto_zip_se_reenvia_con_el_adjunto(tmp_path) -> None:
 
     assert resultado.contadores.reenviados == 1
     assert resultado.contadores.adjuntos_descartados == 0
+    assert b"factura.zip" in capturado["cuerpo"]
+
+
+def test_regla_c_con_adjunto_zip_en_linea_se_reenvia_con_el_adjunto(tmp_path) -> None:
+    """A bank that marks a real ZIP/XML/PDF attachment `Content-Disposition:
+    inline` (Graph's own `isInline`) must not have it silently dropped: that
+    exact filename is why rule (c) matched this message in the first place
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G). Through a REAL `GraphClient`,
+    not a stub, so this proves the fix end to end -- the attachment that
+    made the message match actually reaches Finanzas."""
+    mensajes = [
+        MensajeFalso(
+            id="m1",
+            remitente="alguien@sin-relacion.com",
+            asunto="sin relacion",
+            adjuntos=[("factura.zip", b"PK\x03\x04contenido")],
+            indices_adjuntos_en_linea=frozenset({0}),
+        )
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    capturado: dict[str, bytes] = {}
+
+    def finanzas_capturar(request: httpx.Request) -> httpx.Response:
+        capturado["cuerpo"] = request.read()
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_capturar)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.adjuntos_descartados == 0
+    assert resultado.contadores.adjuntos_en_linea_incluidos == 1
     assert b"factura.zip" in capturado["cuerpo"]
 
 
