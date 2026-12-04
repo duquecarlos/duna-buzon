@@ -9229,3 +9229,211 @@ overlap it asked to prove.
    untouched by this slice.
 4. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
    slice).
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F -- recovery after a long outage: a checkpoint that survives an interrupted catch-up pass (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). `hotmail-carlos` has been auth-stopped since 2 Dec 17:00 and will be
+signed in again soon, so this slice's own FRESH lens was recovery after that outage: does a first pass
+after a long stop read every message from the gap, or silently skip some, on each reader this repository
+has (IMAP, Gmail, Microsoft Graph)? Is a large backlog read in bounded batches without timing out the
+unit? Are attachments from the gap fetched? Does status say anything about catching up? The failure that
+matters is a bank email from the gap silently never read. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by the
+immediately prior entry) was to be taken only if it ranked first under this lens.
+
+### Investigation, with file:line
+
+Censused each reader's own resume mechanism against the four risks the spec named by name:
+
+- **A stuck cursor / `UIDVALIDITY` change (IMAP)** -- `cliente_imap.py:1000-1052`: a folder's own stored
+  `(UIDVALIDITY, UID)` watermark is compared against the server's CURRENT `UIDVALIDITY` on every pass; a
+  mismatch (the server invalidated the old UID space) falls back to the date-bounded `SINCE` search for
+  that one folder, never silently trusting a watermark the server itself revoked
+  (`BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1`, unchanged, re-verified). A UID past a MATCHING watermark is new by
+  definition, however long the gap -- no expiry concept applies to this mechanism at all.
+- **Gmail's `historyId` expiring (~7 days)** -- `gmail.py:400-460` (`listar_mensajes`): the real sync path
+  never reads `historyId` at all. It queries `after:<desde - 1 day>` and filters exactly in Python
+  (`resumen.recibido_en < desde_utc`), then follows `nextPageToken` to exhaustion -- a plain, un-expiring
+  datetime cursor. `historyId` is read ONLY by the separate `medir_marca_buzon` (`gmail.py:462-487`),
+  called once per pass purely to feed the silence-detection comparison
+  (`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`); its own failure already degrades to "could not measure" rather
+  than a guess, and never touches what mail is actually fetched.
+- **A Graph delta token expiring** -- `graph.py:482-527` (`_listar_mensajes_de`/`listar_mensajes`): this
+  provider's sync path uses `$filter=receivedDateTime ge <cursor>` against `/me/messages` (or `/me/
+  mailFolders/{carpeta}/messages`), paginated via `@odata.nextLink` to exhaustion -- never Graph's own
+  `/delta` endpoint. There is no delta token anywhere in this client for one to expire.
+- **A large backlog read in bounded batches, without timing out the unit** -- NOT what this census found:
+  `sincronizar.ejecutar_pasada`'s own per-message loop (`sincronizar.py:208-367`, pre-slice) runs every
+  provider's listing generator to exhaustion inside ONE call, with no batching of any kind. The known,
+  already-named `BUZON-TIMER-TIMEOUTSTARTSEC-1` (`deploy/systemd/duna-buzon.service` sets no
+  `TimeoutStartSec=`) means a `oneshot` pass genuinely slower than systemd's own start-up timeout can be
+  killed mid-pass. Tracing what a kill like that -- or ANY uncaught exception, which the per-message `try`
+  at `sincronizar.py:243-311` deliberately does NOT catch when it comes from the provider's own listing
+  generator itself (only from turning an already-yielded message into a postable entry) -- actually does to
+  already-forwarded progress: `cli.py`'s `_ejecutar_una_fuente` (pre-slice, `cli.py:706-741`) called
+  `modulo_cursor.guardar_cursor`/`guardar_cursor_proveedor` exactly ONCE, after `ejecutar_pasada` returned.
+  Anything that ends the process before that return discards every checkpoint-worthy message this pass had
+  already safely forwarded -- the next attempt re-scans the identical window from the SAME pre-outage
+  cursor. **This is the one real, buildable defect this census found**: not a silent read-loss (every
+  reader above already avoids that), but a non-terminating-recovery risk -- a fault that recurs partway
+  through a large backlog on every attempt (an intermittent network blip, Finanzas briefly flapping, or
+  the already-known systemd kill) can keep the connector re-scanning the same prefix forever without
+  reaching the newer mail behind it.
+- **Attachments from the gap** -- `sincronizar.py:289` (`proveedor.obtener_mensaje_completo`) is called for
+  every MATCHED message regardless of its own age; nothing in any provider gates attachment fetching by how
+  old the message is. No mismatch.
+- **Status saying "catching up"** -- confirmed absent (`cli.py`, grepped for every `print`): one summary
+  line per source, printed only once the pass ends. Real, but smaller than the checkpoint gap above --
+  named as its own follow-up below rather than built here.
+
+`BUZON-DEDUPE-SIN-MESSAGE-ID-1` was weighed against the checkpoint gap and does not rank first: it is a
+narrow, two-sources-configured-at-once overlap with no shared dedupe key, already named with its own
+RULING-shaped options by the entry that found it, while the checkpoint gap is a structural weakness that
+applies to every single-sourced recovery pass, with a safe, additive fix and no RULING required.
+
+### What changed
+
+`src/duna_buzon/sincronizar.py` -- `ejecutar_pasada` gained an optional `punto_de_control` keyword
+(`Callable[[datetime.datetime, str | None], None] | None = None`, default `None` so every existing caller
+and test is byte-for-byte unaffected). `_avanzar` -- called only for a message ALREADY fully finished with
+(forwarded, duplicated, rejected, or skipped by rule/limit; never one left mid-flight) -- now also calls
+it, when given, with the SAME two cursor values this function would return if it stopped right there,
+including the identical live cap an unparsed provider row already forces on the final return
+(`cursor_inicial` for as long as `getattr(proveedor, "omitidos_por_error_proveedor", 0)` stays nonzero).
+The end-of-pass return value (`cursor_final_seguro`, `sincronizar.py`'s own final lines) is UNCHANGED --
+the same computation, just now also exposed progressively instead of only once at the very end.
+
+`src/duna_buzon/cli.py`'s `_ejecutar_una_fuente` wires a `_punto_de_control` closure that calls
+`modulo_cursor.guardar_cursor`/`guardar_cursor_proveedor` on the SAME `directorio` the end-of-pass write
+already uses, and passes it to `ejecutar_pasada`. Because the checkpointed value is monotonic within one
+pass (`ejecutar_pasada`'s own `cursor_final`/`cursor_proveedor_final` only ever grow) and the END-of-pass
+write (when `debe_persistir_cursor` is true) always carries the SAME final value the last checkpoint
+already converged to, a pass that completes normally -- or stops on any condition already handled today
+(auth, a permanent or transient Finanzas rejection) -- leaves `cursor.json`/`cursor_proveedor.json` reading
+EXACTLY what they would have before this slice. The only new effect is on an interruption nothing here
+caught before (an uncaught exception from a provider's own listing generator, a crash, a kill): the files
+now reflect progress up to the LAST checkpoint instead of staying frozen at the value from before the
+whole pass started.
+
+`README.md` gains one new section (between the rule-gap census and the final ranked follow-up list)
+documenting the per-reader census table and the fix, and the ranked follow-up list is rewritten to put
+`BUZON-TIMER-TIMEOUTSTARTSEC-1` first (this slice's own fix narrows, but does not close, what that RULING
+is about) and to name the new, smaller `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` follow-up.
+
+### What was NOT built
+
+- **`BUZON-TIMER-TIMEOUTSTARTSEC-1`** -- still not built: setting `TimeoutStartSec=` (or raising it) on
+  `deploy/systemd/duna-buzon.service` is a RULING for whoever owns `deploy/` next (how long is long
+  enough, for a mailbox this size), outside `touches:` for this slice regardless. This slice's own fix
+  bounds the DAMAGE such a kill does; it does not stop the kill from happening.
+- **`BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1`** (new, named here) -- no "catching up: N of M" line anywhere
+  (`estado`, the journal) for an operator watching a pass that has been running for several minutes. A
+  real, smaller gap than the checkpoint fix above; not attempted this slice.
+- **`BUZON-DEDUPE-SIN-MESSAGE-ID-1`** -- considered under point 3 of this slice's own spec ("take it only
+  if it ranks first") and set aside: see Investigation above.
+- A batching/chunking redesign of `ejecutar_pasada` itself (processing a FIXED number of messages per CLI
+  invocation, looping `sincronizar` internally) was considered and rejected as oversized for this slice's
+  own budget and NOT-ALLOWED list (no new outward-facing channel, no live-data mutation, no cross-repo wire
+  change) -- the checkpoint fix delivers the same "bounded, resumable progress" outcome without changing
+  how many messages one `sincronizar` invocation processes, or any file's own on-disk shape.
+
+### Tests, full list
+
+`tests/test_sincronizar.py`, 3 new:
+- `test_punto_de_control_se_llama_tras_cada_mensaje_con_el_cursor_que_devolveria_la_pasada` -- two messages,
+  both forwarded; the callback fires twice, in order, with each message's own `recibido_en`, and the LAST
+  call matches `resultado.cursor_final` exactly.
+- `test_punto_de_control_se_congela_tras_una_omision_de_proveedor` -- a fake provider whose own
+  `omitidos_por_error_proveedor` becomes 1 BETWEEN two yielded messages: the FIRST checkpoint carries the
+  real, safe date; the SECOND is capped at `cursor_inicial`, exactly matching the final return value's own
+  existing cap (re-verified unchanged by `test_omision_de_proveedor_sin_cursor_propio_no_avanza_el_cursor_
+  de_fecha`, pre-existing).
+- `test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_de_finanzas` -- Finanzas
+  accepts the first entry (201) and 503s the second: the pass stops transiently
+  (`debe_persistir_cursor=False`, unchanged), but the checkpoint from the FIRST, genuinely forwarded message
+  already fired before the stop.
+
+`tests/test_cli.py`, 1 new:
+- `test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de_pasada` -- a DIFFERENT
+  boundary from the pre-existing `test_sincronizar_fallo_inesperado_deja_sin_tocar_el_cursor` (which swaps
+  out `_ejecutar_una_fuente` wholesale, so there is nothing to persist by construction): here
+  `ejecutar_pasada` itself is faked to call the REAL `punto_de_control` closure `_ejecutar_una_fuente`
+  builds, then raise -- standing in for a provider's own generator crashing mid-pass. Proves the checkpoint
+  survives on disk even though the pass itself ends in `comando_sincronizar`'s own per-source
+  `error inesperado=RuntimeError` path, exit code 1.
+
+### Gate, measured
+
+Base floor, cited from this repository's own immediately prior ledger entry
+(`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, `DECISIONS.md:9165-9169` as of this slice's own branch point), the exact
+tree this slice branched from (`main` at `e99194a`, confirmed by `git rev-parse`), not re-measured:
+
+    uv run pytest -q --collect-only
+    1164 tests collected
+
+    uv run pytest -q
+    1144 passed, 20 skipped
+
+Collected and run on this slice's own final tree, before the merge:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1168 tests collected in 6.92s
+
+    .venv/Scripts/python.exe -m pytest -q
+    1148 passed, 20 skipped in 152.18s (0:02:32)
+
+Reconciled against the base floor above: 1168 - 1164 = 4 new collected, 1148 - 1144 = 4 new passed, 20 - 20
+= 0 new skipped -- matching exactly the 4 new `def test_` functions named above, every one running, 0 new
+failures, nothing pre-existing broke.
+
+### Tree identity
+
+Branched from `main` at `e99194ad08d5df937aabb5f6283e67f580a50951` (`git rev-parse main` at this slice's
+own start, before any edit).
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own SHAPE changed:
+`cursor.json`/`cursor_proveedor.json` are written MORE OFTEN, with the exact same JSON shape
+(`{"cursor": <isoformat>}`/`{"cursor_proveedor": <string>}`) they already had. No cross-repo contract or
+DTO change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched; the wire to Finanzas and to Cuenta
+Duna is read, not modified. No customer-facing bytes -- this repository has no product, no UI and no
+customer or operator other than Carlos acting as this system's own administrator; the new `README.md`
+section is operator documentation, the same category every other paragraph in that file already is. All
+three conditions clear, so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`), with a
+fresh lens for this repository: recovery after `hotmail-carlos`'s own multi-day auth outage. This slice
+censused all three mailbox readers against the four specific risks named (a stuck cursor/`UIDVALIDITY`
+change, Gmail's `historyId` expiry, a Graph delta-token expiry, unbounded/untimed batches), found none of
+the first three apply to this codebase's own design, found and fixed the one that does -- a long recovery
+pass that loses ALL of its progress, not only the interrupted message, the moment anything ends the
+process before it returns normally -- with a safe, additive checkpoint, and named the smaller, real gaps
+it chose not to build.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, narrowed by this
+   slice's own census): the systemd `TimeoutStartSec=` RULING for whoever owns `deploy/` next -- this
+   slice's checkpoint bounds the damage a kill does, it does not stop the kill.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (named by `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`,
+   unchanged): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source.
+3. **New, named here**: `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` -- no live "catching up: N of M" signal for
+   a long-running pass, in `estado` or the journal; this slice's own checkpoint callback already carries
+   everything such a line would need (`Contadores.vistos`, the safe cursor), so wiring one periodic log
+   line is a small, separate follow-up.
+4. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): considered this
+   slice under its own spec's point 3 and did not rank first -- see Investigation above.
+5. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the
+   cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/
+   `-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-REENVIO-DEDUP-INLINE-1` /
+   `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (all named by earlier entries, unchanged): cross-repo,
+   untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps this slice's own diff does not touch.
+6. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+   slice).

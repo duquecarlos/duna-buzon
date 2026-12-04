@@ -21,12 +21,50 @@ permanently-rejected Finanzas response, or a transient one) never reach
 this cap because `ResultadoPasada.debe_persistir_cursor` is already
 `False` for all three -- `cli.py` never writes `cursor_final` to disk for
 them regardless of its value.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F: before this slice, `cli.py` wrote
+`cursor.json`/`cursor_proveedor.json` exactly ONCE, after this whole
+generator was exhausted or stopped on a HANDLED condition (auth, a
+permanent or transient Finanzas rejection). A pass recovering from a long
+outage can see a backlog of hundreds or thousands of messages, built from
+this ONE pass alone (there is no batching -- see "Open follow-ups" in
+README.md for the separate, deploy-side `TimeoutStartSec` risk this does
+not fix). Anything that ends the process WITHOUT returning a
+`ResultadoPasada` at all -- systemd killing a `oneshot` unit past its own
+start timeout, an unanticipated exception from a provider's own listing
+generator (never caught by the per-message `try` below, which only wraps
+what happens AFTER a message is already yielded), a host crash, `kill -9`
+-- throws away every byte of progress THIS pass made, however many
+messages it had already safely forwarded, because nothing was ever
+persisted until the very end. The next run starts the identical scan over
+again from the SAME pre-outage cursor; a transient fault that recurs
+partway through a large backlog on every attempt (an intermittent network
+blip, Finanzas briefly flapping) can keep the connector re-scanning the
+same prefix forever without ever reaching the newer mail behind it.
+
+`punto_de_control`, when given, is called every time `_avanzar` is -- i.e.
+only for a message this pass has ALREADY finished with (forwarded,
+duplicated, rejected, or skipped by rule/cap/limit; never one left
+mid-flight) -- with the exact SAME two values (`cursor_final`,
+`cursor_proveedor_final`) this function would return if it stopped right
+there. It is therefore bound by the identical safety rule the final
+return value already follows: the datetime cursor it reports is capped at
+`cursor_inicial` for as long as `omitidos_por_error_proveedor` stays
+nonzero (computed live, the same `getattr` the end-of-pass line below
+uses), so a checkpoint can never leak past a provider row whose own date
+is unknown. `cli.py` wires this to persist both files immediately,
+monotonically advancing what is already on disk -- so a kill mid-pass
+loses at most the work since the LAST checkpoint, never the whole pass,
+and a normal completion (or a handled stop) ends by writing the exact
+value this module always computed, unchanged byte for byte from before
+this slice.
 """
 
 from __future__ import annotations
 
 import datetime
 import email.message
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
@@ -193,6 +231,11 @@ def ejecutar_pasada(
     # unset or this source's own label over its wire cap
     # (`BUZON-ORIGEN-WIRE-1`).
     etiqueta_origen: str | None = None,
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F -- see this module's own
+    # docstring. `None` (every caller before this slice, and every test
+    # that does not pass it) means today's behaviour exactly: nothing
+    # persisted until this function returns.
+    punto_de_control: Callable[[datetime.datetime, str | None], None] | None = None,
 ) -> ResultadoPasada:
     contadores = Contadores()
     cursor_final = cursor_inicial
@@ -204,6 +247,16 @@ def ejecutar_pasada(
         cursor_final = max(cursor_final, mensaje.recibido_en)
         if mensaje.cursor_proveedor is not None:
             cursor_proveedor_final = mensaje.cursor_proveedor
+        if punto_de_control is not None:
+            # The identical cap the end-of-pass return applies below --
+            # computed live, so a checkpoint never advances past a
+            # provider row whose own date this pass never learned.
+            cursor_seguro = (
+                cursor_inicial
+                if getattr(proveedor, "omitidos_por_error_proveedor", 0)
+                else cursor_final
+            )
+            punto_de_control(cursor_seguro, cursor_proveedor_final)
 
     try:
         for mensaje in proveedor.listar_mensajes(desde_con_solape):
