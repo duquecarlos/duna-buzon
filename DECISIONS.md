@@ -10072,3 +10072,189 @@ remains a wider, riskier change than this slice's own budget, re-ranking rather 
     touch.
 13. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
     slice).
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J -- Gmail and Zoho now retry a 429/5xx in-pass, honouring `Retry-After`, like Graph already did (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This slice's own spec named a FRESH lens directly: PROVIDER RATE
+LIMITS AND QUOTAS -- named but never reached by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I` (named, then
+re-weighed and set aside, by four slices in a row: `-F`, `-G`, `-H`, `-I`). Does a pass that hits Gmail's
+`userRateLimitExceeded` 429 or a 403 quota error, Graph's 429 with `Retry-After`, or IMAP throttling or a
+dropped connection mid-fetch honour `Retry-After`, back off, and keep the cursor -- or fail the whole pass
+and make an operator think a source has stopped?
+
+### Investigation, with file:line
+
+Re-confirmed `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`) exactly
+as four prior entries described it, this time with the budget to build it: `graph.py`'s own `_get`
+(`graph.py:427-456`) already retries a transport failure or a response in `_CODIGOS_REINTENTABLES`
+(429/500/502/503/504) at most twice, honouring the response's own `Retry-After` (capped at 30s,
+`_espera_retry_after`) and falling back to a 1s/4s backoff otherwise. `gmail.py`'s own `_get`
+(pre-slice, `gmail.py:350-356`) had NO such retry at all -- a bare `try`/`except httpx.TransportError`
+around one single `self._cliente.get(...)` call, nothing else; any non-200/401 status, a 429 throttle
+included, was left for `_exigir_ok` to turn straight into `GmailErrorTransitorio` on the FIRST attempt,
+ending the whole pass for that source. `zoho.py`'s own `_get` (pre-slice, `zoho.py:288-294`) had the
+identical shape and the identical gap: no retry, a 429 at the HTTP level raised `ZohoErrorTransitorio`
+immediately, before Zoho's own JSON envelope (`status.code`) was ever parsed.
+
+`cliente_imap.py` was censused too and found to be a genuinely different shape, not the same gap: IMAP
+has no HTTP status code and no `Retry-After` header at all -- a connection-level failure surfaces as a
+raw `OSError`/`imaplib.IMAP4.abort`, and a transient server condition surfaces as an IMAP protocol `NO`
+response with a free-text reason, neither of which carries a server-supplied wait hint the way a 429
+response does. Widening the exact HTTP-based retry shape to IMAP would mean inventing what counts as
+"transient" for a raw connection abort and what backoff makes sense with nothing to honour -- a
+differently-shaped design question, not a mechanical reuse of the fix below -- so it is named as its own,
+narrower follow-up (`BUZON-IMAP-REINTENTO-TRANSITORIO-1`) rather than folded in here.
+
+This IS the one real defect the spec's own failure case names: a single transient throttle on Gmail or
+Zoho turned into a lost pass's worth of progress (deferred by the cursor, never actually lost, but an
+operator watching `estado`/the journal would see a stop where Graph's own in-pass retry would likely have
+ridden the same throttle out silently) -- never a "hay que volver a entrar" auth alert (that path is
+untouched: a genuine 401 still raises `GmailAutenticacionError`/`ZohoAutenticacionError` on the first
+attempt, exactly as before this slice).
+
+### What changed
+
+`src/duna_buzon/gmail.py` -- `GmailClient.__init__` gained a `dormir: Callable[[float], None] =
+time.sleep` keyword (default keeps every existing caller byte-for-byte unaffected, the same pattern
+`GraphClient`'s own constructor already uses) and a `self.reintentos_usados = 0` counter. `_get` now runs
+the identical retry loop `GraphClient._get` already had: a transport failure or a response whose status
+is in `_CODIGOS_REINTENTABLES` is retried at most `_REINTENTOS_MAXIMOS` (2) times, honouring the
+response's own `Retry-After` when present and falling back to `_ESPERAS_BASE_SEGUNDOS` (1s, 4s)
+otherwise. `_CODIGOS_REINTENTABLES`, `_ESPERAS_BASE_SEGUNDOS`, `_REINTENTOS_MAXIMOS` and
+`_espera_retry_after` are imported directly from `graph.py` -- one shared definition of "what Graph itself
+documents, or is observed in production, as transient," never a second copy risking drift between the
+two modules.
+
+`src/duna_buzon/zoho.py` -- the identical change to `ZohoMailClient.__init__`/`_get`, importing the same
+four names from `graph.py`. The retry happens at the HTTP level in `_get`, before `_exigir_ok`/
+`_exigir_http_ok` ever parse Zoho's own envelope -- a 429 never carries that envelope, so there is nothing
+downstream to lose by retrying first.
+
+`src/duna_buzon/cli.py` -- the comment beside `reintentos = getattr(proveedor, "reintentos_usados", 0)`
+is updated to say Gmail/Zoho now have the counter too; no code changed there, since that line already
+reads it generically through `getattr`'s own default -- `estado.json` reports real Gmail/Zoho retry counts
+the instant they have any, with zero new wiring.
+
+`README.md` gains a new section (between the H entry's own operator-view section and the final ranked
+follow-up list) with a per-provider before/after table, and the ranked follow-up list is rewritten:
+`BUZON-ZOHO-GMAIL-429-RETRY-1` is dropped (built, for the two providers its own name named) and the new,
+narrower `BUZON-IMAP-REINTENTO-TRANSITORIO-1` takes its numbered slot.
+
+### What was NOT built
+
+- **`BUZON-IMAP-REINTENTO-TRANSITORIO-1`** (new, named here) -- IMAP's own connection-level/`NO`-response
+  failures still stop a pass on the first failure, with no in-pass retry. Not attempted this slice: see
+  Investigation above for why it is a different design question, not a reuse of this fix.
+- Any change to Graph's own `_get`/`_listar_pagina` -- untouched; this slice only widens the SAME,
+  already-tested shape to the other two HTTP-based providers.
+- `BUZON-TIMER-TIMEOUTSTARTSEC-1`, `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` and every other open follow-up
+  named by an earlier entry -- unchanged by this slice, listed again below.
+
+### Tests, full list
+
+`tests/test_gmail.py`, 4 new (mirroring `test_graph.py`'s own `BUZON-GRAPH-TIMEOUT-1` tests exactly,
+against `GmailClient.listar_mensajes`):
+- `test_transporte_se_reintenta_y_despues_tiene_exito` -- a `ReadTimeout` on the first LIST call, success
+  on the second: one retry, `dormidas == [1.0]`, `reintentos_usados == 1`.
+- `test_transporte_persistente_x3_agota_los_reintentos_y_lanza` -- `ReadTimeout` on every attempt: exactly
+  3 calls (the original plus the 2 allowed retries), `dormidas == [1.0, 4.0]`, then `GmailErrorTransitorio`.
+- `test_429_respeta_retry_after_acotado_a_30s` -- a 429 with `Retry-After: 90`, then success: retried once,
+  waiting only `[30.0]` (the server's own 90s is capped), never the full 90.
+- `test_503_sin_retry_after_usa_el_backoff_por_defecto` -- a 503 with no `Retry-After`, then success:
+  retried once, falling back to the default `[1.0]`.
+
+`tests/test_zoho.py`, 4 new, the identical four cases against `ZohoMailClient.listar_mensajes` (the
+`/api/accounts` account-id lookup always succeeds immediately in each fixture's handler, so only the
+`messages/view` LIST call is counted):
+`test_transporte_se_reintenta_y_despues_tiene_exito`,
+`test_429_respeta_retry_after_acotado_a_30s`,
+`test_503_sin_retry_after_usa_el_backoff_por_defecto`,
+`test_transporte_persistente_x3_agota_los_reintentos_y_lanza`.
+
+### Gate, measured
+
+Base floor, this repository's own immediately prior ledger entry (`BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-I`, `DECISIONS.md:9988-10004` as of this slice's own branch point), the exact tree this slice
+branched from (`main` at `551d5833357a8e00f7fe4c2943764841640b8bb5`, confirmed by `git rev-parse`):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1207 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1186 passed, 21 skipped
+
+Collected and run on this slice's own final tree (branch tip, before the merge):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1215 tests collected in 4.04s
+
+    .venv/Scripts/python.exe -m pytest -q
+    1194 passed, 21 skipped in 216.12s (0:03:36)
+
+Reconciled against the base floor above: 1215 - 1207 = 8 new collected, 1194 - 1186 = 8 new passed, 21 -
+21 = 0 new skipped -- matching exactly the 8 new `def test_` functions named above (4 in `test_gmail.py` +
+4 in `test_zoho.py`), 0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-j` tip `906f673ce2c2a513f3aa2ed532899a4ab9a42921`,
+tree `e26e9919bc96b9e4d245ef0a964eb3a1885877bf`. Merge commit `f9a96784fda78f7497057ac7aaad3760307b476c`,
+tree `e26e9919bc96b9e4d245ef0a964eb3a1885877bf` -- identical, and `git diff` between the branch tip and
+`HEAD` (excluding this ledger entry itself) printed nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own shape changed:
+`estado.json` gains real nonzero `reintentos_usados` values for a Gmail/Zoho source the moment one
+retries, the exact same field, in the exact same optional-when-nonzero shape, `GraphClient` already
+populated it with. No cross-repo contract or DTO change -- `finanzas.py`, `limites.py` and `cuenta.py` are
+untouched; the wire to Finanzas and to Cuenta Duna is neither read nor modified by this diff. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; the new `README.md` section is operator documentation,
+the same category every other paragraph in that file already is. All three conditions clear, so this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`), with a
+FRESH lens for this repository: provider rate limits and quotas, named but never reached by the four
+slices before this one. This slice re-confirmed `BUZON-ZOHO-GMAIL-429-RETRY-1` one more time and, with the
+budget those four did not have, built it for the two providers its own name actually named -- `_get` on
+`GmailClient` and `ZohoMailClient` now retries a transport failure or a 429/5xx in-pass, honouring
+`Retry-After`, mirroring `GraphClient._get` exactly -- while finding and naming IMAP's own differently-
+shaped gap as its own, narrower follow-up rather than forcing it into the same fix.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): the
+   systemd `TimeoutStartSec=` RULING for whoever owns `deploy/` next.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (named by `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`,
+   unchanged): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source.
+3. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
+   folding the unread-backlog count into `status` automatically, a cadence/opt-in design question.
+4. **New, named here**: `BUZON-IMAP-REINTENTO-TRANSITORIO-1` -- IMAP has no HTTP status/`Retry-After`
+   concept to retry against, so it did not get this slice's own fix; a connection-level failure or a
+   transient `NO` response still stops a pass on the first failure. A differently-shaped design question
+   (see Investigation above), not a mechanical reuse.
+5. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
+   a RULING if Carlos wants Zoho's own `messageId` fallback given the same content-hash treatment as the
+   other three providers.
+6. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half /
+   `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` /
+   `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (all named by earlier
+   entries, unchanged): cross-repo, untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps
+   this slice's own diff does not touch.
+7. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+   unchanged): no live "catching up: N of M" signal for a long-running pass.
+8. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+   unchanged): Zoho's own inline-attachment-always-dropped gap.
+9. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged): a cosmetic name-only gap and a cross-repo
+   storage-sanitisation question, respectively.
+10. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+    slice).
