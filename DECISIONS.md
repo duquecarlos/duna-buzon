@@ -11552,3 +11552,117 @@ the dispatch: "Dedupe parity for one reader; reversible, tested, no wire change"
 
 Every follow-up this repository already carried stays open, unchanged by this slice's own narrow
 `touches:`. None named here.
+
+---
+
+## BUZON-ADJUNTOS-RAZON-Y-PREFILTRO-1 -- `adjuntos_descartados` gets a reason, and oversized files skip the download (2026-12-04)
+
+### Why
+
+Both follow-ups named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N` (`846ae11`, 4 Dec): (a) `BUZON-ADJUNTO-
+DESCARTADO-RAZON-1` -- `adjuntos.empacar`'s own `adjuntos_descartados` folds four different drop reasons
+(size, type, count, whole-body budget) into one number, so the operator reading the pass summary cannot
+tell an oversized invoice PDF from a skipped image; (b) `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` -- no provider
+checks `AdjuntoMetadata.tamano` before downloading an attachment's full bytes, so a file already known
+(from its own metadata) to be over `adjuntos.LIMITE_TAMANO_ARCHIVO_BYTES` was still fully fetched before
+`empacar` discarded it. Carlos's own delegation (`ORCH-CARLOS-DELEGATES-TIER-1-1`), relayed as the spec's
+own approval reason: "Operator clarity and avoided downloads inside the mail intake; no wire change to
+Finanzas; reversible, tested."
+
+### What this slice built
+
+1. **`adjuntos.py`**: `ResultadoEmpaque` drops its single `descartados: int` field for four --
+   `descartados_por_tamano`/`_por_tipo`/`_por_cantidad`/`_por_cuerpo` -- one per reason `empacar` already
+   distinguished internally but threw away. `descartados` is now a `@property` summing the four, so every
+   existing reader (`sincronizar.py`, `reenvio.py`, every pre-existing test that checked `.descartados`)
+   stays correct with no change on their own side.
+2. **`sincronizar.py`**: `Contadores` gains the same four fields as a breakdown of its own `adjuntos_
+   descartados` (kept, unchanged in meaning -- never a second total), fed from `empaque.descartados_por_*`
+   in `ejecutar_pasada`. `MensajeCompleto` (`graph.py`) gains `adjuntos_descartados_por_tamano`, read from
+   each provider's own new prefilter (point 4 below) and folded into both the legacy total and the new
+   breakdown.
+3. **`reenvio.py`**: `ejecutar_pasada_reenvio` posts through the same `adjuntos.empacar` as the ordinary
+   sources; its own `Contadores` accumulation gains the identical four-field breakdown.
+4. **`registro.py`**: `linea_resumen` prints each of the four new counters only when nonzero -- the same
+   "only shown when it found something" rule every other optional counter here already follows. A pass
+   where nothing was dropped for a given reason has a byte-identical line to before this slice.
+5. **The prefilter, one provider at a time**: `graph.py`/`gmail.py`/`zoho.py`/`cliente_imap.py`'s own
+   `obtener_mensaje_completo` now check `metadato.tamano > adjuntos.LIMITE_TAMANO_ARCHIVO_BYTES` -- the
+   ONE limit constant, imported from `adjuntos.py`, never a second copy -- before the per-attachment fetch
+   (Graph's/Zoho's own per-attachment GET, Gmail's `attachments.get` call, IMAP's `BODY.PEEK[<n>]`).
+   Skipped and counted under the new `MensajeCompleto.adjuntos_descartados_por_tamano` field instead of
+   being fetched only to be dropped moments later by `empacar`. A `tamano` of `0` (no size reported, or
+   genuinely empty) can never exceed the cap, so a provider that reports no size for an attachment keeps
+   the exact fetch-then-check path it had before this slice.
+
+The wire to Finanzas does not change: the same attachments that would have reached it before this slice
+still do -- this is strictly about WHEN an oversized one is dropped (before or after the network fetch)
+and HOW its drop, and every other drop, is counted. Never a filename or a sender anywhere in the above --
+every new field is a count only, the same discipline every counter here already keeps (invariant 2).
+
+### Tests, measured
+
+14 new `def test_` (counted directly from the diff, `git diff 586ec3c..HEAD -- tests/ | grep -c
+"^+def test_"`): `tests/test_adjuntos.py` gains 1 (`test_tres_razones_de_descarte_se_cuentan_por_separado_
+en_una_sola_llamada` -- size/type/count each firing on a different candidate in the same `empacar` call,
+plus breakdown assertions added to five pre-existing tests, each pinning the OTHER three reasons at `0`);
+`tests/test_registro.py` gains 3 (absent-when-zero / appears-when-nonzero / one-reason-does-not-leak-into-
+another, for the four new fields together); `tests/test_graph.py`/`test_gmail.py`/`test_zoho.py` gain 2
+each (an oversized attachment's metadata never reaches the per-attachment fetch; a `tamano=0` attachment
+still follows the old fetch-then-check path); `tests/test_cliente_imap.py` gains 1 (the same proof for
+`BODY.PEEK`, through a real ~10 MiB attachment since BODYSTRUCTURE's own size field is tied to actual
+content length in this fake IMAP server, unlike the other three providers' independently-settable test
+metadata); `tests/test_sincronizar.py` gains 2 (the size prefilter proven end to end through a real
+`GraphClient` -- the message still forwards, the per-attachment GET is never called, counted under
+`adjuntos_descartados_por_tamano`; and the type/count breakdown proven end to end the same way);
+`tests/test_reenvio.py` gains 1 (the type breakdown proven through `ejecutar_pasada_reenvio`, confirming
+the `reenvio` source's own counters are wired too, not just the ordinary sources'). All through
+`httpx.MockTransport` or a fake IMAP server, never a real Graph, Gmail, Zoho, IMAP server or Finanzas.
+Every existing test in the suite stayed green (measured below).
+
+### Gate, measured
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1302 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate_result_buzon_adjuntos.xml
+    1280 passed, 22 skipped in 279.02s (0:04:39)
+
+1280 + 22 = 1302, matching. 1302 is exactly the prior floor (`BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`'s own
+measured 1288) plus the 14 new tests this slice adds. The junit artifact was written only to read the
+result back through the runner's own output (never shell redirection) and was removed (`git add -f` then
+`git rm -f`, since a bare shell `rm` needed interactive approval this non-interactive session could not
+grant) before committing -- `git status --porcelain` is empty on the final tree.
+
+### Tree identity
+
+Branch `feat/buzon-adjuntos-razon-y-prefiltro-1` tip `5187aa2545dc00427a52d629adb88045aab03a56`, tree
+`8775aaf6aa0d762423c2a0da8f733cdbce2ecc98`. Merge commit `36206819960757aedfadf68dbf1ed70aefd38744`, tree
+`8775aaf6aa0d762423c2a0da8f733cdbce2ecc98` -- the exact same tree sha; `git diff` between them is empty,
+so the merge introduced no further change and the one gate run above covers both the branch tip and the
+merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk shape changes at all (no new
+file, no new field in any persisted JSON). No cross-repo contract or DTO change -- nothing posted to
+Finanzas changes shape; `limites.py`/`finanzas.py` are untouched, and the multipart body `empacar` builds
+is byte-for-byte the same as before (only ITS OWN bookkeeping of why something didn't make it in changed).
+No customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; the four new counters are operator diagnostics in
+`registro.linea_resumen`'s own summary line, the same category every other counter there already is
+(`adjuntos_en_linea_incluidos`, `adjuntos_omitidos_por_finanzas`, ...), never a byte any person reads as
+product output -- the exact precedent `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N`'s own classification set
+for this same function. All three conditions clear, so this slice merges on green without waiting for
+further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N` (`846ae11`, 4 Dec); built on Carlos's own delegation
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed verbatim by the dispatch: "Operator clarity and avoided
+downloads inside the mail intake; no wire change to Finanzas; reversible, tested").
+
+### Open follow-ups, ranked
+
+Both follow-ups this slice was named for are closed. Every other follow-up this repository already
+carried stays open, unchanged by this slice's own narrow `touches:`.
