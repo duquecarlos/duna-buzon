@@ -341,14 +341,18 @@ class MensajeCompleto:
     # is actually HTML (the default, and every provider/caller before this
     # slice, which always treated it as such) or already plain text (a
     # genuine `text/plain` leaf IMAP/Gmail chose, carried verbatim, never
-    # itself converted). `sincronizar._candidato_por_remitente_original` is
-    # the only reader: real HTML goes through `texto.html_a_texto_con_
-    # saltos`'s tag-aware conversion, already-plain text is used as is --
-    # running a genuinely plain body through an HTML parser would read a
-    # bank's own `<address@banco.com>` as a bogus tag and silently drop it.
-    # The field `sincronizar.ejecutar_pasada`'s own MAIN path posts
-    # (`html_a_texto` on `cuerpo_html`) never reads this -- unchanged,
-    # byte for byte, by this slice.
+    # itself converted). `sincronizar._candidato_por_remitente_original`
+    # reads it the same way `sincronizar.ejecutar_pasada`'s own MAIN path
+    # does too, as of BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S: real HTML
+    # goes through `texto.html_a_texto`/`html_a_texto_con_saltos`'s
+    # tag-aware conversion, already-plain text is used as is (truncated to
+    # the wire's own cap) -- running a genuinely plain body through an
+    # HTML parser would read a bank's own `<address@banco.com>` as a
+    # bogus tag and silently drop it. Before that slice, the MAIN path
+    # (what is actually posted to Finanzas as `cuerpo_texto`) never read
+    # this field at all and ran every plain-text body through the HTML
+    # parser regardless -- the same bogus-tag gap this docstring already
+    # named for the quoted-block reader above, left open there too.
     es_html: bool = True
     # BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- how many attachments this
     # provider skipped WITHOUT fetching their own bytes, because their own

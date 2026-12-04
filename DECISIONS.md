@@ -12530,3 +12530,170 @@ no cross-repo wire change).
    narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-
    SANEAMIENTO-CENSO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
    cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S -- a genuine plain-text body no longer goes through the HTML parser meant for HTML bodies (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`, "please keep everything moving ... don't let
+anyone to get caught, and put work in every queue"). This dispatch carried no TAKE FIRST item and pointed
+straight at the FRESH lens named in its own spec: WHAT REACHES FINANZAS -- for each source kind, a sample of
+real-shaped messages (HTML-only bank statements, forwarded chains, inline images, PDF attachments with
+passwords, non-UTF-8 charsets, very large bodies, calendar invites, bounces and auto-replies), is the payload
+complete, correctly decoded and correctly classified, and is anything clearly non-financial filtered before
+it is sent.
+
+Read against the code, not guessed, source kind by source kind:
+
+- **Non-UTF-8 charsets** -- already correct and already proven: `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-A`
+  closed this for `cliente_imap.py`/`reenvio.py` (the two call sites that ever decode a message-named
+  charset) and confirmed, by reading `gmail.py`/`graph.py`/`zoho.py` end to end, that neither has a raw MIME
+  byte stream to decode at all -- `gmail.py`'s own body decode is hardcoded UTF-8 by the Gmail API's own
+  contract, `graph.py`/`zoho.py` read an already-decoded JSON string. Nothing to add.
+- **Very large bodies** -- already correct: `texto.LIMITE_CARACTERES` (20,000 chars, mirroring Finanzas' own
+  wire cap) truncates every `cuerpo_texto`, HTML or plain, before it is ever sent.
+- **PDF attachments with passwords** -- not a risk: `adjuntos.sniff_tipo_contenido` only reads the first few
+  magic bytes (`%PDF-` for every PDF, encrypted or not -- PDF encryption never changes the header), and this
+  connector never opens or parses attachment content beyond that sniff, confirmed by reading `adjuntos.py`
+  end to end.
+- **Calendar invites, bounces and auto-replies** -- not a risk, confirmed by reading `reglas.coincide`: a
+  message is forwarded only when its sender matches `remitentes`, or it carries a PDF/XML/ZIP attachment (by
+  name) matching `palabras`, or it carries a ZIP/XML attachment at all. A calendar invite's own `.ics`
+  attachment matches none of those extensions; a bounce or auto-reply carries neither a configured bank
+  sender nor a PDF/XML/ZIP attachment in the ordinary case. `reglas.json` is the one filter, by design
+  (invariant 4) -- nothing here is a connector-side classification bug to fix.
+- **Inline images, forwarded chains** -- already correct and already proven:
+  `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G` (a financial-looking inline attachment is fetched and counted,
+  a decorative one is dropped, across Graph/Gmail/IMAP/Zoho) and
+  `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`/`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (a forwarded
+  message's original sender is recovered from a quoted body block or a nested `message/rfc822` attachment).
+- **HTML-only bank statements -- correctly handled, which is exactly what exposed the real gap below.**
+  `html_a_texto` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`) is built, tested and documented for HTML:
+  stdlib `html.parser`, a forced word-boundary space at every block-level tag so a table-based layout never
+  glues two fields together. Reading it alongside `MensajeCompleto.es_html` (`graph.py` :340-352, built by
+  `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`) found that field's OWN docstring already named the
+  precise failure mode for the OTHER half of this shape: "running a genuinely plain body through an HTML
+  parser would read a bank's own `<address@banco.com>` as a bogus tag and silently drop it" -- and the same
+  docstring stated plainly that `sincronizar.ejecutar_pasada`'s own MAIN path (what is actually posted to
+  Finanzas as `cuerpo_texto`, for every ordinary non-forwarded message -- the vast majority of this
+  connector's own traffic) never read `es_html` at all, running EVERY body, HTML or genuinely plain text,
+  through `html_a_texto` unconditionally. Confirmed live, not just read:
+
+      >>> from duna_buzon.texto import html_a_texto
+      >>> html_a_texto("Estimado cliente, tu cuenta tuvo un cargo de $150.000. Contacto: <soporte@banco.cl>")
+      'Estimado cliente, tu cuenta tuvo un cargo de $150.000. Contacto:'
+
+  The contact address -- and anything after it -- silently vanished: `html.parser` reads `<soporte@banco.cl>`
+  as a start tag named `soporte` (a bogus attribute `banco.cl` and no closing `>` content to keep), never
+  calls `handle_data` for text inside an unrecognised tag, and there is no matching end tag to resume at.
+  `graph.py`, `gmail.py` and `cliente_imap.py` all ALREADY compute `es_html` correctly from the real MIME/API
+  signal (Graph's own `body.contentType`, Gmail's own chosen leaf's `mimeType`, IMAP's own chosen leaf's
+  `BODYSTRUCTURE` subtype) -- this was pure wiring already in hand, not a new provider-side fact to learn.
+  Many real bank/employer notifications ARE plain text (an SMS-gateway relay, a legacy mailer, a payroll
+  system's own plain confirmation), and a plain-text body routinely carries exactly this shape: an email
+  address, an account number or a reference code in angle brackets, or occasionally a literal `<`/`>` in a
+  balance comparison. This is the most valuable real defect this census found: a straightforward fix,
+  entirely inside `sincronizar.py`'s own already-fetched `MensajeCompleto.es_html` field, no schema, no
+  customer bytes, no cross-repo wire change -- and the gap was explicit, not a tangled bugfix to design from
+  scratch.
+
+### What this slice built
+
+`sincronizar.ejecutar_pasada`'s own main path (the `else` branch of the nested-message/forwarded-sender
+checks, used for every message that matched a rule on its own real sender or subject) now branches on
+`completo.es_html` the exact same way `_candidato_por_remitente_original` already does: `es_html=True` (the
+default, and every HTML body) still goes through `html_a_texto` unchanged; `es_html=False` (a genuine
+`text/plain` leaf, no HTML part at all) is sent truncated to `texto.LIMITE_CARACTERES` and otherwise
+untouched -- never collapsed, never parsed as HTML, mirroring `reenvio._adjuntos_y_cuerpo`'s own identical
+plain-text branch (the ONE other call site in this codebase that already posts a plain-text body to Finanzas
+correctly, for the nested-`message/rfc822`-forward and dedicated-`reenvio`-source shapes). `graph.py`'s own
+`MensajeCompleto.es_html` docstring is corrected: it no longer claims the main path never reads this field.
+
+Zoho (`zoho.py`) is untouched and stays exactly as before: it never sets `es_html` at all, so it keeps the
+dataclass default (`True`, today's behaviour) regardless of this slice -- see "Open follow-ups" below.
+
+### Tests, measured
+
+2 new `def test_` (`git diff -- tests/ | grep -c "^+def test_"`), both in `tests/test_sincronizar.py`,
+against a REAL `GraphClient` (never a fake provider), proving the fix at `ejecutar_pasada`'s own level
+rather than at one provider's own unit tests (`graph.py`/`gmail.py`/`cliente_imap.py` each already prove
+their OWN `es_html` computation in their own test files; this is the one thing none of them could prove --
+whether `sincronizar.py` actually reads it):
+
+1. `test_cuerpo_de_texto_plano_sin_html_se_envia_byte_por_byte` -- a message whose Graph body answers
+   `contentType: "text"` with a plain body containing `<soporte@banco-ejemplo.com>`: the exact `meta.
+   cuerpo_texto` Finanzas receives equals the original string, byte for byte -- the contact address and
+   everything after it survive.
+2. `test_cuerpo_html_explicito_sigue_pasando_por_html_a_texto` -- the companion: `contentType: "html"`
+   (explicit, not only the implicit default every other test in this file already exercises) still goes
+   through `html_a_texto` exactly as before (`"<p>Monto</p><p>$150.000</p>"` -> `"Monto $150.000"`) -- proving
+   `es_html` only changes behaviour for a genuinely plain body, never for a real HTML one.
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1337 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1315 passed, 22 skipped in 158.88s (0:02:38)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`'s own measured 1335
+collected / 1313 passed / 22 skipped, this slice's own branch point): 1337 - 1335 = 2 new collected,
+1315 - 1313 = 2 new passed, 22 - 22 = 0 new skipped -- matching the 2 new test items exactly, 0 new
+failures, nothing pre-existing broke. No shell redirection and no leftover artifact: both runs' own output
+was read directly from the tool result, nothing written to disk for either.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+(`cursor.json`/`estado.json`/`historial.jsonl`/every other persisted file is untouched; `MensajeCompleto.
+es_html` already existed, in memory only, never serialized). No cross-repo contract or DTO change -- the wire
+this connector sends to Finanzas is byte-for-byte unchanged in SHAPE (same `meta` JSON fields, same multipart
+shape); this fix only changes the CONTENT of one already-existing field (`cuerpo_texto`) for one already-
+existing message shape (a genuinely plain-text body), making it MORE complete, never adding or removing a
+field or changing what Finanzas is asked to accept. No customer-facing bytes -- this repository has no
+product, no UI and no customer or operator other than Carlos acting as this system's own administrator;
+`README.md`'s change is documentation of the same internal behaviour. All three conditions clear, so this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch carried no TAKE FIRST item and pointed straight at the FRESH lens
+named in its own spec -- "WHAT REACHES FINANZAS ... is the payload Finanzas receives complete, correctly
+decoded and correctly classified" -- and the real defect this entry fixes is exactly that question answered
+against the code: a genuinely plain-text body's own payload was NOT complete, because of a parser mismatch
+this repository's own prior slice had already diagnosed in a docstring but never wired into the one call
+site that mattered.
+
+### Open follow-ups, ranked
+
+1. **New, named by this slice's own census:** `zoho.py` never sets `MensajeCompleto.es_html` at all, so a
+   genuinely plain-text Zoho message (if Zoho's own REST `get-email-content` endpoint ever returns one
+   un-converted, rather than always normalising to HTML server-side) would still go through `html_a_texto`
+   exactly as before this slice -- the SAME gap this slice just closed for Graph/Gmail/IMAP. Not fixed here:
+   whether Zoho's API ever actually returns plain, un-normalised content for a plain-text-only message is a
+   real fact about a third-party API this slice has no way to confirm without reading Zoho's own official
+   REST docs (the discipline `BUZON-ZOHO-DOCS-CONFIRMADOS-1` already used once for a different question) --
+   never guessed.
+2. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+3. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated `ALERTA`/
+   `alertas --json` entry (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged): worth a genuine
+   design pass, not a plain reuse.
+4. `FinanzasClient.reintentos_usados` is not surfaced in `estado`/`historial.jsonl` (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged, small): an observability nicety.
+5. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread.
+6. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow, not attempted here.
+7. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question, not a plain reuse.
+8. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+   tier, unchanged): judged bigger than this slice's own budget by an earlier entry; unchanged here too.
+9. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+10. Every cross-repo follow-up this repository already carried stays open, unchanged by this slice's own
+    narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-
+    SANEAMIENTO-CENSO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
+    cross-repo siblings.

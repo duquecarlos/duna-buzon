@@ -92,7 +92,7 @@ from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, trun
 from duna_buzon.proveedor import Proveedor
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
-from duna_buzon.texto import html_a_texto, html_a_texto_con_saltos
+from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto, html_a_texto_con_saltos
 
 
 # BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1 -- closed by
@@ -610,7 +610,24 @@ def ejecutar_pasada(
                     adjuntos_en_linea_incluidos_proveedor = 0
                 else:
                     completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
-                    cuerpo_texto = html_a_texto(completo.cuerpo_html) if completo.cuerpo_html else None
+                    if not completo.cuerpo_html:
+                        cuerpo_texto = None
+                    elif completo.es_html:
+                        cuerpo_texto = html_a_texto(completo.cuerpo_html)
+                    else:
+                        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S -- a
+                        # genuine plain-text body (no HTML part at all,
+                        # `MensajeCompleto.es_html=False`) is never run
+                        # through the HTML parser, which would read a
+                        # bare `<cuenta@banco.com>` or an account marker
+                        # like `<1234-5678>` as a tag and silently drop
+                        # it -- `MensajeCompleto.es_html`'s own docstring
+                        # already named this exact gap for this one call
+                        # site. Truncated to the same wire cap, mirroring
+                        # `reenvio._adjuntos_y_cuerpo`'s own identical
+                        # plain-text branch -- never collapsed, since this
+                        # is already plain text, not HTML markup noise.
+                        cuerpo_texto = completo.cuerpo_html[:LIMITE_CARACTERES]
                     candidatos_adjuntos = [
                         AdjuntoCandidato(nombre=a.nombre, contenido=a.contenido) for a in completo.adjuntos
                     ]
