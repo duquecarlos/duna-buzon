@@ -987,6 +987,38 @@ and printing that labelled "hoy" would claim activity that never happened, so th
 that source and lets the ALERTA/silence line above it explain why there is nothing to add up today. Counts
 only, never a sender, a subject or an address.
 
+### Provider rate limits and quotas: Gmail/Zoho now retry in-pass, like Graph already did (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J)
+
+A fresh census, re-confirming `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-B`, re-weighed and set aside, unchanged, by four slices in a row): does a pass that hits a
+provider's rate limit or quota (Gmail's `userRateLimitExceeded` 429 or a 403 quota error, Graph's own 429
+with `Retry-After`, IMAP throttling or a dropped connection) back off and keep the cursor, or fail the
+whole pass and make the operator wait for the next timer run?
+
+| Provider | Before this slice | After this slice |
+|---|---|---|
+| Graph (`graph.py`) | Already retries a transport failure or 429/500/502/503/504 in-pass, up to twice, honouring the response's own `Retry-After` (`BUZON-GRAPH-TIMEOUT-1`/`BUZON-GRAPH-502-1`). | Unchanged -- this slice's own fix widens the SAME shape to the other two HTTP-based providers rather than touching Graph's own already-tested code. |
+| Gmail (`gmail.py`) | `_get` had NO retry at all: any non-200/401 status, a 429 throttle included, raised `GmailErrorTransitorio` on the FIRST attempt, ending the whole pass for that source. | **Fixed.** `_get` now retries exactly like `GraphClient._get`, importing the same `_CODIGOS_REINTENTABLES`/`_ESPERAS_BASE_SEGUNDOS`/`_REINTENTOS_MAXIMOS`/`_espera_retry_after` from `graph.py` -- one shared definition of "what Graph itself documents, or is observed in production, as transient," never a second one risking drift. |
+| Zoho (`zoho.py`) | Same gap, same shape: `_get` had no retry, and a 429 at the HTTP level raised `ZohoErrorTransitorio` immediately. | **Fixed**, the same way, at the HTTP level in `_get` -- before Zoho's own JSON envelope (`status.code`) is ever parsed, since a 429 never carries that envelope anyway. |
+| IMAP (`cliente_imap.py`) | A connection-level failure (`OSError`/`imaplib.IMAP4.abort`) or a transient `NO` response stops the pass on the first failure, with no in-pass retry. | **Unchanged -- named below.** IMAP has no HTTP status code or `Retry-After` header to retry against; widening this shape to it is a differently-shaped design question (named below as its own follow-up), not a straightforward reuse of the HTTP-based fix. |
+
+**Why this is not "retry hot" in the dangerous sense.** `cli.py` makes no immediate re-attempt of a whole
+source either way -- a pass that exhausts its own in-pass retry budget still stops exactly as before this
+slice: cursor unchanged (deferred, never lost), stop reason recorded, the next scheduled 10-minute timer
+run tries again. The fix only changes whether a SINGLE transient throttle inside one pass is ridden out
+rather than ending that entire pass's progress; it never changes what happens once a provider is
+genuinely, persistently down.
+
+**The fix.** `GmailClient`/`ZohoMailClient` each gained a `dormir` constructor parameter (default
+`time.sleep`, exactly like `GraphClient`'s own) and a `reintentos_usados` counter, and their own `_get`
+now runs the identical retry loop `GraphClient._get` already had: a transport failure or a response whose
+status is in `_CODIGOS_REINTENTABLES` (429/500/502/503/504) is retried at most twice, honouring the
+response's own `Retry-After` when present (capped at 30s) and falling back to the same 1s/4s backoff
+otherwise. `cli.py`'s own `estado.json` wiring needed NO change at all: `reintentos_usados` was already
+read through `getattr(proveedor, "reintentos_usados", 0)`, the same generic fallback every other
+provider-specific counter here already uses, so Gmail/Zoho sources now report real retry counts the
+instant they have any, with zero new wiring.
+
 ### Open follow-ups, ranked
 
 1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
@@ -1001,21 +1033,13 @@ only, never a sender, a subject or an address.
    `status` (`comando_estado`) never folds the unread-backlog count `carpetas`/`carpetas-graph` already
    know how to compute into its own output; an operator has to think to run a second, separate command to
    see it. A cadence/opt-in design question, not a plain reuse.
-4. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, re-confirmed by
-   this slice's own FRESH lens, unchanged): Graph's `_get` (`graph.py`) retries a 429/5xx IN-PASS, up to
-   twice, honouring the response's own `Retry-After` -- confirmed again this slice that `GmailClient._get`
-   (`gmail.py:350-364`) has NO such retry at all: `_exigir_ok` raises `GmailAutenticacionError` on 401 and
-   `GmailErrorTransitorio` on EVERY OTHER non-200 status, including a 429, on the FIRST attempt, ending the
-   whole pass for that source immediately (the IMAP and Zoho providers have the same shape: a `ClienteImap`/
-   `ZohoClient` transient error also stops on the first failure, with no in-pass backoff). This is not
-   "retry hot" in the dangerous sense -- `cli.py` makes no immediate re-attempt either, so the connector
-   waits out the 10-minute timer cadence before trying again, a de facto backoff -- but it means a single
-   transient 429/5xx on Gmail/IMAP/Zoho loses an entire pass's worth of progress (deferred, not lost: the
-   cursor is unaffected) where Graph's own in-pass retry would likely have ridden it out. Weighed against
-   `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (this slice's own TAKE-FIRST item, built -- see Investigation/What
-   changed above) and did not outrank it: widening Graph's own retry shape to three more providers' own
-   error-handling code is a bigger, riskier change than this slice's own remaining budget, and every prior
-   slice that looked at it (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B` on) reached the same conclusion.
+4. **New, named here**: `BUZON-IMAP-REINTENTO-TRANSITORIO-1` -- `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`) is now BUILT for Gmail and Zoho (see the section above) --
+   closed for the two providers its own name actually named. IMAP (`cliente_imap.py`) still stops on the
+   first connection-level failure or transient `NO` response with no in-pass retry: left open because IMAP
+   has no HTTP status code or `Retry-After` header to retry against, so widening the same shape to it is a
+   differently-shaped design question (what counts as "transient" for a raw `OSError`/`abort`, and what
+   backoff makes sense with no server-supplied wait hint), not a mechanical reuse of the fix just built.
 5. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
 6. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
@@ -1041,13 +1065,14 @@ only, never a sender, a subject or an address.
 13. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
     unchanged): cross-repo, whether Finanzas' own storage layer sanitises an attachment name before using
     it in a path it writes -- outside this repository's own `touches:`.
-14. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (new, named here): Zoho's own `messages/view` endpoint never
-    returns a real RFC822 `Message-ID` for ANY message (`zoho.py`'s own module docstring), so it never got
-    `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido` flag -- doing so would replace EVERY
-    Zoho message's `id_externo` with the content hash, not just the rare header-less one, which is a wider
-    behaviour change (and a question of whether anything else ever reads the SAME Zoho mailbox a second
-    way) than this slice's own narrow fix. A RULING if Carlos wants Zoho included, given Zoho sources are,
-    today, not known to overlap with any other source the way the real `cuenta-<id>`-plus-local case does.
+14. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
+    Zoho's own `messages/view` endpoint never returns a real RFC822 `Message-ID` for ANY message (`zoho.py`'s
+    own module docstring), so it never got `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido`
+    flag -- doing so would replace EVERY Zoho message's `id_externo` with the content hash, not just the
+    rare header-less one, which is a wider behaviour change (and a question of whether anything else ever
+    reads the SAME Zoho mailbox a second way) than that slice's own narrow fix. A RULING if Carlos wants
+    Zoho included, given Zoho sources are, today, not known to overlap with any other source the way the
+    real `cuenta-<id>`-plus-local case does.
 
 ## Gate
 

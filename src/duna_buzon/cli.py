@@ -760,9 +760,12 @@ def _ejecutar_una_fuente(
     if resultado.debe_persistir_cursor and resultado.cursor_proveedor_final is not None:
         modulo_cursor.guardar_cursor_proveedor(directorio, resultado.cursor_proveedor_final)
 
-    # `reintentos_usados` is `GraphClient`'s own counter (BUZON-GRAPH-
-    # TIMEOUT-1); every other provider (IMAP, Gmail) and every test fake
-    # simply lacks it, so this reports 0 for them -- never a guess.
+    # `reintentos_usados` started as `GraphClient`'s own counter
+    # (BUZON-GRAPH-TIMEOUT-1); `GmailClient`/`ZohoMailClient` gained the
+    # identical counter (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J). IMAP has
+    # no HTTP status/`Retry-After` concept to retry against, and every test
+    # fake simply lacks the attribute, so this reports 0 for those -- never
+    # a guess.
     reintentos = getattr(proveedor, "reintentos_usados", 0)
     # `top_lista_usado` is `GraphClient`'s own (BUZON-GRAPH-502-1); every
     # other provider has no such concept, so this omits it for them rather
