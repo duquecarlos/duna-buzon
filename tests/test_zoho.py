@@ -775,3 +775,71 @@ def test_adjunto_en_linea_no_se_descarga() -> None:
     cliente.cerrar()
 
     assert completo.adjuntos == ()
+    assert completo.adjuntos_en_linea_incluidos == 0
+
+
+def test_obtener_mensaje_completo_incluye_adjunto_en_linea_con_nombre_financiero() -> None:
+    """A bank that marks a real PDF statement `isInline` (rather than the
+    usual non-inline attachment) must not have it silently dropped -- that
+    same filename is exactly why `reglas.coincide` matched the message in
+    the first place (BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1, mirroring
+    `graph.py`'s/`gmail.py`'s/`cliente_imap.py`'s own identical fix,
+    BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)."""
+    llamadas_a_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
+        llamadas_a_adjunto.append(request)
+        assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/attachments/a1"
+        return httpx.Response(200, content=b"%PDF-extracto")
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = [
+        AdjuntoMetadata(id="a1", nombre="extracto.pdf", tamano=14, es_en_linea=True, tipo_odata="")
+    ]
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(llamadas_a_adjunto) == 1
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "extracto.pdf"
+    assert completo.adjuntos[0].contenido == b"%PDF-extracto"
+    assert completo.adjuntos_en_linea_incluidos == 1
+
+
+def test_obtener_mensaje_completo_mezcla_adjunto_en_linea_financiero_y_decorativo() -> None:
+    """A real receipt marked inline is fetched and counted; a decorative
+    inline image in the SAME message is still never fetched at all."""
+    llamadas_a_adjunto: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
+        llamadas_a_adjunto.append(request.url.path)
+        return httpx.Response(200, content=b"%PDF-extracto")
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = [
+        AdjuntoMetadata(id="a1", nombre="extracto.pdf", tamano=14, es_en_linea=True, tipo_odata=""),
+        AdjuntoMetadata(id="a2", nombre="logo.png", tamano=5, es_en_linea=True, tipo_odata=""),
+    ]
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert llamadas_a_adjunto == [
+        f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/attachments/a1"
+    ]
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "extracto.pdf"
+    assert completo.adjuntos_en_linea_incluidos == 1

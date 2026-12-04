@@ -939,7 +939,7 @@ openly than it needs to be.
 | Which attachment types are fetched/forwarded, per reader | Graph/Gmail/IMAP all fetch every non-inline `fileAttachment`-shaped part regardless of its own content-type -- what actually gets KEPT is decided once, downstream, by `adjuntos.sniff_tipo_contenido` (PDF/JPEG/PNG/WEBP/XML/ZIP by magic bytes), never by this connector guessing from a filename or a declared MIME type. Graph also skips an `itemAttachment`/`referenceAttachment` (no `contentBytes` to fetch at all) -- counted, never raised. |
 | Size limits, and what happens above them | `adjuntos.py`: 10 MiB per file (`LIMITE_TAMANO_ARCHIVO_BYTES`), the whole multipart REQUEST capped at 12,582,912 bytes (`LIMITE_CUERPO_BYTES`, Finanzas' own ceiling), 10 attachments per entry (`LIMITE_ADJUNTOS_POR_ENTRADA`). Every cap is checked against the body `empacar` actually MEASURES (`httpx.Request.read()`), never estimated. Over any cap: counted (`adjuntos_descartados`), never raised -- the body and every attachment that DOES fit are still sent, and packing keeps trying the rest of the candidates rather than giving up at the first one that doesn't fit. No mismatch. |
 | An encrypted (password-protected) PDF | Its own file STILL starts with the plain `%PDF-` signature `sniff_tipo_contenido` checks -- encryption in the PDF format applies to the document's own internal streams, never its header -- so this connector forwards it exactly like any other PDF. Whether Finanzas' own parser can read TEXT out of an encrypted PDF is a separate, cross-repo question this connector has no way to answer or fix (named below). |
-| Inline image vs a real attachment | **Found and fixed here.** Graph/Gmail/IMAP (and Zoho, named below) each drop EVERY `Content-Disposition: inline` attachment unconditionally, regardless of what it actually is -- correct for a signature or logo image referenced by `cid:` from the HTML body, but a sender that marks a real PDF/XML/ZIP statement that way too (some banks' own export tooling does) had it dropped SILENTLY, never even counted, even though that exact filename is what made `reglas.coincide` match the message in the first place -- `sincronizar.py`'s own `nombres_adjuntos` already reads every attachment's name, inline or not, through `listar_adjuntos_metadata`, so the message's TEXT still posts to Finanzas with no error at all, missing the one attachment that was the whole reason it matched. |
+| Inline image vs a real attachment | **Found and fixed here, for Graph/Gmail/IMAP; fixed for Zoho too by `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1`.** All four drop EVERY `Content-Disposition: inline`/`isInline` attachment unconditionally, regardless of what it actually is -- correct for a signature or logo image referenced by `cid:` from the HTML body, but a sender that marks a real PDF/XML/ZIP statement that way too (some banks' own export tooling does) had it dropped SILENTLY, never even counted, even though that exact filename is what made `reglas.coincide` match the message in the first place -- `sincronizar.py`'s own `nombres_adjuntos` already reads every attachment's name, inline or not, through `listar_adjuntos_metadata`, so the message's TEXT still posts to Finanzas with no error at all, missing the one attachment that was the whole reason it matched. |
 | A filename with accents or slashes | Graph/Gmail carry the sender's own `name`/`filename` field verbatim, already Unicode-decoded by each API. IMAP's own BODYSTRUCTURE `FILENAME` parameter is read LITERALLY, with no RFC 2231 (`filename*=UTF-8''...`) continuation decoding -- a sender that encodes an accented name that way (rather than inside the plain `FILENAME` value, which most IMAP servers already decode before reporting it) falls back to the Content-Type `NAME` parameter or, failing that, to the literal string `"adjunto"`. The attachment's own BYTES are never lost either way -- only its real name can be, a cosmetic gap, never a silent drop (named below, not built here: lower value than the inline-drop fix above). A slash in a name is passed through unchanged; this connector never builds a filesystem path from it anywhere -- it is held in memory and handed straight to `httpx`'s multipart encoder, never written to disk (see below). Whether Finanzas' own storage layer sanitises a slash before using it in a path is a separate, cross-repo question (named below). |
 | A duplicate attachment across two emails | Each email is its own Finanzas entry; the existing `id_externo` dedup (BUZON-DEDUPE-CUENTA-Y-LOCAL-1) is per MESSAGE, never per attachment, so identical bytes attached to two DIFFERENT emails are sent as two different entries' own attachments -- correct, since they are two different financial events. No mismatch in this connector's own scope. |
 | Storage permissions and retention of anything written to disk | No provider here (Graph/Gmail/IMAP/Zoho) ever writes an attachment's own bytes to disk at all: every one is held in memory for the one pass that fetches it, then handed straight to `httpx` for the POST, never persisted. The ONLY attachment-shaped bytes this connector ever keeps on disk are the dedicated `reenvio` source's own raw `.eml` objects in R2 (`pendientes/`/`procesados/`/`descartados/`) -- already covered by invariant 5 (the data directory and every file in it, 0700/0600) and BUZON-REENVIO-RECEPTOR-1's own retention story. No mismatch found. |
@@ -956,6 +956,13 @@ is INCLUDED, not dropped): `MensajeCompleto.adjuntos_en_linea_incluidos` -> `Con
 adjuntos_en_linea_incluidos` -> `registro.linea_resumen`'s own `adjuntos_en_linea_incluidos=<n>`, shown
 only when nonzero, the same "only shown when it found something" rule every other optional counter here
 already follows. Nothing personal -- a count only, never a filename.
+
+`zoho.py`'s own `obtener_mensaje_completo` had the identical gap (`if metadato.es_en_linea or not
+metadato.id: continue`, no name-based rescue at all) -- left open by the slice above because Zoho was
+outside its own fresh lens and `touches:` test scope. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` closes
+it: the SAME `reglas.nombre_parece_adjunto_financiero` check, the SAME `MensajeCompleto.adjuntos_en_
+linea_incluidos` counter (already read generically by `sincronizar.ejecutar_pasada` for every provider,
+so nothing outside `zoho.py` itself needed to change), no new behaviour invented for this provider.
 
 ### The operator's own view: `status`, `registros`, the alerts (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H)
 
@@ -1123,16 +1130,13 @@ either. See `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy
 12. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
     unchanged): a long recovery pass still prints nothing at all until it finishes (or stops) -- an
     operator still has no live "catching up: N of M" visibility into one still running.
-13. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
-    unchanged): Zoho's own `obtener_mensaje_completo` has the identical inline-attachment-always-dropped
-    gap fixed for Graph/Gmail/IMAP.
-14. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
+13. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
     `cliente_imap.py`'s own BODYSTRUCTURE parsing has no RFC 2231 filename-continuation decoding -- a
     cosmetic, name-only gap.
-15. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+14. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
     unchanged): cross-repo, whether Finanzas' own storage layer sanitises an attachment name before using
     it in a path it writes -- outside this repository's own `touches:`.
-16. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
+15. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
     Zoho's own `messages/view` endpoint never returns a real RFC822 `Message-ID` for ANY message (`zoho.py`'s
     own module docstring), so it never got `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido`
     flag -- doing so would replace EVERY Zoho message's `id_externo` with the content hash, not just the
