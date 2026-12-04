@@ -150,6 +150,22 @@ the pull itself failed), that source is simply not run that pass -- a successful
 INACTIVE, without touching its cursor or its rules, so a later reconnect resumes it unchanged. A failed or
 unconfigured pull never stops the LOCAL sources: they run exactly as if Cuenta Duna did not exist.
 
+**The same real mailbox can be configured TWICE at once** -- once as a `cuenta-<id>` source and once as a
+LOCAL source (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, the overlap Cuenta's own "Conectalo tu desde aqui" for a
+stopped Buzon-managed mailbox can create). Both sources keep their own cursor, own rules and own
+`fuentes/<id>/` directory, and run as two fully independent passes within the same `sincronizar` run --
+but every provider (Graph, Gmail, IMAP, Zoho) sets `id_externo` to the message's own real RFC822
+`Message-ID` header, never to anything naming the source or provider that read it, and every pass in a run
+shares the ONE `FinanzasClient`, so Finanzas' own `id_externo` dedup (see "Re-forwarding mail already
+sent" below) catches the SAME message arriving through both, in either order: one source posts it
+(`reenviados`), the other gets Finanzas' own `200 duplicated` back (`duplicados`) and still advances its
+own cursor past it, exactly as it would for any other duplicate. Proven end to end (Graph through Cuenta
+against IMAP read locally, the realistic Hotmail-mailbox case) by `tests/test_dedupe_cuenta_y_local.py`.
+The one gap this does NOT cover: a message with no real `Message-ID` header at all has no shared key, so
+each provider's own fallback (Graph's own message id, IMAP's own `folder:uidvalidity:uid`) differs and the
+message posts twice -- real bank/employer mail always carries one, so this needs a message that genuinely
+does not (`BUZON-DEDUPE-SIN-MESSAGE-ID-1`, not built; see DECISIONS.md).
+
 `"google"` sources are read through a new Gmail API provider (`src/duna_buzon/gmail.py`), behind the same
 provider interface `proveedor.py` already names for Graph/IMAP; `id_externo` is the RFC 822 `Message-ID` header,
 exactly like the IMAP provider. `"microsoft"` sources pulled this way use the SAME `GraphClient` a local Microsoft
