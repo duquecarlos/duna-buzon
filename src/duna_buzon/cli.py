@@ -941,6 +941,15 @@ def _ejecutar_una_fuente_reenvio(
                 file=sys.stderr,
             )
 
+    # BUZON-REENVIO-PROGRESO-OPERADOR-1 -- same shape as `_progreso` above
+    # for an ordinary source: counts and the source label only, never an
+    # object key or its content (invariant 2).
+    def _progreso_reenvio(contadores: Contadores) -> None:
+        print(
+            f"fuente={fuente.id} progreso vistos={contadores.vistos} "
+            f"reenviados={contadores.reenviados} duplicados={contadores.duplicados}"
+        )
+
     resultado: ResultadoPasadaReenvio = ejecutar_pasada_reenvio(
         cliente_r2=cliente_r2,
         cliente_finanzas=cliente_finanzas,
@@ -948,6 +957,7 @@ def _ejecutar_una_fuente_reenvio(
         reglas=reglas,
         token=token,
         etiqueta_origen=etiqueta_origen,
+        progreso=_progreso_reenvio,
     )
 
     momento = _ahora()

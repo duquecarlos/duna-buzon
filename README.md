@@ -1372,18 +1372,14 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     integer with no reason attached; this connector cannot tell its own dedup apart from a type/size rule
     Finanzas enforces independently from that count alone. Cross-repo, outside this repository's own
     `touches:` -- a question for whoever owns `duna-finanzas-api`'s own response shape.
-19. **New, named here**: `BUZON-ADJUNTO-DESCARTADO-RAZON-1` -- `adjuntos.empacar`'s own `adjuntos_descartados`
-    folds four different drop reasons (over 10 MiB, unrecognised type, 11th-plus attachment, over the whole-
-    body ceiling) into one count; an operator cannot tell which happened without reading the attachment's
-    own bytes by hand. A reporting-shape RULING (whether this is worth separate counters, or a different
-    field) for whoever next touches `adjuntos.py`, not a mechanical reuse of this slice's own fix.
-20. **New, named here**: `BUZON-REENVIO-PROGRESO-OPERADOR-1` -- `BUZON-PASE-LARGO-RECUPERACION-1`'s own
-    progress line is wired only into `sincronizar.ejecutar_pasada` (Graph/Gmail/IMAP/Zoho), matching the
-    per-message checkpoint mechanism it piggybacks on; the `reenvio` source (`reenvio.ejecutar_pasada_
-    reenvio`, objects pulled from R2's own `pendientes/<token>/`) has no datetime cursor or per-message
-    checkpoint of its own either, so a long `reenvio` backlog still prints nothing until it finishes. Left
-    open rather than built here: it would need its own threshold logic over objects, not messages, which
-    this slice's own `touches:` did not scope for.
+19. `BUZON-ADJUNTO-DESCARTADO-RAZON-1` -- `adjuntos.empacar`'s own `adjuntos_descartados` folded four
+    different drop reasons (over 10 MiB, unrecognised type, 11th-plus attachment, over the whole-body
+    ceiling) into one count; an operator could not tell which happened without reading the attachment's
+    own bytes by hand. **Closed 2026-12-04, see this file's own section below.**
+20. `BUZON-REENVIO-PROGRESO-OPERADOR-1` -- `BUZON-PASE-LARGO-RECUPERACION-1`'s own progress line was
+    wired only into `sincronizar.ejecutar_pasada` (Graph/Gmail/IMAP/Zoho); the `reenvio` source had no
+    progress line of its own, so a long `reenvio` backlog printed nothing until it finished. **Closed
+    2026-12-04, see this file's own section below.**
 
 ### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
 
@@ -1418,6 +1414,27 @@ that would have reached it before this slice still do.
 
 Never a filename or a sender in any of the above -- every new field is a count only, the same discipline
 every counter here already keeps (invariant 2).
+
+### The `reenvio` source gets the same operator progress line every other source already has (BUZON-REENVIO-PROGRESO-OPERADOR-1, 2026-12-04)
+
+`BUZON-PASE-LARGO-RECUPERACION-1` gave `sincronizar.ejecutar_pasada` (Graph/Gmail/IMAP/Zoho) a progress
+line an operator watching `registros` sees every `PROGRESO_CADA_N_MENSAJES` (200) messages or
+`PROGRESO_CADA_M_SEGUNDOS` (60) seconds, whichever comes first, during a long recovery pass. The
+`reenvio` source (`reenvio.ejecutar_pasada_reenvio`, objects pulled from R2's own `pendientes/<token>/`)
+had no such line at all -- a slow pass through its own 200-object-per-pass ceiling
+(`LIMITE_OBJETOS_POR_PASADA`) printed nothing until it finished.
+
+**What changed.** `ejecutar_pasada_reenvio` gains the identical `progreso`/`reloj` pair
+`sincronizar.ejecutar_pasada` already has, importing the SAME two threshold constants rather than
+copying them, so the two sources can never drift out of step. The callback fires once per object this
+pass has ALREADY finished with -- forwarded, duplicated, rejected, held pending confirmation, skipped by
+rule, or discarded as unparseable -- never on an object left mid-flight, and never on one of the five
+stop conditions that end the pass early (those print the final summary line next anyway). `cli.py`
+wires it into `_ejecutar_una_fuente_reenvio` with the exact same message shape
+`_ejecutar_una_fuente`'s own `_progreso` already prints for every other source: the source label and
+three counts (`vistos`/`reenviados`/`duplicados`), never an object key or anything from its content
+(invariant 2). `None` (every caller before this slice) means today's behaviour exactly: no progress
+line, ever.
 
 ## Gate
 
