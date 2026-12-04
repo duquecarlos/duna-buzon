@@ -8229,3 +8229,132 @@ not by inspecting the code for a plausible-looking gap.
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
    own diff does not touch.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D -- `guardar_fuente` secures a cuenta-sourced source's own directory before writing (2026-12-04)
+
+### Why
+
+Carlos, through the desk, asked for a FRESH lens again: not the ranked follow-up list above, but the PRIVACY of
+his mail on this host -- a census of every place message content or a credential could end up outside the one
+post to Finanzas, since this connector reads his personal and bank email. `html_a_texto`'s word-boundary gap
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, above) had already closed the content-shape angle of that same
+ask one entry earlier, so this slice read every OTHER surface the spec named fresh: journal/log lines, files
+under the data directory and their modes/owners, temp files left after a crash, the token and app-password
+stores, exception messages, the alertas/status/carpetas output, and retention.
+
+### Census, by surface
+
+| Surface | Read | Found |
+|---|---|---|
+| Log/journal lines | `registro.py`'s `linea_resumen` (counts and a controlled vocabulary only, proven by `test_registro_marcador.py`'s planted-marker test, invariant 2) | No mismatch |
+| Exception messages | `credencial_imap._verificar_login_real` (carries only `type(exc).__name__`, never the password or server text), `cliente_imap._conexion_activa` (same), every `httpx.TransportError` handler across `finanzas.py`/`graph.py`/`gmail.py`/`zoho.py`/`r2.py`/`cuenta.py` (retried or surfaced as a controlled motivo string, never the request/response body) | No mismatch |
+| Token/app-password stores | `cripto.escribir_archivo_sensible` creates the FILE at mode 0600 from the start (no default-mode window); `auth.py`'s `cache.bin`, `credencial_imap.py`'s `credencial.bin`, `cursor.py`'s `cursor.json`/`cursor_proveedor.json`, `historial.py`'s `historial.jsonl`/`ultimo_exito.json` all write via this helper or their own equivalent atomic-write-then-chmod-0600 path, each proven by its own `modo_octal(...) == 0o600` test | No mismatch on the FILE side |
+| **The data directory's own mode** | Every one of those writers calls `cripto.asegurar_directorio_datos` on the SOURCE's own `fuentes/<id>/` directory first, chmod'ing it 0700 -- EXCEPT `fuentes.guardar_fuente`, whose docstring already CLAIMED "the same 0700/0600 discipline" but never made the call; its own `escribir_archivo_sensible` only `mkdir(parents=True, exist_ok=True)`s the directory, at the OS default mode, never 0700 | **Found and fixed below** |
+| Temp files after a crash | `cursor.py`/`historial.py`/`fuentes.guardar_fuente_atomico` all write via `tempfile.mkstemp` in the SAME directory (already mode 0600 by `mkstemp`'s own default) then `os.replace`, with `except BaseException: os.remove(temporal); raise` -- a crash mid-write removes the temp file before propagating, never leaves it | No mismatch |
+| The alertas/status/carpetas output | `comando_estado`/`comando_alertas`/`comando_carpetas` (`cli.py`) print ids, counts, and `etiqueta_registro` (`"<proveedor>:<id>"`) -- never an address, subject, or body | No mismatch |
+| Retention | This repository keeps no copy of a forwarded message at all once posted -- `sincronizar.py`/`reenvio.py` hold a message in memory only for the one `POST`, and R2's own `pendientes/<token>/` object (the ONLY on-disk copy of a raw message, for the `reenvio` source) is deleted by `ejecutar_pasada_reenvio` the moment Finanzas accepts it, moved to `descartados/` on a permanent rejection, and left in `pendientes/` only while retryable -- all unchanged by this slice | No mismatch |
+
+### What changed, and why it is real
+
+`fuentes.guardar_fuente` is the ONLY write path for an `origen="cuenta"` source (Microsoft/Google/Zoho/`reenvio`,
+pulled every pass by `cli._pull_fuentes_cuenta`): such a source never calls `entrar` and so never writes a
+`credencial.bin` -- the one write that WOULD have called `cripto.asegurar_directorio_datos` on its directory
+after the fact, for an `imap` source. So a `cuenta`-sourced source's own `fuentes/<id>/` directory was created,
+by `escribir_archivo_sensible`'s own `mkdir(parents=True, exist_ok=True)`, at the OS default mode (typically
+`0755` under a `0022` umask) and NEVER fixed afterward -- listable by another user on `duna-prod-1` for as
+long as that source exists, not a short window before the next write the way an `imap` source's gap would be.
+A listable directory does not expose message CONTENT (every file inside is still mode 0600), but it exposes
+which mail sources exist, their file sizes and modification times -- when a credential was last rotated, how
+many passes a source has run -- to anyone else on the host, which the repository's own invariant 5 ("the data
+directory is mode 0700... every file in it is mode 0600") already meant to rule out for every directory under
+`$BUZON_DATOS`, not only the top one the deploy script creates once at install time.
+
+`guardar_fuente` now calls `cripto.asegurar_directorio_datos(ruta.parent)` before
+`cripto.escribir_archivo_sensible(ruta, ...)` -- the exact pattern `credencial_imap.entrar`, `auth.entrar`,
+`cursor.guardar_cursor`, and `guardar_fuente_atomico` (the OTHER save path, `cli.py`'s `fijar-carpetas`) already
+follow. This also closes the gap transitively for `historial.jsonl`/`ultimo_exito.json`/`cursor.json`, which are
+only ever written into a `fuentes/<id>/` directory that `guardar_fuente` already created -- once THAT directory
+is 0700 from its first write, every later write into it inherits the correct mode with no further change needed.
+
+### Tests
+
+`tests/test_fuentes.py`, one new: `test_guardar_fuente_asegura_el_directorio_de_la_fuente_en_0700` -- calls
+`guardar_fuente` on a BRAND-NEW `origen="cuenta"` source id (the directory does not exist beforehand, so the
+test exercises the exact `mkdir`-then-chmod path the fix added, not a directory some earlier call already
+secured) and asserts `cripto.modo_octal(directorio) == 0o700`. Skipped on Windows via the existing
+`no_es_windows` fixture, same as every other permission-mode test in this repository (chmod is a meaningless
+no-op there). The pre-existing `test_archivo_de_fuente_es_modo_0600` (the FILE's own mode) is unchanged and
+still green.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1118 tests collected in 3.72s
+
+Run once, on this same final tree:
+
+    uv run pytest -q
+    1106 passed, 12 skipped in 156.18s (0:02:36)
+
+1106 + 12 = 1118, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`cb00c68b83046d5869aaa848b7a10d3f3bdc787c` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`'s own entry recorded
+1106 passed + 11 skipped = 1117 collected): 1118 - 1117 = 1 new collected and 12 - 11 = 1 new skip, matching
+the one new `def test_` function exactly (skipped on this Windows runner, same as every other POSIX-only
+permission-mode test) -- 0 new passes expected, 0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `4ae712707d2a3e8e00d9fae65e199472ca44e8fb` on `feat/buzon-siguiente-seguimiento-2026-12-04-d`,
+branched from `main` at `cb00c68b83046d5869aaa848b7a10d3f3bdc787c` (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-04-d main` equalled `main`'s own HEAD exactly before the merge, so
+the branch carried no other change). Merged `--no-ff` into `main` as `cc91ee1c846e9cb58aa99debf6968f4a5d641dcf`;
+`git rev-parse HEAD^{tree}` on both the slice branch and the merge commit equal
+`cd2d9bc1c79a342ee9a9e272f6105a2265831e20` exactly (`git diff HEAD feat/buzon-siguiente-seguimiento-2026-12-04-d
+--stat` against the merge commit is empty) -- proven tree-identical, so the gate above carries forward without
+re-running it a second time for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: `fuente.json`'s
+own fields, `historial.jsonl`'s own fields, and every other file's content are untouched; only the MODE of a
+directory changes, never a schema. No cross-repo contract or DTO change -- `finanzas.py`/`limites.py` are
+untouched, and this fix touches no wire this repository sends or receives; `cli._pull_fuentes_cuenta`'s own
+call into `cuenta.py` (Cuenta Duna's contract) is unchanged, only what `guardar_fuente` does to the FILESYSTEM
+after that call returns. No customer-facing bytes -- this repository has no product, no UI, and no customer or
+operator other than Carlos acting as this system's own administrator; a directory's own `chmod` is invisible to
+every command's own printed output (`cli.py`'s `fuentes`/`estado`/`carpetas`/`alertas` are all unchanged by this
+diff) and is read by no one but the OS. All three conditions clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked for a PRIVACY-focused census of this repository rather than another pass over
+the ranked follow-up list, naming the token/app-password stores' own modes and ownership by name. Tracing WHICH
+call secures each sensitive file's own directory, call site by call site, found that `fuentes.guardar_fuente`'s
+docstring already claimed the discipline its own body never enforced -- and that the one class of source this
+gap actually reaches permanently (`origen="cuenta"`, no `credencial.bin` ever written to fix it after the fact)
+is exactly the shape Carlos's own real sources are moving toward as he connects more mailboxes through Cuenta
+Duna rather than signing in to each one directly.
+
+### Open follow-ups, ranked
+
+1. **`FIN-API-BUZON-PARSER-CENSO-FORMATO-1`** (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   Finanzas' own parser is the sole owner of the Colombian number-format/COP/multi-movement/reversal/promo-email
+   census that entry ran. Not built: cross-repo, outside this repository's own `touches:`.
+2. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged):
+   the Graph side still reports Junk Email's own running total, never a 7-day arrival count, untouched by this
+   slice.
+3. The Gmail and Zoho providers still have no `carpetas`-style operator diagnostic at all (named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged), outside this dispatch's own spec.
+4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a RULING
+   for whoever owns `deploy/` next, untouched by this slice.
+5. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a design
+   widening across two providers' own retry code, not attempted here.
+6. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): an
+   efficiency gain across all four providers, not a defect, untouched by this slice.
+7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
+   diff does not touch.
