@@ -8801,7 +8801,8 @@ slice merges on green without waiting for further approval, inside the standing 
 
 ### Open follow-ups, ranked
 
-1. **An ordinary source's own forwarded-sender gap** (named above): give Microsoft/IMAP/Gmail sources the
+1. **New, named here**: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` -- an ordinary source's own
+   forwarded-sender gap (named above): give Microsoft/IMAP/Gmail sources the
    same original-sender extraction `reenvio.extraer_origen` already has for the dedicated forwarding
    address, so a bank email a third party auto-forwarded into one of Carlos's own mailboxes matches on the
    bank's own address, not the forwarder's. Real, but reading and parsing a message's own body for a nested

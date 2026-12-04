@@ -796,7 +796,8 @@ keeps climbing is the signal to go look at `reglas.json`, with no content ever r
 
 ### Open follow-ups this census found, ranked
 
-1. **An ordinary source's own forwarded-sender gap** (table above): give Microsoft/IMAP/Gmail sources the
+1. `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` -- an ordinary source's own forwarded-sender gap (table
+   above): give Microsoft/IMAP/Gmail sources the
    same original-sender extraction `reenvio.extraer_origen` already has for the dedicated forwarding
    address, so a bank email a third party auto-forwarded into one of Carlos's own mailboxes matches on the
    bank's own address, not the forwarder's. Real, but a bigger change than this slice's own budget -- it
