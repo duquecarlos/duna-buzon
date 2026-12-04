@@ -1713,6 +1713,65 @@ one; and an end-to-end pass against a Finanzas simulator that genuinely enforces
 `id_externo` (the same pattern `tests/test_sincronizar.py`'s own `finanzas_real_simulada` already uses)
 now reports the second send `duplicated` instead of posting the charge twice.
 
+### A throttled Microsoft token refresh could tell Carlos to reconnect an account that was never broken (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z, 2026-12-04)
+
+Named by this dispatch's own fresh lens: token lifecycle, across Graph (device-code and Cuenta-managed),
+Gmail and Zoho OAuth -- a token expiring mid-pass, a refresh token rotated by the provider, a refresh
+failing transiently versus a grant actually being revoked, two passes refreshing at once, and the cache
+file written while another pass reads it.
+
+Four of the five, confirmed against the code:
+
+- **Two passes refreshing at once** -- not possible for the SAME source: the systemd `duna-buzon.timer`
+  drives a `Type=oneshot` unit with no `Restart=`, and a timer-triggered start while that unit is still
+  active is a no-op, not a second instance (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own comment in
+  `deploy/systemd/duna-buzon.timer`, re-confirmed unchanged by this slice).
+- **The cache file written while another pass reads it** -- already safe: `cripto.escribir_archivo_
+  sensible` writes to a temp file in the same directory, mode 0600 from `tempfile.mkstemp` itself, then
+  `os.replace`s it over `credencial.bin` -- a reader (`entrar`, run by hand, overlapping a scheduled
+  pass) always sees either the old or the new complete content, never a half-written file.
+- **Gmail and Zoho never cache a token at all** -- `cuenta.py`'s own docstring and `gmail.py`/`zoho.py`'s
+  own module docstrings confirm: Cuenta Duna owns BOTH providers' refresh tokens entirely, pulling a
+  fresh, short-lived access token for `buzon` once per pass and never handing this connector a refresh
+  token to persist. Their own token lifecycle -- rotation, revocation, refresh failure -- lives entirely
+  in `duna-cuenta-api`, outside this repository's own `touches:`; a 401 mid-pass from either already
+  stops cleanly and the next pass pulls a fresh token, unchanged by this slice.
+- **An access token expiring mid-pass** -- bounded the same way `BUZON-PASE-LARGO-RECUPERACION-1`'s own
+  `TimeoutStartSec=14400` reasoning already bounds every other per-message worst case: a 401 mid-pass
+  from Graph still stops the pass and marks the SAME auth signal a pre-pass failure does, which is an
+  existing, deliberate design (`cli.py`'s own `_estado_wire_para` docstring: no hour threshold on
+  Carlos's own Cuenta screen, "never a reason to tell the person ... their mail is flowing when it is
+  not") -- not a new gap this slice found.
+
+**The real defect: a transient Microsoft refresh failure read exactly like a revoked account.**
+`auth.obtener_token` called MSAL's plain `acquire_token_silent`, whose own docs say outright it
+"combine[s] the cache empty and refresh error into one return value, `None`" -- so Microsoft's token
+endpoint merely throttling or erroring on THIS one refresh call (the cached refresh token itself still
+good; MSAL's own `obtain_token_by_refresh_token` only discards a cached refresh token on
+`error == "invalid_grant"`, confirmed by reading `msal/oauth2cli/oauth2.py`) looked identical to a
+genuinely expired or revoked refresh token. Both raised `SinCuentaError`, which `cli.py` turns into "run
+entrar" AND flips Carlos's own Cuenta `reingreso_requerido` alert -- with no hour threshold at all, by
+the same deliberate design named above. A source whose Microsoft account was never actually broken
+could tell Carlos, on Cuenta's own screen, to reconnect it.
+
+**What changed.** `auth.obtener_token` now calls `acquire_token_silent_with_error` instead, the lower-
+level MSAL method that keeps the "error" key on a failed refresh rather than collapsing it to `None`.
+`error == "invalid_grant"` (the one case MSAL itself treats as the refresh token being dead) still
+raises `SinCuentaError("token refresh failed: run entrar")`, unchanged. Any OTHER error -- throttling, a
+transient server error, anything else AAD's token endpoint can report -- now raises a new
+`auth.RenovacionTransitoriaError` instead, which `cli.py` never classifies as an auth failure: it reaches
+`comando_sincronizar`'s own existing per-source catch-all (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) exactly
+like any other unclassified exception, logged as `error inesperado=RenovacionTransitoriaError`, the pass
+still exits non-zero, but `alerta.json` is never written and `reingreso_requerido` never fires. No wire
+or schema change: `auth.py`'s own cache file and MSAL's own cache format are untouched -- only which
+exception a specific MSAL error shape raises.
+
+Proven with three new tests: `tests/test_auth.py` pins `invalid_grant` to `SinCuentaError` and every
+other MSAL error shape (`temporarily_unavailable`, Microsoft's own AADSTS90033) to
+`RenovacionTransitoriaError`; `tests/test_cli.py::test_renovacion_transitoria_de_microsoft_no_marca_la_
+alerta_de_auth` proves the fix end to end through `comando_sincronizar` -- the pass still fails (exit 1,
+an unexpected stop is not alerted elsewhere) but `alerta.json` is never written.
+
 ## Gate
 
 ```

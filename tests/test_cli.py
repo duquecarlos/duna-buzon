@@ -4049,6 +4049,40 @@ def test_fallo_de_auth_temprano_marca_la_alerta(
     assert modulo_alerta.cargar_auth_fallando_desde(str(directorio)) == momento
 
 
+def test_renovacion_transitoria_de_microsoft_no_marca_la_alerta_de_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z -- `auth.obtener_token`
+    raising `RenovacionTransitoriaError` (Microsoft's token endpoint
+    throttling or erroring on this one refresh, never `invalid_grant`) is
+    not one of the exceptions `_ejecutar_una_fuente` treats as an auth
+    failure -- it reaches `comando_sincronizar`'s own per-source catch-all
+    exactly like any other unclassified exception, and must NOT set
+    `alerta.json` (which would flip Carlos's own `reingreso_requerido`
+    alert with no hour threshold, telling him to reconnect an account that
+    was never actually broken)."""
+    from duna_buzon import historial as modulo_historial
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    momento = datetime.datetime(2026, 11, 20, 8, 0, tzinfo=datetime.UTC)
+    monkeypatch.setattr(cli, "_ahora", lambda: momento)
+
+    def falso_obtener_token(cfg: Config, directorio_fuente: str) -> str:
+        raise auth.RenovacionTransitoriaError("temporarily_unavailable")
+
+    monkeypatch.setattr(auth, "obtener_token", falso_obtener_token)
+
+    # An unexpected stop is NOT one of the two already-alerted cases
+    # (BUZON-ESTADO-UNIDAD-HONESTA-1), so the unit still fails.
+    assert cli.comando_sincronizar(config) == 1
+    assert modulo_alerta.cargar_auth_fallando_desde(str(directorio)) is None
+
+    registros, _ = modulo_historial.leer_historial(str(directorio))
+    assert registros[-1].errors == "error inesperado=RenovacionTransitoriaError"
+    assert registros[-1].leyo_buzon is False
+
+
 def test_fallo_de_auth_repetido_conserva_el_primer_momento(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

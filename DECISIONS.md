@@ -13759,3 +13759,212 @@ the `reenvio` source end to end -- and named five concrete questions to answer w
 against the code exactly as designed, and the fifth uncovered a real, provable path to a duplicated
 financial entry, fixed here and proven with five new tests, including one end to end against a Finanzas
 simulator that genuinely enforces the idempotency this whole connector's own safety design leans on.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z -- a throttled Microsoft token refresh could tell Carlos to reconnect an account that was never broken (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). Both earlier take-first candidates (`BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-W`, `-X`) had already shipped, so this dispatch went straight to a fresh lens of its own:
+TOKEN LIFECYCLE, across Graph (device-code and Cuenta-managed), Gmail and Zoho OAuth. Five questions,
+asked directly: a token expiring mid-pass, a refresh token rotated by the provider, a refresh failing
+transiently versus a grant actually being revoked, two passes refreshing at once, and the cache file
+written while another pass reads it. Does any of these stop a source that should keep working, keep
+retrying one that is truly revoked, or corrupt the cache?
+
+### The walk, with file:line
+
+Four of the five, confirmed against the code, not guessed:
+
+- **Two passes refreshing at once, for the SAME source** -- not possible in this deployment:
+  `deploy/systemd/duna-buzon.timer` drives `duna-buzon.service`, a `Type=oneshot` unit with no
+  `Restart=` directive; the unit's own comment (`BUZON-TIMER-TIMEOUTSTARTSEC-1`,
+  `deploy/systemd/duna-buzon.service:38-43`) states, and this slice re-confirmed against systemd's own
+  semantics, that a timer-triggered start while that unit is still active is a no-op, never a second
+  concurrent instance.
+- **The cache file written while another pass reads it** -- already safe by construction:
+  `cripto.escribir_archivo_sensible` (`cripto.py:64-89`) writes to a `tempfile.mkstemp`-created temp
+  file in the SAME directory (mode 0600 from the start) and `os.replace`s it over the target --
+  `auth.py`'s `_guardar_cache_si_cambio` (`auth.py:125-132`) is the one writer of `credencial.bin`, so a
+  concurrent reader (a hand-run `entrar` overlapping a scheduled `sincronizar`) always sees either the
+  complete old content or the complete new one, never a partial write.
+- **A refresh token rotated by the provider** -- already handled: MSAL's own `SerializableTokenCache`
+  sets `has_state_changed=True` whenever a refresh call returns a new refresh token, and
+  `_guardar_cache_si_cambio` (`auth.py:125`) persists the cache whenever that flag is set, called
+  unconditionally right after every `acquire_token_silent_with_error` call (`auth.py:234-235`) --
+  before this function ever looks at whether that call succeeded, so a rotated refresh token is saved
+  even on a pass that goes on to fail for some other reason.
+- **Gmail and Zoho never cache a refresh token in this repository at all** -- confirmed against
+  `cuenta.py`'s own module docstring (`cuenta.py:9-15`) and `gmail.py`/`zoho.py`'s own module
+  docstrings: Cuenta Duna (`duna-cuenta-api`, a sibling repository) owns both providers' OAuth entirely,
+  pulling ONE fresh, short-lived access token per pass for `buzon` and never handing this connector a
+  refresh token to persist (`CuentaClient.listar_fuentes`, `cuenta.py:260-268`, returns `access_token`
+  only, "NEVER the refresh token"). Their own rotation/revocation/transient-failure lifecycle is
+  entirely Cuenta Duna's, outside `touches:`; a 401 mid-pass from either provider already stops that
+  one pass cleanly (`GmailAutenticacionError`/`ZohoAutenticacionError`) and the next pass pulls a fresh
+  token, unchanged by this slice.
+
+### The real defect: a transient Microsoft refresh failure read exactly like a revoked account
+
+`auth.obtener_token` (before this slice) called MSAL's plain `acquire_token_silent`. That method's own
+docstring states plainly what it does: it "combine[s] the cache empty and refresh error into one return
+value, `None`" -- and recommends `acquire_token_silent_with_error` for a caller that cares about the
+exact failure (confirmed by reading `msal.application.ClientApplication.acquire_token_silent`/
+`acquire_token_silent_with_error`'s own source, installed at `.venv/Lib/site-packages/msal/
+application.py`, not guessed). Lower still, `msal.oauth2cli.oauth2.Client.obtain_token_by_refresh_token`
+discards the cached refresh token ONLY when `resp.get('error') == 'invalid_grant'` -- every other OAuth
+error (Microsoft's token endpoint throttling this one call, a `temporarily_unavailable`/`server_error`
+response, anything else AADSTS can report under a non-5xx status) leaves the SAME refresh token sitting
+in the cache, untouched, ready for the very next pass to try again.
+
+Before this slice, `auth.obtener_token` could not tell these two apart: `acquire_token_silent` returns
+`None` for BOTH, and `obtener_token` raised `SinCuentaError("token refresh failed: run entrar")` either
+way. `cli.py`'s own `_ejecutar_una_fuente` (`cli.py:722-725`) turns that into `marcar_auth_fallando`,
+and `_estado_wire_para` (`cli.py:1233-1234`) reads that SAME marker with NO hour threshold at all to set
+`alerta="reingreso_requerido"` on the heartbeat Cuenta Duna shows Carlos -- a deliberate design
+(`cli.py:1181-1191`: "never a reason to tell the person on Cuenta's screen their mail is flowing when it
+is not"), built on the assumption that this marker means the account is genuinely broken. A transient
+AAD error on one refresh call broke that assumption: a source whose Microsoft account was never actually
+disconnected could tell Carlos, on Cuenta's own screen, to reconnect it, immediately and with no grace
+window, over Microsoft having a bad moment.
+
+### What this slice built
+
+`src/duna_buzon/auth.py`:
+
+1. `RenovacionTransitoriaError(Exception)` (new, `auth.py:82-89`) -- raised for any silent-refresh
+   failure that is NOT `invalid_grant`. Deliberately never `SinCuentaError`: `cli.py` never classifies
+   it as an auth failure at all, so it reaches `comando_sincronizar`'s own existing per-source catch-all
+   (`BUZON-CLI-PER-SOURCE-CATCHALL-1`, `cli.py:1416-1430`) exactly like any other unclassified
+   exception -- logged as `error inesperado=RenovacionTransitoriaError`, the pass still exits non-zero
+   (an unexpected stop is not one of the two already-alerted cases,
+   `BUZON-ESTADO-UNIDAD-HONESTA-1`), but `alerta.json` is never written and `reingreso_requerido` never
+   fires.
+2. `AplicacionMSAL.acquire_token_silent_with_error` (`auth.py:92-109`) replaces the Protocol's own
+   `acquire_token_silent` -- the one seam `obtener_token` calls through.
+3. `obtener_token` (`auth.py:208-242`): `resultado is None` (genuinely no token in cache for this
+   account/scope) still raises `SinCuentaError`, unchanged; `resultado.get("error") ==
+   "invalid_grant"` still raises `SinCuentaError("token refresh failed: run entrar")`, unchanged; any
+   OTHER error now raises `RenovacionTransitoriaError(resultado.get("error") or "desconocido")` instead
+   of the same `SinCuentaError` every shape used to get.
+
+No wire or schema change: `auth.py`'s own `credencial.bin` cache format (still MSAL's
+`SerializableTokenCache.serialize()`, still AES-256-GCM via `cripto.py`) is completely untouched -- only
+which Python exception a specific MSAL return shape raises, read by `cli.py`'s own existing exception
+handling, itself unchanged.
+
+### Tests, measured
+
+3 new `def test_`:
+
+1. `tests/test_auth.py::test_obtener_token_invalid_grant_pide_entrar` -- `{"error": "invalid_grant", ...}`
+   still raises `SinCuentaError` matching `"entrar"`, unchanged behaviour.
+2. `tests/test_auth.py::test_obtener_token_error_transitorio_no_es_sincuentaerror` -- `{"error":
+   "temporarily_unavailable", ...}` raises `auth.RenovacionTransitoriaError`, never `SinCuentaError`.
+3. `tests/test_cli.py::test_renovacion_transitoria_de_microsoft_no_marca_la_alerta_de_auth` -- the fix,
+   proven end to end through `cli.comando_sincronizar`: `auth.obtener_token` raising
+   `RenovacionTransitoriaError` still fails the unit (`exit 1`) and still logs `error
+   inesperado=RenovacionTransitoriaError` in `historial.jsonl`, but `modulo_alerta.cargar_auth_fallando_
+   desde` stays `None` -- the Cuenta heartbeat's own `reingreso_requerido` alert this slice set out to
+   stop never fires.
+
+The existing `_AppMSALFalsa` test seam (`tests/test_auth.py`) renamed its own `acquire_token_silent`
+method to `acquire_token_silent_with_error` to match the Protocol; every pre-existing test using it
+(`test_obtener_token_sin_cache_pide_entrar`, `_sin_cuentas_pide_entrar`,
+`_sin_resultado_silencioso_pide_entrar`, `_usa_silencioso_y_no_pide_contrasena`) re-verified unchanged
+against the new method name -- the real msal's own `None` ("no token in cache at all") shape still
+means "run entrar", exactly as before.
+
+```
+git diff a80cb17 HEAD -- tests/test_auth.py tests/test_cli.py | grep -c '^+def test_'
+3
+```
+
+Collected and run on the final tree:
+
+    uv run pytest -q --collect-only
+    1358 tests collected in 5.00s
+
+    uv run pytest -q
+    1336 passed, 22 skipped in 387.83s (0:06:27)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y`'s own measured 1355
+collected / 1333 passed / 22 skipped, this slice's own branch point, `a80cb17`): 1358 - 1355 = 3 new
+collected, 1336 - 1333 = 3 new passed, 22 - 22 = 0 new skipped -- matching the 3 new tests above exactly,
+0 new failures, nothing pre-existing broke. No shell redirection or background polling: both commands
+were run in the foreground and their results read directly from the tool's own captured output.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and `auth.py`'s own on-disk cache file
+format (MSAL's `SerializableTokenCache`, AES-256-GCM via `cripto.py`) is byte-for-byte unchanged. No
+cross-repo contract or DTO change -- nothing on any wire changed: Finanzas' `finanzas.py` client,
+Cuenta Duna's `cuenta.py` client, and Microsoft Graph's own request shapes in `graph.py` are all
+completely untouched; this slice only changed which LOCAL Python exception one MSAL return shape raises
+inside this one module. No customer-facing bytes -- this repository has no product or UI; Carlos is
+this system's own administrator running this CLI by hand and reading its own `README.md`, the same
+precedent every earlier slice here has used. All three conditions clear, so this slice merges on green
+without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+Every follow-up `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y`'s own ledger entry ranked is unchanged by
+this slice -- none of them touch `auth.py`, and this slice re-verified none of them was accidentally
+closed by this change. Carried forward, ranked, with one new item from this slice's own walk:
+
+1. **New, named here**: the hand-run `entrar` command and the scheduled `sincronizar` pass can still
+   race on the SAME source's `credencial.bin` if an operator runs `entrar` while a scheduled pass is
+   mid-flight for that same source -- each is a separate process, and `duna-buzon.timer`'s own
+   "no second instance" guarantee only covers two SCHEDULED runs of the unit, never a manual CLI
+   invocation racing it. `cripto.escribir_archivo_sensible`'s atomic write means neither process can
+   ever see a half-written file, so this is not a corruption risk -- at worst, whichever write loses
+   the race is silently overwritten, which for a `has_state_changed` cache save is at most a
+   just-rotated refresh token being saved twice (harmless) or a losing write's own rotation being
+   discarded (MSAL would simply rotate it again on the next successful refresh). Narrow, operational,
+   and would need a real file lock to close -- not attempted here.
+2. `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y`): a
+   RULING on how long an inactive `reenvio` token's own `pendientes/` backlog should wait before being
+   treated as abandoned.
+3. `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (named by `-X`, unchanged): Cuenta Duna's own OAuth round
+   trip, cross-repo, outside this repository's own `touches:`.
+4. A message a provider isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, forever,
+   with no threshold or escalation (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`).
+5. `total_diario.json`'s own "hoy(<fecha>)" label, keyed by UTC midnight while Carlos's own business
+   runs on America/Bogota (`-U`) -- a product-wording ruling.
+6. A far-PAST `Date` header on a `reenvio` object is still trusted without bound (`-U`) -- needs a
+   business threshold.
+7. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated
+   `ALERTA`/`alertas --json` entry (`-R`).
+8. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`) -- needs
+   a real account.
+9. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`) -- needs a documentation-confirmed
+   answer.
+10. The Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`).
+11. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` -- each needs
+    a real forward against a real mailbox.
+12. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` -- a cadence/opt-in design question.
+13. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`).
+14. `BUZON-IMAP-FILENAME-RFC2231-1` -- cosmetic, the bytes are never lost.
+15. A 50 MB body is never capped before being fetched and fed through `html.parser` (`-T`).
+16. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (cross-repo).
+17. Every OTHER cross-repo follow-up this repository already carried: `FIN-API-BUZON-PARSER-CENSO-
+    FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
+    cross-repo siblings.
+18. `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (named by `-X`, unchanged): `BUZON_REENVIO_R2_ENDPOINT`
+    has no scheme/shape validation at startup -- never silent, a consistency-only gap.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught,
+and put work in every queue"). This dispatch pointed straight at the FRESH lens its own spec named --
+token lifecycle across every OAuth-backed provider this connector has -- and asked five concrete
+questions; four held up against the code exactly as designed (two already proven safe by this
+deployment's own systemd semantics, one by `cripto.py`'s own atomic-write discipline, one by Cuenta
+Duna owning Gmail's and Zoho's OAuth entirely), and the fifth uncovered a real, provable path for a
+healthy Microsoft account to be told to reconnect over nothing worse than Microsoft's own token endpoint
+having a bad moment -- fixed here and proven with three new tests, one of them end to end through
+`comando_sincronizar` against the exact alert this slice set out to stop.
