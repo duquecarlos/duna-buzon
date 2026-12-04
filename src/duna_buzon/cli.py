@@ -541,7 +541,47 @@ def comando_entrar(config: Config, id_fuente: str | None) -> int:
     except credencial_imap.VerificacionLoginError as exc:
         print(f"error: imap login failed: {exc}", file=sys.stderr)
         return 1
+
+    if fuente.carpetas:
+        error_carpetas = _verificar_carpetas_tras_entrar(config, directorio, fuente)
+        if error_carpetas is not None:
+            print(error_carpetas, file=sys.stderr)
+            return 1
     return 0
+
+
+def _verificar_carpetas_tras_entrar(config: Config, directorio: str, fuente: FuenteConfig) -> str | None:
+    """Right after a successful login, with `fuente.carpetas` set
+    (`BUZON-IMAP-CARPETAS-INCLUIDAS-1`), confirms at least one of its
+    entries actually matches a folder the server exposes -- a typo'd or
+    stale `--carpeta` value otherwise writes cleanly, signs in cleanly,
+    and then reads NOTHING, forever, every pass, with no signal until the
+    silence alert fires a day later (`BUZON-ALERTA-SILENCIO-1`) naming a
+    quiet mailbox, never a bad filter. Returns the error line to print, or
+    `None` when at least one entry matched (today's behaviour) or the
+    check itself could not run (a transient connection problem right after
+    a login that just succeeded -- never turned into an `entrar` failure
+    over a secondary, best-effort diagnostic)."""
+    assert fuente.host is not None and fuente.port is not None
+    try:
+        password = credencial_imap.obtener_credencial(config, directorio)
+        cliente = ClienteImap(
+            host=fuente.host,
+            puerto=fuente.port,
+            usuario=fuente.direccion,
+            password=password,
+            carpetas=fuente.carpetas,
+        )
+        listado = cliente.listar_carpetas_con_estado()
+    except (ClienteImapError, credencial_imap.SinCredencialError, cripto.ClaveInvalidaError):
+        return None
+    if any(incluida for _, _, incluida in listado):
+        return None
+    return (
+        f"error: fuente {fuente.id!r}: carpetas={list(fuente.carpetas or ())} matches no folder "
+        f"on the server -- this source will never see any mail. Run 'carpetas {fuente.id}' to "
+        f"see the real folder names, then 'fijar-carpetas {fuente.id} --carpeta <nombre>' to fix it."
+    )
 
 
 def _agregar_historial(
