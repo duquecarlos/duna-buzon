@@ -858,6 +858,113 @@ def test_con_etiqueta_origen_se_envia_como_septimo_campo(tmp_path) -> None:
     assert meta_enviada["fuente"] == "correo"
 
 
+def _transporte_graph_con_cuerpo(
+    mensaje: MensajeFalso, *, content_type: str, contenido: str
+) -> httpx.MockTransport:
+    """Like `_transporte_graph`, for exactly one message, but with the
+    message body's own `contentType`/`content` set by the caller -- so a
+    test can prove what Graph's own `contentType: "text"` (plain, no HTML
+    part at all) does to `cuerpo_texto`, which `_transporte_graph`'s own
+    hardcoded `<p>cuerpo de {id}</p>` can never exercise."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] != "messages":
+            return httpx.Response(
+                200, json={"body": {"contentType": content_type, "content": contenido}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "id": mensaje.id,
+                        "internetMessageId": f"<{mensaje.id}@mail.example>",
+                        "from": {"emailAddress": {"address": mensaje.remitente}},
+                        "subject": mensaje.asunto,
+                        "receivedDateTime": mensaje.recibido_en,
+                        "hasAttachments": False,
+                    }
+                ]
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def test_cuerpo_de_texto_plano_sin_html_se_envia_byte_por_byte(tmp_path) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S: a genuine plain-text body
+    (Graph's own `contentType: "text"`, no HTML part at all) is sent to
+    Finanzas as is, never run through `html_a_texto`'s HTML parser --
+    which would read a bare `<soporte@banco-ejemplo.com>` as a bogus tag
+    and silently drop it and everything after it, exactly the shape of a
+    real plain-text bank confirmation's own contact footer. Before this
+    slice, EVERY body -- plain text included -- went through `html_a_texto`
+    regardless of `MensajeCompleto.es_html`, corrupting this exact case."""
+    cuerpo_plano = (
+        "Estimado cliente, tu cuenta tuvo un cargo de $150.000. "
+        "Contacto: <soporte@banco-ejemplo.com>"
+    )
+    mensaje = MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")
+    cliente_graph = GraphClient(
+        "token",
+        transport=_transporte_graph_con_cuerpo(mensaje, content_type="text", contenido=cuerpo_plano),
+    )
+
+    capturado: dict[str, bytes] = {}
+
+    def finanzas_capturar(request: httpx.Request) -> httpx.Response:
+        capturado["cuerpo"] = request.read()
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_capturar)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    meta_enviada = _meta_json_desde_multipart(capturado["cuerpo"])
+    assert meta_enviada["cuerpo_texto"] == cuerpo_plano
+
+
+def test_cuerpo_html_explicito_sigue_pasando_por_html_a_texto(tmp_path) -> None:
+    """The companion to the test above: Graph's own `contentType: "html"`
+    (an explicit one, not only the implicit default `_transporte_graph`
+    already exercises elsewhere in this file) still goes through
+    `html_a_texto` exactly as before -- `es_html` only changes behaviour
+    for a genuinely plain body, never for a real HTML one."""
+    mensaje = MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")
+    cliente_graph = GraphClient(
+        "token",
+        transport=_transporte_graph_con_cuerpo(
+            mensaje, content_type="html", contenido="<p>Monto</p><p>$150.000</p>"
+        ),
+    )
+
+    capturado: dict[str, bytes] = {}
+
+    def finanzas_capturar(request: httpx.Request) -> httpx.Response:
+        capturado["cuerpo"] = request.read()
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_capturar)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    meta_enviada = _meta_json_desde_multipart(capturado["cuerpo"])
+    assert meta_enviada["cuerpo_texto"] == "Monto $150.000"
+
+
 def test_timeout_de_graph_se_reintenta_y_el_cursor_avanza(tmp_path) -> None:
     """BUZON-GRAPH-TIMEOUT-1: a Graph timeout that resolves on retry never
     reaches `ejecutar_pasada` at all -- the pass finishes normally."""

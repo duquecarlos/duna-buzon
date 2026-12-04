@@ -57,7 +57,14 @@ when Finanzas itself is down or slow found the POST to it had no in-pass retry a
 call -- one momentary blip (one dropped packet, one slow GC pause) stopped a source's whole pass, every time,
 even though the very next attempt would very likely have succeeded; `enviar_entrada` now retries that same
 transient class in-pass, with Graph's own retry budget and backoff, before this still stops the pass exactly as
-before, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R. See
+before, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R. A fresh census of what actually reaches Finanzas -- HTML
+statements, plain-text ones, forwarded chains, inline images, non-UTF-8 charsets, calendar invites, bounces --
+found one message shape whose `cuerpo_texto` was corrupted before it was ever sent: a genuine plain-text body
+(no HTML part at all) still went through the HTML parser meant for HTML bodies, which reads a bare
+`<cuenta@banco.com>` or an account marker like `<1234-5678>` as a tag and silently drops it; `ejecutar_pasada`'s
+own main path now reads `MensajeCompleto.es_html` (already computed correctly by every provider, already used
+for the forwarded-message quoted-block reader) and sends a genuinely plain body as is, by
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S. See
 `CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md`
 for the operator steps.
 
