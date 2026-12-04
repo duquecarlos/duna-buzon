@@ -10626,4 +10626,167 @@ code already enforced, with a test that keeps the two from drifting apart.
 9. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (unchanged): Zoho's own inline-attachment-always-dropped gap.
 10. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged): a
     cosmetic name-only gap and a cross-repo storage-sanitisation question, respectively.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-L -- Zoho no longer silently drops an inline financial attachment (2026-12-04)
+
+### Why
+
+Carlos, through the desk, asked (28 Nov, relayed verbatim by `ORCH-CARLOS-DELEGATES-TIER-1-1`): "please
+keep everything moving ... don't let anyone to get caught, and put work in every queue." This slice's own
+spec named `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` to TAKE FIRST, "unless something you find outranks
+it." It does, and this entry's own Deviations section below says why.
+
+### Investigation
+
+`DECISIONS.md`'s own ranked follow-up list (`BUZON-SYSTEMD-ENDURECIMIENTO-1`'s entry, this file,
+immediately above) was read item by item against the CODE, not the sentence, per this slice's own point 1:
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` -- re-verified: `deploy/systemd/duna-buzon.service` still sets no
+   `TimeoutStartSec=`. Its own prior entries already name it "a RULING for whoever owns `deploy/` next" --
+   a judgment call about an acceptable kill window, not a defect this slice can simply build.
+2. `BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1` -- explicitly named OFF LIMITS by this slice's own dispatch ("host
+   unit work just landed; let it settle").
+3. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- read `reenvio.py`, `sincronizar.py`, `graph.py`,
+   `gmail.py`, `cliente_imap.py` in full. The nested `message/rfc822` "forward as attachment" shape needs a
+   DIFFERENT provider-specific peek per reader to recognise it and reach its inner headers/attachments
+   without ever fetching a real attachment's own bytes first (point 3 of the ORIGINAL slice's own spec,
+   repeated here): Graph's own `itemAttachment` needs `$expand=microsoft.graph.itemAttachment/item`
+   (undocumented in this codebase, unconfirmed against a real mailbox); Gmail's `format=full` payload tree
+   nests the attached message's own MIME structure one level down (also unconfirmed here); IMAP's
+   BODYSTRUCTURE carries the nested message's own ENVELOPE and body-structure fields this client's existing
+   parser (`_particionar_bodystructure`) does not read at all today. `BUZON-REMITENTE-ORIGINAL-FUENTES-
+   ORDINARIAS-1`'s own Deviations section (this file, `DECISIONS.md:8930-8943`) already named this exact
+   gap and explicitly declined to guess at it for the SAME reason: "building it inside this slice's own
+   budget would have meant guessing at an untested shape for three different wire formats at once." Nothing
+   this slice read changes that measurement -- three provider-specific peeks, none of them exercised by any
+   existing test or fixture in this repository, is not "one follow-up, reversible, gated" (this slice's own
+   approval-reason), it is three.
+4. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` -- re-verified still open: its own prior entry already weighed it as
+   "a cadence/opt-in design question," not a plain reuse.
+5. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` -- re-verified still open: IMAP has no HTTP status/`Retry-After`
+   concept to retry against, so widening `BUZON-ZOHO-GMAIL-429-RETRY-1`'s own shape to it is its own design
+   question (what counts as "transient" for a raw `OSError`/`abort`), not a mechanical reuse.
+6. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` -- read `zoho.py` in full. `obtener_mensaje_completo`'s own
+   attachment loop (`zoho.py:464`, before this slice: `if metadato.es_en_linea or not metadato.id:
+   continue`) is the IDENTICAL gap `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G` already closed for
+   `graph.py`/`gmail.py`/`cliente_imap.py`: an attachment marked inline (Zoho's own `isInline`) is skipped
+   UNCONDITIONALLY, with no name-based rescue at all, even when it is a real PDF/XML/ZIP statement whose
+   exact filename is what made `reglas.coincide` match the message in the first place. A real defect (a
+   financial attachment silently dropped, uncounted, for a message that still posts to Finanzas with no
+   error at all) -- and, unlike item 3 above, a MECHANICAL port of an already-proven fix to a fourth
+   provider: the same `reglas.nombre_parece_adjunto_financiero` check, the same `MensajeCompleto.adjuntos_
+   en_linea_incluidos` counter, already read generically by `sincronizar.ejecutar_pasada` for every
+   provider (confirmed: `sincronizar.py` reads `completo.adjuntos_en_linea_incluidos` with no `isinstance`
+   or provider-specific branch), so nothing outside `zoho.py` itself needed to change.
+
+Every OTHER follow-up this ledger ever named before this entry (items 7-10 of the prior entry's own ranked
+list -- `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, the cuenta-ui half, `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1`,
+`BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1`, `BUZON-REENVIO-REMITENTE-VERIFICAR-1`, `BUZON-ZOHO-
+REMITENTE-ORIGINAL-1`, `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1`, `BUZON-IMAP-FILENAME-RFC2231-1`, `FIN-API-
+BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`) is cross-repo, needs a live forward, or is an untested-toolchain
+gap -- unchanged, re-verified against the code rather than re-stated from the sentence.
+
+### What changed
+
+`zoho.py`'s `obtener_mensaje_completo`: an inline attachment is now skipped only when its own name does
+NOT look PDF/XML/ZIP-shaped (`reglas.nombre_parece_adjunto_financiero`, the SAME extension check `graph.py`/
+`gmail.py`/`cliente_imap.py` already use) -- fetched and counted separately
+(`MensajeCompleto.adjuntos_en_linea_incluidos`) otherwise, never folded into a drop. The `not metadato.id`
+skip (an attachment row with no fetchable id at all) is unchanged. No new field, no new counter, no
+`sincronizar.py`/`cli.py`/`registro.py` change: `Contadores.adjuntos_en_linea_incluidos` and `registro.
+linea_resumen`'s own `adjuntos_en_linea_incluidos=<n>` line (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)
+already read this field from ANY provider generically, Zoho included from the day that counter was added --
+only `zoho.py` itself ever had the gap.
+
+`README.md`: the inline-attachment census row and "The fix" paragraph (added by `BUZON-SIGUIENTE-
+SEGUIMIENTO-2026-12-04-G`) now name Zoho as fixed too, with its own short paragraph on the mechanism; the
+ranked follow-up list drops the now-closed item and renumbers.
+
+### Deviations
+
+The spec's own TAKE FIRST candidate, `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, is NOT built here --
+outranked by `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` per the spec's own escape clause ("unless something
+you find outranks it"), for the reason the Investigation section above measures: the RFC822 candidate needs
+three separate, provider-specific peeks (Graph `$expand`, Gmail's nested payload tree, IMAP's BODYSTRUCTURE
+envelope fields) that this slice has no live sample or existing fixture to build against without guessing --
+the EXACT risk `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` already named and declined for the identical
+reason, one slice ago. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` is a real defect (silent data loss of a
+financial attachment, not hygiene, per point 2 of this slice's own spec) with a mechanical, already-proven
+fix and a footprint of one file plus its own tests -- "one follow-up, reversible, gated," which this slice's
+own approval-reason bounds it to. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` stays open, unchanged, named
+again below.
+
+### Tests, measured
+
+3 new `def test_` in `tests/test_zoho.py` (counted directly from the file, by diff): the existing `test_
+adjunto_en_linea_no_se_descarga` gained one assertion (`adjuntos_en_linea_incluidos == 0`, proving the
+ordinary decorative-image case is unchanged); `test_obtener_mensaje_completo_incluye_adjunto_en_linea_con_
+nombre_financiero` (a `.pdf` marked inline IS fetched, counted, and its real bytes forwarded);
+`test_obtener_mensaje_completo_mezcla_adjunto_en_linea_financiero_y_decorativo` (in the SAME message, a
+financial-named inline attachment is fetched while a decorative one is still never fetched at all -- proven
+by asserting the exact list of attachment URLs this test's own fake server received). Every pre-existing
+test passes unchanged.
+
+### Gate, measured
+
+    uv run pytest -q --collect-only
+    1234 tests collected
+
+    uv run pytest -q
+    1213 passed, 21 skipped in 246.40s
+
+1234 is this slice's own final tree's own collection count; 1213 is exactly the prior floor (`BUZON-
+SYSTEMD-ENDURECIMIENTO-1`'s own measured 1211) plus the 2 new tests this slice adds net of the one existing
+test it extended with a third assertion rather than a new `def` (3 new `def test_` minus 1 pre-existing
+`def` extended = 2 new tests; `--collect-only`'s own 1234 = 1232 + 2, same arithmetic, independently). 21
+skipped, unchanged -- the same pre-existing Windows file-mode skips, unrelated to this slice's own diff.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-l` tip `cb03dbfed90784e4045d0d36103def7831642a`, tree
+`c9f0893830fa573f10ca8e2fadd982a5ea5f0bf4`. Merge commit `b0cf5697adcd6a68c8cf76184e14923aa1df9910`, tree
+`c9f0893830fa573f10ca8e2fadd982a5ea5f0bf4` -- the exact same tree sha, proving the merge introduced no
+further change; the gate above was run once, on the branch tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the diff touches no persisted shape at all.
+No cross-repo contract or DTO change -- `finanzas.py`'s own wire is untouched; this fix only changes WHICH
+bytes `zoho.py` decides to include in an entry already shaped exactly as before. No customer-facing bytes --
+this repository has no product, no UI and no customer or operator other than Carlos acting as this system's
+own administrator; the two `README.md` paragraphs touched are operator documentation, the same category
+every other paragraph in that file already is. All three conditions clear, so this slice merges on green
+without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`'s own census (this file, `DECISIONS.md:9533-9536`) as a
+small, mechanical follow-up once picked up; picked up by this slice under the standing instruction to keep
+every queue moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`), in preference to this slice's own TAKE-FIRST
+candidate for the reason the Deviations section above measures.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (unchanged): still a RULING for whoever owns `deploy/` next.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (unchanged, re-verified this slice -- see Investigation and
+   Deviations above): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source,
+   needs its own slice with real fixtures per provider, never guessed at three ways in one sitting.
+3. `BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1` (unchanged, named by `BUZON-SYSTEMD-ENDURECIMIENTO-1`): the
+   wrapper's own `systemd-run` call sites, none sandboxed yet -- explicitly off limits to this slice.
+4. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question.
+5. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (unchanged): IMAP has no HTTP status/`Retry-After` concept to
+   retry against.
+6. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half /
+   `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` /
+   `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (unchanged): cross-repo,
+   untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps.
+7. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (unchanged): no live "catching up: N of M" signal.
+8. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged): a
+   cosmetic name-only gap and a cross-repo storage-sanitisation question, respectively.
+9. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
+10. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (unchanged, named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`):
+    a RULING if Carlos wants Zoho's own `id_externo` on the content-hash fallback too.
 11. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
