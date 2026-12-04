@@ -382,6 +382,15 @@ class GmailClient:
         # error), 0 otherwise. A count, never content, for `cli.py`'s own
         # count-only log line.
         self.marca_buzon_fallo: int = 0
+        # BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- read by `sincronizar.
+        # ejecutar_pasada` the same `getattr` way as `omitidos_por_error_
+        # proveedor` above. `False` because this client's own `listar_
+        # mensajes` (the `/users/me/messages` search below) never requests
+        # or confirms any particular order -- unlike `graph.py`'s own
+        # explicit `$orderby=receivedDateTime asc` -- so it cannot be
+        # trusted to yield in the non-decreasing order a live, mid-pass
+        # checkpoint needs to be safe.
+        self.orden_fecha_ascendente_confirmado = False
 
     def cerrar(self) -> None:
         self._cliente.close()
