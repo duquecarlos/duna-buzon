@@ -71,6 +71,7 @@ from duna_buzon.adjuntos import AdjuntoCandidato, empacar
 from duna_buzon.cursor import SOLAPE
 from duna_buzon.finanzas import FinanzasClient, MetaEntrada, ResultadoEnvio
 from duna_buzon.graph import AdjuntoMetadata, MensajeResumen
+from duna_buzon.identidad import identidad_de_contenido
 from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
 from duna_buzon.proveedor import Proveedor
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
@@ -308,6 +309,28 @@ def ejecutar_pasada(
                     metadatos_adjuntos = proveedor.listar_adjuntos_metadata(mensaje.id)
                 nombres_adjuntos = [metadato.nombre for metadato in metadatos_adjuntos]
 
+                # BUZON-DEDUPE-SIN-MESSAGE-ID-1 -- this message's own real
+                # RFC822 `Message-ID` header (`mensaje.internet_message_id`
+                # unchanged, the ordinary case) is what Finanzas dedupes on
+                # whenever one exists. Only when `mensaje.es_identidad_de_
+                # contenido` says it does NOT -- `graph.py`/`gmail.py`/
+                # `cliente_imap.py` each set it when THEIR OWN row carried
+                # no such header -- is `id_externo` replaced with a hash
+                # every provider reading the SAME physical message derives
+                # identically, so the overlap this repository can now have
+                # (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`) stops posting it twice
+                # even without one.
+                id_externo = (
+                    identidad_de_contenido(
+                        remitente=mensaje.remitente,
+                        recibido_en=mensaje.recibido_en,
+                        asunto=mensaje.asunto,
+                        adjuntos=[(metadato.nombre, metadato.tamano) for metadato in metadatos_adjuntos],
+                    )
+                    if mensaje.es_identidad_de_contenido
+                    else mensaje.internet_message_id
+                )
+
                 candidato = MensajeCandidato(
                     remitente=mensaje.remitente,
                     asunto=mensaje.asunto,
@@ -342,7 +365,7 @@ def ejecutar_pasada(
                     asunto_entrada = candidato_original.asunto
 
                 if excede_limites_no_truncables(
-                    id_externo=mensaje.internet_message_id, remitente=remitente_entrada
+                    id_externo=id_externo, remitente=remitente_entrada
                 ):
                     contadores.omitidos_por_413_422 += 1
                     _avanzar(mensaje)
@@ -354,7 +377,7 @@ def ejecutar_pasada(
 
                 meta = MetaEntrada(
                     fuente=FUENTE_CORREO,
-                    id_externo=mensaje.internet_message_id,
+                    id_externo=id_externo,
                     remitente=remitente_entrada,
                     asunto=asunto,
                     recibido_en=mensaje.recibido_en,

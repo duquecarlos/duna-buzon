@@ -290,16 +290,18 @@ def _mensaje_resumen_desde_json(mensaje_json: dict, hojas: Sequence[_ParteGmail]
     remitente = email.utils.parseaddr(_encabezado(headers, "From") or "")[1]
     asunto = _decodificar_asunto(_encabezado(headers, "Subject"))
     message_id = _encabezado(headers, "Message-ID") or _encabezado(headers, "Message-Id")
+    message_id_real = message_id.strip() if message_id else None
     recibido_en = datetime.datetime.fromtimestamp(
         int(mensaje_json["internalDate"]) / 1000, tz=datetime.UTC
     )
     return MensajeResumen(
         id=mensaje_json["id"],
-        internet_message_id=(message_id.strip() if message_id else None) or mensaje_json["id"],
+        internet_message_id=message_id_real or mensaje_json["id"],
         remitente=remitente,
         asunto=asunto,
         recibido_en=recibido_en,
         tiene_adjuntos=any(hoja.nombre for hoja in hojas),
+        es_identidad_de_contenido=not message_id_real,
     )
 
 

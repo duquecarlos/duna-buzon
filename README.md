@@ -158,17 +158,36 @@ unconfigured pull never stops the LOCAL sources: they run exactly as if Cuenta D
 LOCAL source (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, the overlap Cuenta's own "Conectalo tu desde aqui" for a
 stopped Buzon-managed mailbox can create). Both sources keep their own cursor, own rules and own
 `fuentes/<id>/` directory, and run as two fully independent passes within the same `sincronizar` run --
-but every provider (Graph, Gmail, IMAP, Zoho) sets `id_externo` to the message's own real RFC822
+but every ordinary provider (Graph, Gmail, IMAP) sets `id_externo` to the message's own real RFC822
 `Message-ID` header, never to anything naming the source or provider that read it, and every pass in a run
 shares the ONE `FinanzasClient`, so Finanzas' own `id_externo` dedup (see "Re-forwarding mail already
 sent" below) catches the SAME message arriving through both, in either order: one source posts it
 (`reenviados`), the other gets Finanzas' own `200 duplicated` back (`duplicados`) and still advances its
 own cursor past it, exactly as it would for any other duplicate. Proven end to end (Graph through Cuenta
 against IMAP read locally, the realistic Hotmail-mailbox case) by `tests/test_dedupe_cuenta_y_local.py`.
-The one gap this does NOT cover: a message with no real `Message-ID` header at all has no shared key, so
-each provider's own fallback (Graph's own message id, IMAP's own `folder:uidvalidity:uid`) differs and the
-message posts twice -- real bank/employer mail always carries one, so this needs a message that genuinely
-does not (`BUZON-DEDUPE-SIN-MESSAGE-ID-1`, not built; see DECISIONS.md).
+
+**A message with no real `Message-ID` header at all** used to have no shared key: each of those three
+providers' own fallback (Graph's own message id, Gmail's own message id, IMAP's own
+`folder:uidvalidity:uid`) is specific to THAT provider's own row, never shared with a different provider
+reading the same mailbox, so the same physical message posted twice. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` fixes
+this: `graph.py`/`gmail.py`/`cliente_imap.py` each set `MensajeResumen.es_identidad_de_contenido` whenever
+THEIR OWN row carried no such header, and `sincronizar.ejecutar_pasada` reads that flag to replace
+`id_externo`, for that message only, with `src/duna_buzon/identidad.py`'s `identidad_de_contenido` -- a
+SHA-256 hash of the From address, the received date/time (`recibido_en`, already normalised to UTC from
+whichever provider-specific date field each one reports: Graph's `receivedDateTime`, Gmail's
+`internalDate`, IMAP's `INTERNALDATE`), the Subject and the attachment (name, size) pairs, sorted and
+case-folded so attachment order or incidental case never changes the hash. These four fields, never a
+provider's own row id, are what every reader of the SAME mailbox sees identically for the SAME physical
+message -- the attachment names/sizes are folded in (not just From/date/Subject) because that triple alone
+can genuinely repeat for two distinct real notifications (a daily digest, two charges the same minute)
+while the attached file's own name or byte size almost never does. Proven both ways by
+`tests/test_dedupe_cuenta_y_local.py` (the SAME header-less message, with and without a matching
+attachment, dedupes across the Graph/IMAP overlap; two header-less messages sharing From/date/Subject but
+carrying a DIFFERENT attachment do NOT get wrongly folded together) and in isolation by
+`tests/test_identidad.py`. Out of scope on purpose: Zoho's own `messages/view` endpoint never returns a
+real `Message-ID` for ANY message (not only the rare header-less one), so giving it this same flag would
+replace its `id_externo` wholesale rather than fixing a narrow gap -- a separate question, not touched
+here.
 
 `"google"` sources are read through a new Gmail API provider (`src/duna_buzon/gmail.py`), behind the same
 provider interface `proveedor.py` already names for Graph/IMAP; `id_externo` is the RFC 822 `Message-ID` header,
@@ -968,7 +987,7 @@ and printing that labelled "hoy" would claim activity that never happened, so th
 that source and lets the ALERTA/silence line above it explain why there is nothing to add up today. Counts
 only, never a sender, a subject or an address.
 
-### Open follow-ups this census found, ranked
+### Open follow-ups, ranked
 
 1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
    `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=`, so a `oneshot` pass recovering a
@@ -978,24 +997,31 @@ only, never a sender, a subject or an address.
    shape, for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
    quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
    ever fetching a real attachment's own bytes needs its own, provider-specific design.
-3. **New, named here**: `BUZON-STATUS-BACKLOG-AUTOMATICO-1` -- `status` (`comando_estado`) never folds the
-   unread-backlog count `carpetas`/`carpetas-graph` already know how to compute into its own output; an
-   operator has to think to run a second, separate command to see it. Considered and set aside this
-   slice: a folder's own EXAMINE/SEARCH round trip is relatively slow and a backlog count changes far more
-   slowly than a 10-minute pass does, so adding it to the command run most often (every `status` call)
-   trades a real, if modest, latency cost for a number that is almost never different since the last time
-   anyone looked -- a cadence/opt-in design (e.g. only on request, or once an hour), not a plain reuse, so
-   named rather than built here.
-4. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): a message with no
-   real `Message-ID` header posts twice across a `cuenta-<id>`-plus-local overlap of the same mailbox --
-   weighed against this slice's own fresh lens (the operator's view) and the attachment slice's before it,
-   and did not rank first either time.
+3. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
+   `status` (`comando_estado`) never folds the unread-backlog count `carpetas`/`carpetas-graph` already
+   know how to compute into its own output; an operator has to think to run a second, separate command to
+   see it. A cadence/opt-in design question, not a plain reuse.
+4. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, re-confirmed by
+   this slice's own FRESH lens, unchanged): Graph's `_get` (`graph.py`) retries a 429/5xx IN-PASS, up to
+   twice, honouring the response's own `Retry-After` -- confirmed again this slice that `GmailClient._get`
+   (`gmail.py:350-364`) has NO such retry at all: `_exigir_ok` raises `GmailAutenticacionError` on 401 and
+   `GmailErrorTransitorio` on EVERY OTHER non-200 status, including a 429, on the FIRST attempt, ending the
+   whole pass for that source immediately (the IMAP and Zoho providers have the same shape: a `ClienteImap`/
+   `ZohoClient` transient error also stops on the first failure, with no in-pass backoff). This is not
+   "retry hot" in the dangerous sense -- `cli.py` makes no immediate re-attempt either, so the connector
+   waits out the 10-minute timer cadence before trying again, a de facto backoff -- but it means a single
+   transient 429/5xx on Gmail/IMAP/Zoho loses an entire pass's worth of progress (deferred, not lost: the
+   cursor is unaffected) where Graph's own in-pass retry would likely have ridden it out. Weighed against
+   `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (this slice's own TAKE-FIRST item, built -- see Investigation/What
+   changed above) and did not outrank it: widening Graph's own retry shape to three more providers' own
+   error-handling code is a bigger, riskier change than this slice's own remaining budget, and every prior
+   slice that looked at it (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B` on) reached the same conclusion.
 5. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
 6. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
    `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
-7. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
-   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
+7. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
+   untouched by this slice.
 8. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
@@ -1015,6 +1041,13 @@ only, never a sender, a subject or an address.
 13. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
     unchanged): cross-repo, whether Finanzas' own storage layer sanitises an attachment name before using
     it in a path it writes -- outside this repository's own `touches:`.
+14. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (new, named here): Zoho's own `messages/view` endpoint never
+    returns a real RFC822 `Message-ID` for ANY message (`zoho.py`'s own module docstring), so it never got
+    `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido` flag -- doing so would replace EVERY
+    Zoho message's `id_externo` with the content hash, not just the rare header-less one, which is a wider
+    behaviour change (and a question of whether anything else ever reads the SAME Zoho mailbox a second
+    way) than this slice's own narrow fix. A RULING if Carlos wants Zoho included, given Zoho sources are,
+    today, not known to overlap with any other source the way the real `cuenta-<id>`-plus-local case does.
 
 ## Gate
 
