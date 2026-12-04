@@ -1055,7 +1055,7 @@ this connector believes it sent.
 | Area censused | Found |
 |---|---|
 | Fields posted per entry | The `meta` form part (`MetaEntrada.como_json`) carries exactly `fuente` (always `"correo"`), `id_externo`, `remitente`, `asunto`, `recibido_en`, `cuerpo_texto`, and `origen` only when `Config.enviar_origen` is set -- these six-or-seven keys, verbatim from `finanzas.py`'s own module docstring, which was itself read from `../finanzas/duna-finanzas-api`'s `EntradaBuzonMeta` (`extra="forbid"`: an eighth key gets a `422`, never silently dropped). No mismatch: this connector never builds or sends a field Finanzas does not declare. |
-| `id_externo` stability | The real RFC822 `Message-ID` header for Graph/Gmail/IMAP, falling back to a SHA-256 content hash (`identidad.identidad_de_contenido`) only when a provider's own row sets `es_identidad_de_contenido` (`BUZON-DEDUPE-SIN-MESSAGE-ID-1`) -- stable across passes and across the `cuenta`/local overlap (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`). Zoho's own `messages/view` never returns a real `Message-ID` for ANY message and was deliberately left off this fallback (`BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`, already named below) -- still open, confirmed unchanged by this slice's own census. |
+| `id_externo` stability | The real RFC822 `Message-ID` header for Graph/Gmail/IMAP, falling back to a SHA-256 content hash (`identidad.identidad_de_contenido`) only when a provider's own row sets `es_identidad_de_contenido` (`BUZON-DEDUPE-SIN-MESSAGE-ID-1`) -- stable across passes and across the `cuenta`/local overlap (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`). Zoho's own `messages/view` never returns a real `Message-ID` for ANY message, so it now sets that same flag unconditionally too, behind a one-time migration boundary that keeps a message already forwarded under its OLD identity from being re-sent (`BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`, closed, see below). |
 | A retry after Finanzas answers 5xx or times out | `enviar_entrada` converts a transport failure, 408, 429 or any 5xx into `estado="retry"` (`finanzas.py:139-141`); `sincronizar.ejecutar_pasada`/`reenvio.ejecutar_pasada_reenvio` stop the WHOLE pass on it with the cursor left exactly where it was before this message (`debe_persistir_cursor` is `False`) -- the next 10-minute timer run re-reads and re-posts the SAME message. **An email is marked `reenviados`/`duplicados` -- the one state this connector persists as "done" -- ONLY on a definitive `200`/`201` answer from Finanzas**, never on a guess; no path sets that counter, advances the cursor, or (for `reenvio`) moves the object to `procesados/` on a transient response. The failure named by this slice's own spec (forwarded-but-never-stored) does not exist in this code today. |
 | A 4xx from Finanzas (validation) | `413`/`422` -> `estado="rejected"`, counted (`omitidos_por_413_422`), cursor advances past it permanently -- Finanzas itself refused this exact entry, re-sending it every pass would only repeat the same rejection. Any OTHER 4xx (`400`/`403`/`404`/`405`) -> `estado="rechazo_permanente"`: the pass STOPS, cursor UNMOVED, so the same message is retried, and rejected again, on every future pass -- deliberately never silently skipped, because a 400 is almost always a connector bug worth Carlos noticing (the `BUZON-GRAPH-ADJUNTOS-1` story, `README.md` above) rather than a bad message worth discarding. Both are already surfaced to the operator -- `estado`'s own `ALERTA rechazo permanente` line and `alertas --json`'s `"tipo": "rechazo_permanente"` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`). No mismatch. |
 | The size of what is posted | `adjuntos.empacar` MEASURES the real encoded multipart body before sending (`httpx.Request.read()`), never estimates it, against Finanzas' own 12,582,912-byte ceiling, 10 MiB per file and 10 attachments per entry -- already covered above ("Attachments: what gets fetched..."). No new finding. |
@@ -1258,6 +1258,70 @@ that a marker planted in every message's own sender and subject never reaches an
 prints. `tests/test_cli.py` gains one test proving `_ejecutar_una_fuente` actually wires `progreso`
 into `ejecutar_pasada` and prints exactly the counts-only line above.
 
+### Zoho gets the content-hash fallback too, without re-sending anything already forwarded (BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1)
+
+The RULING named just above (`BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`, by `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-I`): Carlos's own delegation (`ORCH-CARLOS-DELEGATES-TIER-1-1`) decided it -- build Zoho's own
+dedupe parity with `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s content hash.
+
+**Checked first, before building anything**: whether Zoho's REST API offers a headers/original-message
+endpoint that DOES carry a real RFC822 `Message-ID`, which this slice would have preferred over a content
+hash. No network access in this slice to look further than what this repository had already confirmed
+(`BUZON-ZOHO-DOCS-CONFIRMADOS-1`, against Zoho's own official docs: `get-all-users-accounts`,
+`get-emails-list`, `get-email-content`, `get-attach-info`) -- nothing in those four pages, nor anywhere
+else in this repository's own Zoho research trail, names such an endpoint. `zoho.py`'s own module
+docstring already states `messages/view` carries no RFC822 `Message-Id` header at all, for ANY message
+(unlike IMAP/Gmail/Graph, where it is missing only on a rare message). Absent a confirmed alternative,
+this reuses `identidad.identidad_de_contenido` unchanged -- `_mensaje_resumen_desde_fila` now sets
+`MensajeResumen.es_identidad_de_contenido = True` UNCONDITIONALLY (every other provider sets it only for
+the rare header-less row). `tests/test_zoho.py::test_listar_mensajes_simple` pins it.
+
+**The re-send risk, and the fix.** Flipping that flag alone would switch EVERY Zoho message's `id_externo`
+from Zoho's own internal `messageId` to the content hash -- including a message this source had ALREADY
+forwarded under the old `messageId`-based one before this slice existed. The ordinary 10-minute overlap
+window (`cursor.SOLAPE`) re-scans recent messages on every pass, so the very first pass after this change
+deploys would compute a brand-new `id_externo` for whatever fell in that window -- a real duplicate at
+Finanzas, not an idempotent re-send. `sincronizar.ejecutar_pasada` gains an optional `corte_identidad_
+contenido` parameter (`None` for every caller before this slice and every provider but Zoho -- today's
+behaviour exactly): a message received BEFORE this FIXED boundary keeps its provider's OLD identity even
+when `es_identidad_de_contenido` is set. The boundary is deliberately NOT the ordinary, moving `cursor_
+inicial` compared fresh on every pass -- that would flip the SAME message from "new" (content hash, the
+pass that first sees it) to "old" (its own `messageId`, the very next pass's ordinary overlap re-scan of
+that same message), manufacturing a duplicate out of the overlap mechanism itself. Instead, `cursor.py`
+gains `cargar_corte_identidad_zoho`/`guardar_corte_identidad_zoho` (`corte_identidad_zoho.json`, same
+0600/atomic-write protection as `cursor.json`): `cli.py`'s `_ejecutar_una_fuente` fixes it to that Zoho
+source's own `cursor_inicial` the FIRST pass this code ever runs for it (`cargar_corte_identidad_zoho`
+returns `None` exactly then), and only ever reads it back, unchanged, on every pass after. A message from
+before that one fixed moment keeps the old identity forever; everything from it on -- which this source
+could never have forwarded under the old formula in the first place -- safely gets the new content hash,
+and now folds onto the SAME `id_externo` any other reader of the same mailbox (another provider, or a
+forward) already derives for it.
+
+This is one more piece of per-source state beyond `cache.bin`/`cursor.json` -- the literal text of
+invariant 5 ("the token cache and the cursor are the only state on disk") was already not exhaustive
+before this slice (`historial.jsonl`, `total_diario.json`, `ultimo_exito.json`, `estado.json`,
+`fuente.json`, `reglas.json`, `cursor_proveedor.json` all predate it). What that invariant actually
+enforces, and what `corte_identidad_zoho.json` follows exactly, is the PROTECTION every one of those
+already gets -- mode 0700 directory, mode 0600 file, atomic writes, counts/timestamps only.
+
+**Tests.** `tests/test_cursor.py` gains 5 (round-trip, missing-file, a second write overwriting, mode
+0600, no leftover temp file -- mirroring `cursor.json`'s own existing tests exactly).
+`tests/test_dedupe_cuenta_y_local.py` gains 3, extending its own "two readers, one identity" pattern to
+Zoho: the same physical message read once through Zoho and once through Graph's header-less path folds to
+ONE `id_externo`; a message simulated as already sent under the old `messageId`-based `id_externo`
+(`FinanzasClient.enviar_entrada` called directly, standing in for the pre-slice send this repository no
+longer has code to reproduce) is NOT sent again when the new code's first pass re-scans it inside the
+overlap window, with the boundary fixed just after it; and a message received AT OR AFTER the boundary
+safely gets the new content hash instead. `tests/test_cli.py` gains 2, proving `_ejecutar_una_fuente`
+itself: the first-ever pass for a Zoho source fixes the boundary to that pass's own `cursor_inicial` and
+persists it, and a later pass reads the already-fixed boundary back unchanged, however far `cursor.json`
+has since moved past it.
+
+Deliberately NOT touched: Graph/Gmail/IMAP's own `es_identidad_de_contenido` decision (still exactly "set
+only when THIS row's own header is missing," per `BUZON-DEDUPE-SIN-MESSAGE-ID-1`) and their own call to
+`ejecutar_pasada` (still passing no `corte_identidad_contenido` at all, so the new parameter is a pure
+no-op for them) -- this is dedupe parity for the one reader named, never a wider identity change.
+
 ### Open follow-ups, ranked
 
 5. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
@@ -1290,14 +1354,6 @@ into `ejecutar_pasada` and prints exactly the counts-only line above.
 14. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
     unchanged): cross-repo, whether Finanzas' own storage layer sanitises an attachment name before using
     it in a path it writes -- outside this repository's own `touches:`.
-15. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
-    Zoho's own `messages/view` endpoint never returns a real RFC822 `Message-ID` for ANY message (`zoho.py`'s
-    own module docstring), so it never got `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido`
-    flag -- doing so would replace EVERY Zoho message's `id_externo` with the content hash, not just the
-    rare header-less one, which is a wider behaviour change (and a question of whether anything else ever
-    reads the SAME Zoho mailbox a second way) than that slice's own narrow fix. A RULING if Carlos wants
-    Zoho included, given Zoho sources are, today, not known to overlap with any other source the way the
-    real `cuenta-<id>`-plus-local case does.
 16. **New, named here**: `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` -- `graph.obtener_adjunto_crudo`'s
     `itemAttachment` path (`$expand=microsoft.graph.itemAttachment/item($expand=attachments)`) is built from
     Graph's own documented pattern, UNCONFIRMED against a real mailbox (this slice had no live Microsoft

@@ -696,6 +696,22 @@ def _ejecutar_una_fuente(
     cursor_inicial = modulo_cursor.cargar_cursor(directorio, valor_inicial=reglas.desde)
     cursor_proveedor_inicial = modulo_cursor.cargar_cursor_proveedor(directorio)
 
+    # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- only a `proveedor == "zoho"`
+    # source ever needs this: see `cursor.py`'s own docstring for why a
+    # FIXED, one-time boundary (never the moving `cursor_inicial` above) is
+    # what keeps switching Zoho onto the content-hash `id_externo` from
+    # re-sending a message this source already forwarded under its OLD
+    # `messageId`-based one. Written ONCE, the very first pass this code
+    # ever runs for this source (`cargar_corte_identidad_zoho` returns
+    # `None` exactly then); every later pass only reads what is already on
+    # disk, never moves it.
+    corte_identidad_contenido: datetime.datetime | None = None
+    if fuente.proveedor == "zoho":
+        corte_identidad_contenido = modulo_cursor.cargar_corte_identidad_zoho(directorio)
+        if corte_identidad_contenido is None:
+            corte_identidad_contenido = cursor_inicial
+            modulo_cursor.guardar_corte_identidad_zoho(directorio, corte_identidad_contenido)
+
     etiqueta_origen: str | None = None
     if config.enviar_origen:
         etiqueta = fuente.etiqueta_registro
@@ -741,6 +757,7 @@ def _ejecutar_una_fuente(
             etiqueta_origen=etiqueta_origen,
             punto_de_control=_punto_de_control,
             progreso=_progreso,
+            corte_identidad_contenido=corte_identidad_contenido,
         )
         # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph have no folder-
         # watermark byproduct of their own listing call the way IMAP's

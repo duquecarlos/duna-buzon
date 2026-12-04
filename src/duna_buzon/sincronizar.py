@@ -329,6 +329,18 @@ def ejecutar_pasada(
     reglas: Reglas,
     cursor_inicial: datetime.datetime,
     cursor_proveedor_inicial: str | None = None,
+    # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- a FIXED, one-time boundary
+    # (`cursor.cargar_corte_identidad_zoho`/`guardar_corte_identidad_zoho`,
+    # `cli.py`'s own job to load/create), never the moving `cursor_inicial`
+    # above -- see `cursor.py`'s own docstring for why. `None` (every
+    # caller before this slice, and every test that does not pass it) means
+    # today's behaviour exactly: `es_identidad_de_contenido` alone decides,
+    # unconditionally, exactly as before. When given, a message whose own
+    # `recibido_en` is BEFORE this boundary keeps its provider's OLD
+    # identity (`internet_message_id`) even when `es_identidad_de_
+    # contenido` is set -- it is one this source could already have
+    # forwarded under that old identity, before this boundary existed.
+    corte_identidad_contenido: datetime.datetime | None = None,
     # The wire `origen` value for every entry this pass sends, already
     # resolved by the caller (`cli.py`): `None` with `BUZON_ENVIAR_ORIGEN`
     # unset or this source's own label over its wire cap
@@ -441,6 +453,16 @@ def ejecutar_pasada(
                 # identically, so the overlap this repository can now have
                 # (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`) stops posting it twice
                 # even without one.
+                # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- `corte_identidad_
+                # contenido` is `None` for every provider except Zoho
+                # (`cli.py` only ever resolves and passes one for a
+                # `proveedor == "zoho"` source), so this condition reduces
+                # to exactly `mensaje.es_identidad_de_contenido` for
+                # Graph/Gmail/IMAP, unchanged from before this slice.
+                usar_identidad_de_contenido = mensaje.es_identidad_de_contenido and (
+                    corte_identidad_contenido is None
+                    or mensaje.recibido_en >= corte_identidad_contenido
+                )
                 id_externo = (
                     identidad_de_contenido(
                         remitente=mensaje.remitente,
@@ -448,7 +470,7 @@ def ejecutar_pasada(
                         asunto=mensaje.asunto,
                         adjuntos=[(metadato.nombre, metadato.tamano) for metadato in metadatos_adjuntos],
                     )
-                    if mensaje.es_identidad_de_contenido
+                    if usar_identidad_de_contenido
                     else mensaje.internet_message_id
                 )
 

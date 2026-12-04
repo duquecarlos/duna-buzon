@@ -92,9 +92,33 @@ there is no cheap "resume from the last one" primitive to build one from
 Finanzas' own idempotency on `id_externo` to absorb a re-scanned overlap
 window. `messages/view`'s own rows carry no RFC 822 `Message-ID` header at
 all (unlike IMAP/Gmail/Graph), so `internet_message_id` falls back to
-Zoho's own `messageId` -- the SAME fallback Gmail's own
-`_mensaje_resumen_desde_json` already uses when a message carries no
-`Message-ID` header.
+Zoho's own `messageId`.
+
+BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1: `es_identidad_de_contenido` is now
+always `True` for a Zoho row (never conditional on anything in the row,
+unlike `graph.py`/`gmail.py`/`cliente_imap.py`, where it is only set for
+the rare message missing a header every other message there carries) --
+`messages/view` has no RFC822 `Message-Id` field to fall back to in the
+first place, confirmed against the same docs page (`get-emails-list`,
+zoho.com/mail/help/api, read 2026-11-30) this module already cites, and
+re-confirmed here: no network access in this slice to look further, but
+nothing in that page, nor in `get-email-content`/`get-attach-info`/
+`get-all-users-accounts` (the other three pages this module's own docstring
+already cites), nor anywhere else in this repository's own Zoho research
+trail, names a headers/original-message endpoint that would carry one. Had
+one existed within the existing per-message fetch budget, this slice would
+have preferred it over the content hash; absent that confirmation, this
+reuses `identidad.identidad_de_contenido` unchanged, the SAME fallback
+`graph.py`/`gmail.py`/`cliente_imap.py` already use for their own
+header-less rows -- the one `BUZON-DEDUPE-SIN-MESSAGE-ID-1` built, so the
+SAME physical message read by Zoho and by any other reader (another
+provider on the same mailbox, or a forward) now folds to the SAME
+`id_externo`. `sincronizar.ejecutar_pasada`'s own `corte_identidad_
+contenido` parameter (`cursor.cargar_corte_identidad_zoho`/`guardar_corte_
+identidad_zoho`) is what keeps this change from re-sending a message this
+source already forwarded under its OLD `messageId`-based `id_externo`
+before this slice -- see `cursor.py`'s own docstring for why that boundary
+is fixed once, never derived fresh from a moving cursor.
 
 Each listed row's own `folderId` is cached (`self._carpeta_por_mensaje`,
 keyed by `messageId`) because `listar_adjuntos_metadata`/
@@ -288,12 +312,18 @@ def _mensaje_resumen_desde_fila(fila: dict) -> MensajeResumen:
     return MensajeResumen(
         id=message_id,
         # `messages/view` carries no RFC 822 `Message-ID` header -- see
-        # this module's own docstring.
+        # this module's own docstring. Kept so `sincronizar.ejecutar_pasada`
+        # still has the OLD identity to fall back to for a message received
+        # before this source's own fixed migration boundary.
         internet_message_id=message_id,
         remitente=remitente,
         asunto=fila.get("subject"),
         recibido_en=recibido_en,
         tiene_adjuntos=_tiene_adjuntos_desde_fila(fila.get("hasAttachment")),
+        # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- ALWAYS `True`, never
+        # conditional: see this module's own docstring for why no Zoho row
+        # ever carries a real `Message-ID` to fall back to instead.
+        es_identidad_de_contenido=True,
     )
 
 
