@@ -463,6 +463,25 @@ window -- lost for good, never retried. `sincronizar.ejecutar_pasada` now caps t
 for IMAP this costs nothing beyond a wider, harmless re-scan (its own UID watermark already governs the
 real resume), and for Gmail/Graph it is the only bound this pass can prove safe.
 
+### A first sync of thousands of messages no longer holds every one in memory (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B)
+
+`GmailClient`'s own per-message cache (`_mensaje_completo_crudo`, read by `listar_mensajes`,
+`listar_adjuntos_metadata` and `obtener_mensaje_completo` alike, so a message's own `format=full` fetch is
+never repeated for the same message) used to grow for the whole pass: every message's full parsed body --
+including any attachment Gmail embedded directly in that same fetch (`BUZON-GMAIL-ADJUNTO-SIN-ID-1`) --
+stayed cached until the source's own provider was closed at the very end. A first sync of a mailbox with
+thousands of messages held every one of them in memory at once, for as long as the whole pass took,
+unlike `ClienteImap`'s own equivalent cache, which already only ever holds the ONE message most recently
+parsed.
+
+`listar_mensajes` now evicts a message's own cache entry the moment it is done with it -- right after
+yielding it (by the time this generator is asked for the next message, `sincronizar.ejecutar_pasada`'s own
+per-message loop has already finished every use of the one just yielded: the rule check, `listar_adjuntos_
+metadata`, `obtener_mensaje_completo`, the Finanzas POST), or immediately on every path that skips a
+message without ever yielding it (a parse failure, or the day-granularity `after:` fallback's own
+earlier-than-`desde` filter). The cache now never holds more than the one message THIS pass is currently
+on, the same bound `ClienteImap`'s own cache already kept -- never a cache of the whole pass.
+
 ### Gmail and Graph get `"silencio_info"` too, from their own dedicated marker call (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1)
 
 The prior slice measured, but did not wire in, the signal that would let `"silencio_info"` work for Gmail

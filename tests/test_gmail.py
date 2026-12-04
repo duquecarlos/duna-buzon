@@ -440,7 +440,14 @@ def test_cuerpo_html_preferido_sobre_texto_plano() -> None:
     assert completo.cuerpo_html == "<p>html</p>"
 
 
-def test_el_mensaje_completo_se_cachea_y_no_se_vuelve_a_pedir() -> None:
+def test_el_mensaje_completo_se_cachea_durante_el_turno_de_un_mensaje() -> None:
+    """`sincronizar.ejecutar_pasada`'s own per-message loop always reads
+    listing, metadata and content for THIS message before ever asking
+    `listar_mensajes` for the next one (never draining the whole listing
+    first) -- the cache still serves all three calls with a single fetch
+    inside that one turn. BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B narrowed
+    this cache to exactly that turn, never the whole pass -- see
+    `test_cache_de_mensaje_se_libera_tras_cada_mensaje_del_pase` below."""
     llamadas_mensaje: list[httpx.Request] = []
     payload = {
         "mimeType": "multipart/mixed",
@@ -456,14 +463,46 @@ def test_el_mensaje_completo_se_cachea_y_no_se_vuelve_a_pedir() -> None:
         return httpx.Response(200, json={"messages": [{"id": "m1"}]})
 
     cliente = _cliente_con(handler)
-    list(cliente.listar_mensajes(_DESDE))
-    metadatos = cliente.listar_adjuntos_metadata("m1")
-    cliente.obtener_mensaje_completo("m1", metadatos)
+    mensaje = next(iter(cliente.listar_mensajes(_DESDE)))
+    metadatos = cliente.listar_adjuntos_metadata(mensaje.id)
+    cliente.obtener_mensaje_completo(mensaje.id, metadatos)
     cliente.cerrar()
 
     # Exactly ONE `format=full` fetch for m1, even though listing,
-    # metadata and content were all read off it.
+    # metadata and content were all read off it, because the generator was
+    # never asked for a second message in between -- still suspended right
+    # after yielding m1, so its cache entry was never evicted.
     assert len(llamadas_mensaje) == 1
+
+
+def test_cache_de_mensaje_se_libera_tras_cada_mensaje_del_pase() -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B -- a first sync of a mailbox
+    with thousands of messages must never hold every one's full `format=full`
+    body (and any attachment bytes Gmail embedded in it, BUZON-GMAIL-
+    ADJUNTO-SIN-ID-1) in memory for the whole pass. Interleaved exactly like
+    `sincronizar.ejecutar_pasada`'s own loop -- metadata and content read for
+    THIS message before the generator is ever asked for the next one -- the
+    cache must never hold more than that one message at a time."""
+    ids = [f"m{i}" for i in range(50)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages"):
+            return httpx.Response(200, json={"messages": [{"id": id_} for id_ in ids]})
+        id_mensaje = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(
+            200, json=_mensaje_json(id_mensaje, message_id=f"<{id_mensaje}@mail.example>")
+        )
+
+    cliente = _cliente_con(handler)
+    tamanos_cache: list[int] = []
+    for mensaje in cliente.listar_mensajes(_DESDE):
+        metadatos = cliente.listar_adjuntos_metadata(mensaje.id)
+        cliente.obtener_mensaje_completo(mensaje.id, metadatos)
+        tamanos_cache.append(len(cliente._cache))
+    cliente.cerrar()
+
+    assert len(tamanos_cache) == len(ids)
+    assert max(tamanos_cache) <= 1
 
 
 # ---------------------------------------------------------------------------
