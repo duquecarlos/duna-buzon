@@ -88,9 +88,11 @@
 # owner and mode -- and prints the main service's last 30 redacted journal
 # lines automatically when it is "failed". `registros <unidad> [n]` is a
 # read-only operator verb: <unidad> from a fixed allowlist of this repo's
-# own units, n a positive integer capped at 200 (default 40), running
-# exactly `journalctl -u <unidad> -n <n> --no-pager -o cat` piped through a
-# redaction filter (postgres(ql):// credentials and
+# own units (BUZON-ESTADO-UNIDAD-HONESTA-1: the bare repo name,
+# "duna-buzon", is also accepted, as a convenience alias for the main job
+# unit -- `_normaliza_unidad`), n a positive integer capped at 200 (default
+# 40), running exactly `journalctl -u <unidad> -n <n> --no-pager -o cat`
+# piped through a redaction filter (postgres(ql):// credentials and
 # (SECRET|TOKEN|PASSWORD|KEY)= values become ***) -- never interpolated into
 # a shell string.
 #
@@ -359,7 +361,7 @@ parse_args() {
             ;;
         registros)
             [[ $# -eq 1 || $# -eq 2 ]] || usage
-            REGISTROS_UNIDAD="$1"
+            REGISTROS_UNIDAD="$(_normaliza_unidad "$1")"
             _unidad_permitida "$REGISTROS_UNIDAD" || usage
             if [[ $# -eq 2 ]]; then
                 REGISTROS_N="$(_normaliza_n "$2")" || usage
@@ -501,6 +503,23 @@ _user_de_unidad() {
     local archivo="$1"
     [[ -f "$archivo" ]] || return 0
     grep -m1 -E '^User=' "$archivo" 2>/dev/null | cut -d= -f2- || true
+}
+
+# BUZON-ESTADO-UNIDAD-HONESTA-1 -- `registros` accepts the bare repo name
+# ("duna-buzon") as a convenience alias for its own main job unit
+# ("$SERVICIO" -- the one Carlos actually means when he says "logs for
+# buzon"), never for the timer, which must still be named explicitly
+# ("duna-buzon.timer"). Any other string passes through unchanged, so
+# `_unidad_permitida`'s own fixed allowlist still decides everything else
+# -- this never widens what `registros` accepts, only what it recognizes
+# as a spelling of its own main unit.
+_normaliza_unidad() {
+    local unidad="$1"
+    if [[ "$unidad" == "duna-buzon" ]]; then
+        echo "$SERVICIO"
+    else
+        echo "$unidad"
+    fi
 }
 
 # True (exit 0) only when $1 is exactly one of this repo's own unit names

@@ -160,3 +160,80 @@ def test_reparar_permisos_datos_una_falla_de_chmod_no_detiene_la_pasada(
 
     assert resultado.fallos == 1
     assert cripto.modo_octal(archivo_ok) == 0o600
+
+
+# ---------------------------------------------------------------------------
+# BUZON-ESTADO-UNIDAD-HONESTA-1 -- `info_permisos_fuente`, the read-only
+# sweep `estado` prints per source.
+# ---------------------------------------------------------------------------
+
+
+def test_info_permisos_fuente_arbol_correcto_no_tiene_archivos_fuera_de_modo(
+    tmp_path: Path, no_es_windows: None
+) -> None:
+    directorio = tmp_path / "fuentes" / "abc"
+    cripto.asegurar_directorio_datos(directorio)
+    cripto.escribir_archivo_sensible(directorio / "credencial.bin", b"contenido")
+    cripto.escribir_archivo_sensible(directorio / "cursor.json", b"{}")
+
+    info = cripto.info_permisos_fuente(directorio)
+
+    assert info.modo == 0o700
+    assert info.propietario is not None
+    assert info.archivos_no_0600 == 0
+
+
+def test_info_permisos_fuente_cuenta_archivos_fuera_de_0600(
+    tmp_path: Path, no_es_windows: None
+) -> None:
+    directorio = tmp_path / "fuentes" / "abc"
+    directorio.mkdir(parents=True)
+    os.chmod(directorio, 0o700)
+    suelto = directorio / "credencial.bin"
+    suelto.write_bytes(b"contenido")
+    os.chmod(suelto, 0o644)
+    bien = directorio / "cursor.json"
+    bien.write_bytes(b"{}")
+    os.chmod(bien, 0o600)
+
+    info = cripto.info_permisos_fuente(directorio)
+
+    assert info.archivos_no_0600 == 1
+
+
+def test_info_permisos_fuente_nunca_sigue_un_enlace_simbolico_hacia_afuera(
+    tmp_path: Path, no_es_windows: None
+) -> None:
+    externo = tmp_path / "externo"
+    externo.mkdir()
+    os.chmod(externo, 0o777)
+    archivo_externo = externo / "no-deberia-contarse.bin"
+    archivo_externo.write_bytes(b"x")
+    os.chmod(archivo_externo, 0o644)
+
+    directorio = tmp_path / "fuentes" / "abc"
+    directorio.mkdir(parents=True)
+    os.chmod(directorio, 0o700)
+    os.symlink(externo, directorio / "enlace", target_is_directory=True)
+
+    info = cripto.info_permisos_fuente(directorio)
+
+    assert info.archivos_no_0600 == 0
+
+
+def test_info_permisos_fuente_directorio_inexistente_es_none_sin_archivos(tmp_path: Path) -> None:
+    info = cripto.info_permisos_fuente(tmp_path / "no-existe")
+
+    assert info == cripto.InfoPermisosFuente(modo=None, propietario=None, archivos_no_0600=0)
+
+
+def test_info_permisos_fuente_en_windows_no_revienta(tmp_path: Path) -> None:
+    # No OS-specific assertion here -- this just proves the call never
+    # raises, on any platform, even with a real (empty) directory.
+    directorio = tmp_path / "fuentes" / "abc"
+    directorio.mkdir(parents=True)
+    info = cripto.info_permisos_fuente(directorio)
+    assert info.archivos_no_0600 == 0
+    if os.name != "posix":
+        assert info.modo is None
+        assert info.propietario is None

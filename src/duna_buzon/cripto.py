@@ -92,6 +92,70 @@ class ResultadoReparacionPermisos:
     fallos: int
 
 
+def _propietario(ruta: Path) -> str | None:
+    """The POSIX owning username of `ruta`, or `None` when this OS has no
+    such concept (`os.name != "posix"`) or the lookup itself fails (a uid
+    with no passwd entry, a race where the path vanished). Never raises --
+    this is status output, not a critical path."""
+    if not _asegurar_permisos_soportados():
+        return None
+    import pwd
+
+    try:
+        return pwd.getpwuid(ruta.stat().st_uid).pw_name
+    except (KeyError, OSError):
+        return None
+
+
+@dataclass(frozen=True)
+class InfoPermisosFuente:
+    """BUZON-ESTADO-UNIDAD-HONESTA-1 -- what `estado` prints per source so
+    Carlos can confirm read-only on the host without a hand `stat`: this
+    source's own directory mode and owner, and a count of files under it
+    that are NOT at `_MODO_ARCHIVO` (0600) -- never a path, never which
+    file, invariant 2 (logs say counts, never content). `modo`/
+    `propietario` are `None` on Windows, where POSIX mode bits are
+    meaningless (the same seam `reparar_permisos_datos` already uses),
+    or when the directory does not exist at all -- `archivos_no_0600` is
+    always `0` in either case, since there is nothing under it to count."""
+
+    modo: int | None
+    propietario: str | None
+    archivos_no_0600: int
+
+
+def info_permisos_fuente(directorio_fuente: Path) -> InfoPermisosFuente:
+    """A read-only sweep of `directorio_fuente` -- never chmods, never
+    chowns, unlike `reparar_permisos_datos`. Never follows a symlink out of
+    the directory, same rule as `reparar_permisos_datos`: a symlinked
+    subdirectory is dropped from `os.walk`'s own traversal before this
+    function ever descends into it, and a symlinked file is skipped
+    outright rather than counted either way. A file this cannot even
+    `stat` (removed mid-sweep, a dangling permission) is counted as NOT at
+    0600 -- "could not verify" is never silently read as "fine"."""
+    if not _asegurar_permisos_soportados() or not directorio_fuente.is_dir():
+        return InfoPermisosFuente(modo=None, propietario=None, archivos_no_0600=0)
+
+    modo = modo_octal(directorio_fuente)
+    propietario = _propietario(directorio_fuente)
+
+    archivos_no_0600 = 0
+    for dirpath, dirnames, filenames in os.walk(directorio_fuente, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = [nombre for nombre in dirnames if not (base / nombre).is_symlink()]
+        for nombre in filenames:
+            ruta = base / nombre
+            if ruta.is_symlink():
+                continue
+            try:
+                if modo_octal(ruta) != _MODO_ARCHIVO:
+                    archivos_no_0600 += 1
+            except OSError:
+                archivos_no_0600 += 1
+
+    return InfoPermisosFuente(modo=modo, propietario=propietario, archivos_no_0600=archivos_no_0600)
+
+
 def reparar_permisos_datos(directorio_datos: Path) -> ResultadoReparacionPermisos:
     """BUZON-PERMISOS-EXISTENTES-1 -- idempotently tightens every directory
     under `directorio_datos` (itself included, so this also covers a

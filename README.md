@@ -169,8 +169,13 @@ The commands:
   auth, a network error, or anything else unanticipated -- rules loading, a cursor read, a token-cache read,
   building the provider -- caught by `comando_sincronizar`'s own per-source boundary, `BUZON-CLI-PER-SOURCE-
   CATCHALL-1`) logs its id and stop reason (an unanticipated one as `error inesperado=<ClassName>`, never the
-  exception's own message) and does not stop the others; the pass exits non-zero if any source failed. Meant to
-  run every 10 minutes under `duna-buzon.timer` on the host. Every outbound call (Graph,
+  exception's own message) and does not stop the others. The pass exits non-zero UNLESS every stopped source
+  stopped on a kind already alerted elsewhere with its own remedy -- an auth stop that needs `entrar`, or a
+  permanent Finanzas rejection (BUZON-ESTADO-UNIDAD-HONESTA-1): a pass where that is the only kind of trouble still
+  prints and alerts exactly as before, but exits 0, so `duna-buzon.service` does not read as "Failed" for a
+  condition Carlos already has a remedy for in `alertas --json`/the Cuenta heartbeat. Any other failure -- a
+  transient Finanzas/network error, a `reglas.json`/R2-config bug, an unanticipated exception -- still exits 1.
+  Meant to run every 10 minutes under `duna-buzon.timer` on the host. Every outbound call (Graph,
   Gmail, Finanzas, Cuenta Duna, IMAP) carries an explicit timeout (`temporizadores.py`) instead of relying on a
   library default; a Graph call that times out, or Graph answering 429/500/502/503/504, is retried up to twice
   inside the same pass (1s then 4s backoff, honouring `Retry-After` up to 30s) before the pass stops the way it
@@ -204,7 +209,10 @@ The commands:
   `BUZON_ALERTA_SILENCIO_HORAS` (default 24) gets its own `ALERTA silencio` line the same way
   (`BUZON-ESTADO-ALERTA-SILENCIO-1`, see below) -- before this, only the machine-readable `alertas --json`
   ever showed a silence alert, so the exact command `duna-deploy-buzon status` already runs (`estado`)
-  could read clean while a source had quietly stopped seeing mail.
+  could read clean while a source had quietly stopped seeing mail. Also prints one `permisos` line per
+  source -- its own directory's mode and owner, and a count of files under it NOT at 0600
+  (`BUZON-ESTADO-UNIDAD-HONESTA-1`) -- so read-only (invariant 5) can be confirmed on the host without a
+  hand `stat`; never a path, never which file. `-`/`-` on Windows, where POSIX mode bits are meaningless.
 - `fuentes` -- lists every configured source (id, provider, address, label, active/inactive). No secrets. One
   source whose own `fuente.json` is broken is reported by id and reason (never its contents) on its own line,
   without stopping the rest of the list from printing (`BUZON-FUENTES-LISTAR-RESILIENTE-1`); every other command

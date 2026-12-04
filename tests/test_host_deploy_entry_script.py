@@ -770,6 +770,20 @@ def test_unidad_permitida_acepta_solo_las_unidades_del_repo() -> None:
         assert "__FALSE__" in resultado.stdout, resultado.stderr
 
 
+def test_normaliza_unidad_acepta_el_nombre_desnudo_del_repo() -> None:
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- "duna-buzon" is the one bare alias
+    # this accepts, resolved to the main job unit; every other string,
+    # including the timer's own name, passes through unchanged.
+    resultado = _source_and_echo("_normaliza_unidad", "duna-buzon")
+    assert resultado.returncode == 0, resultado.stderr
+    assert resultado.stdout.strip() == "duna-buzon.service"
+
+    for intacto in ("duna-buzon.service", "duna-buzon.timer", "otraunidad.service", ""):
+        resultado = _source_and_echo("_normaliza_unidad", intacto)
+        assert resultado.returncode == 0, resultado.stderr
+        assert resultado.stdout.strip() == intacto
+
+
 @pytest.mark.parametrize(
     "valor,esperado",
     [("", "40"), ("1", "1"), ("40", "40"), ("200", "200"), ("201", "200"), ("500", "200")],
@@ -815,6 +829,7 @@ def test_registros_es_subcomando_reconocido() -> None:
     assert "cmd_registros" in contenido
     assert "_unidad_permitida" in contenido
     assert "_normaliza_n" in contenido
+    assert "_normaliza_unidad" in contenido
 
 
 @pytest.mark.parametrize(
@@ -843,6 +858,10 @@ def test_registros_formas_invalidas_se_rechazan_con_uso(argumentos: tuple[str, .
         ("registros", "duna-buzon.service", "40"),
         ("registros", "duna-buzon.service", "200"),
         ("registros", "duna-buzon.service", "500"),
+        # BUZON-ESTADO-UNIDAD-HONESTA-1 -- the bare repo name is accepted
+        # too, normalized to the main job unit before the allowlist check.
+        ("registros", "duna-buzon"),
+        ("registros", "duna-buzon", "40"),
     ],
 )
 def test_registros_forma_valida_pasa_el_chequeo_de_forma_y_solo_falla_por_euid(

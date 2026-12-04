@@ -61,10 +61,14 @@ whole run unchanged. `_estado_wire_para` reads this same shape too: a source
 whose most recent retained pass stopped this new way reports the contract's
 OTHER alerta member (`alerta="error"`, `cuenta.AlertaEstadoWire`,
 `cuenta.py:92`) on the Cuenta heartbeat -- nothing in this connector had ever
-sent that value before. The pass's own exit code needed no change:
-`comando_sincronizar` already returns `1` whenever any source's own `motivo`
-is not `None`, and this new stop reason is exactly that, so
-`duna-buzon.timer`/alerting on the host already notices.
+sent that value before. The pass's own exit code needed no change at the
+time: `comando_sincronizar` then returned `1` whenever any source's own
+`motivo` was not `None`, and this new stop reason was exactly that, so
+`duna-buzon.timer`/alerting on the host already noticed. BUZON-ESTADO-
+UNIDAD-HONESTA-1 later narrowed that rule -- `comando_sincronizar`'s own
+docstring and the module's bottom section describe the rule as it stands
+now -- but an `error inesperado=...` stop is still never one of the two
+kinds that rule treats as already alerted, so it still exits 1, unchanged.
 
 A source stopped on a PERMANENT Finanzas rejection (400/403/404/405) gets
 its own visibility the same way (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`):
@@ -393,6 +397,25 @@ def _imprimir_estado_cuenta(config: Config) -> None:
         )
 
 
+def _formatear_modo_octal(modo: int | None) -> str:
+    return f"{modo:04o}" if modo is not None else "-"
+
+
+def _imprimir_permisos_fuente(fuente: FuenteConfig, directorio: str) -> None:
+    """BUZON-ESTADO-UNIDAD-HONESTA-1 -- one `estado` line per source
+    confirming read-only on the host without a hand `stat`: this source's
+    own directory mode and owner, and how many files under it are NOT at
+    0600 -- a count, never a path or which file (invariant 2). `modo`/
+    `propietario` print as `-` on Windows, where POSIX mode bits are
+    meaningless (`cripto.info_permisos_fuente`'s own seam), never a mailbox
+    address beyond the source id already printed."""
+    info = cripto.info_permisos_fuente(Path(directorio))
+    print(
+        f"fuente={fuente.id} permisos directorio={_formatear_modo_octal(info.modo)} "
+        f"propietario={info.propietario or '-'} archivos_no_0600={info.archivos_no_0600}"
+    )
+
+
 def _migrar_si_necesario(config: Config) -> None:
     modulo_fuentes.migrar_fuente_unica_si_necesario(config.directorio_datos, config.clave_cifrado)
 
@@ -597,16 +620,22 @@ def _ejecutar_una_fuente(
     cliente_finanzas: FinanzasClient,
     *,
     token_cuenta: str | None = None,
-) -> tuple[str, str | None, bool]:
+) -> tuple[str, str | None, bool, bool]:
     """Runs one source's own pass end to end and returns `(linea, motivo,
-    fue_fallo_auth)` -- the summary line this source's `estado.json`
-    carries, the stop reason (`None` if it finished cleanly), and whether
-    THIS pass's own stop was an authentication failure (BUZON-ALERTA-
-    AUTH-1; always `False` when `motivo` is `None`). Never raises for a
-    failure that is this source's own (auth, rules, the provider,
-    Finanzas): a source that cannot even sign in is reported exactly like
-    one that signs in and then has its pass stopped, so one source's
-    trouble never stops another's.
+    fue_fallo_auth, fue_rechazo_permanente)` -- the summary line this
+    source's `estado.json` carries, the stop reason (`None` if it finished
+    cleanly), whether THIS pass's own stop was an authentication failure
+    (BUZON-ALERTA-AUTH-1; always `False` when `motivo` is `None`), and
+    whether it was a permanent Finanzas rejection (BUZON-SIGUIENTE-
+    SEGUIMIENTO-2026-12-04-A; also always `False` when `motivo` is `None`).
+    `comando_sincronizar`'s own exit code (BUZON-ESTADO-UNIDAD-HONESTA-1)
+    reads both: a pass where every stopped source stopped on one of these
+    two is not a unit failure, because both are already surfaced to the
+    operator elsewhere (`alertas --json`, the Cuenta heartbeat) with their
+    own remedy. Never raises for a failure that is this source's own (auth,
+    rules, the provider, Finanzas): a source that cannot even sign in is
+    reported exactly like one that signs in and then has its pass stopped,
+    so one source's trouble never stops another's.
 
     Also persists `fuentes/<id>/alerta.json` (`alerta.py`): set on the
     FIRST auth failure of an unbroken run, kept while auth keeps failing,
@@ -624,7 +653,7 @@ def _ejecutar_una_fuente(
     # source even if it never once sees mail afterwards.
     modulo_alerta.marcar_primera_pasada(directorio, _ahora())
 
-    def _detenida(motivo: str) -> tuple[str, str | None, bool]:
+    def _detenida(motivo: str) -> tuple[str, str | None, bool, bool]:
         # No provider exists yet at this point (auth/rules both run before
         # `construir_proveedor`), so there were never any Graph retries to
         # report -- `reintentos=0` is exact, not a placeholder.
@@ -633,7 +662,7 @@ def _ejecutar_una_fuente(
         cripto.asegurar_directorio_datos(Path(directorio))
         cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
         _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
-        return linea, motivo, False
+        return linea, motivo, False, False
 
     try:
         if fuente.origen == "cuenta":
@@ -646,8 +675,8 @@ def _ejecutar_una_fuente(
             token = credencial_imap.obtener_credencial(config, directorio)
     except (auth.SinCuentaError, credencial_imap.SinCredencialError, cripto.ClaveInvalidaError) as exc:
         modulo_alerta.marcar_auth_fallando(directorio, _ahora())
-        linea, motivo, _ = _detenida(f"auth error={exc}")
-        return linea, motivo, True
+        linea, motivo, _, _ = _detenida(f"auth error={exc}")
+        return linea, motivo, True, False
 
     ruta_reglas = Path(directorio) / NOMBRE_ARCHIVO_REGLAS
     try:
@@ -805,7 +834,7 @@ def _ejecutar_una_fuente(
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
         rechazo_permanente=resultado.detenida_por_rechazo_permanente,
     )
-    return linea, resultado.motivo, resultado.detenida_por_autenticacion
+    return linea, resultado.motivo, resultado.detenida_por_autenticacion, resultado.detenida_por_rechazo_permanente
 
 
 def _ejecutar_una_fuente_reenvio(
@@ -814,7 +843,7 @@ def _ejecutar_una_fuente_reenvio(
     cliente_finanzas: FinanzasClient,
     cliente_r2: R2Client | None,
     cliente_cuenta: CuentaClient | None,
-) -> tuple[str, str | None, bool]:
+) -> tuple[str, str | None, bool, bool]:
     """BUZON-REENVIO-RECEPTOR-1's own twin of `_ejecutar_una_fuente` above,
     for a `proveedor == "reenvio"` source -- `reenvio.ejecutar_pasada_
     reenvio` has no credential and no datetime cursor to manage (see that
@@ -822,16 +851,19 @@ def _ejecutar_una_fuente_reenvio(
     (there is no credential that can die), no silence-marker tracking (a
     named follow-up, not this slice's own job -- see the ledger). Still
     writes `estado.json`/`historial.jsonl` exactly like every other
-    source, so `estado`/`fuentes` keep working unchanged for it."""
+    source, so `estado`/`fuentes` keep working unchanged for it. The 4th
+    element (BUZON-ESTADO-UNIDAD-HONESTA-1) is this pass's own
+    `detenida_por_rechazo_permanente` -- the 3rd is always `False`, since
+    this source has no credential to fail auth on."""
     directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
 
-    def _detenida(motivo: str) -> tuple[str, str | None, bool]:
+    def _detenida(motivo: str) -> tuple[str, str | None, bool, bool]:
         momento = _ahora()
         linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
         cripto.asegurar_directorio_datos(Path(directorio))
         cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
         _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
-        return linea, motivo, False
+        return linea, motivo, False, False
 
     if cliente_r2 is None:
         return _detenida("r2 error=no_configurado")
@@ -880,7 +912,7 @@ def _ejecutar_una_fuente_reenvio(
         leyo_buzon=True,
         rechazo_permanente=resultado.detenida_por_rechazo_permanente,
     )
-    return linea, resultado.motivo, False
+    return linea, resultado.motivo, False, resultado.detenida_por_rechazo_permanente
 
 
 def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
@@ -1246,7 +1278,17 @@ def comando_sincronizar(config: Config) -> int:
     cliente_cuenta_reenvio = (
         _construir_cliente_cuenta(config) if hay_fuente_reenvio and config.cuenta_configurada else None
     )
-    algun_fallo = False
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- tracks only a failure the operator
+    # does NOT already have a remedy for through `alertas --json`/the
+    # Cuenta heartbeat (an auth stop that needs `entrar`, or a permanent
+    # Finanzas rejection, both read straight off each source's own 4th/3rd
+    # return value below, never re-derived). A pass where every stopped
+    # source stopped on one of those two is reported exactly like today
+    # (printed, logged, alerted) but is NOT a unit failure: `exit 0`. Any
+    # OTHER stop -- an unexpected exception, a transient Finanzas/network
+    # error, a `reglas.json`/R2-config bug -- still sets this and the pass
+    # still exits 1, exactly as before this slice.
+    algun_fallo_no_alertado = False
     try:
         for fuente in activas:
             try:
@@ -1260,15 +1302,17 @@ def comando_sincronizar(config: Config) -> int:
                         # the next pull.
                         continue
                     if fuente.proveedor == "reenvio":
-                        linea, motivo, fue_fallo_auth = _ejecutar_una_fuente_reenvio(
+                        linea, motivo, fue_fallo_auth, fue_rechazo_permanente = _ejecutar_una_fuente_reenvio(
                             config, fuente, cliente_finanzas, cliente_r2, cliente_cuenta_reenvio
                         )
                     else:
-                        linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(
+                        linea, motivo, fue_fallo_auth, fue_rechazo_permanente = _ejecutar_una_fuente(
                             config, fuente, cliente_finanzas, token_cuenta=token_cuenta
                         )
                 else:
-                    linea, motivo, fue_fallo_auth = _ejecutar_una_fuente(config, fuente, cliente_finanzas)
+                    linea, motivo, fue_fallo_auth, fue_rechazo_permanente = _ejecutar_una_fuente(
+                        config, fuente, cliente_finanzas
+                    )
             except Exception as exc:
                 # BUZON-CLI-PER-SOURCE-CATCHALL-1 -- anything neither
                 # `_ejecutar_una_fuente` nor `_ejecutar_una_fuente_reenvio`
@@ -1277,16 +1321,21 @@ def comando_sincronizar(config: Config) -> int:
                 # provider...) still must not stop every OTHER source --
                 # `KeyboardInterrupt`/`SystemExit` are `BaseException`, not
                 # `Exception`, so they still propagate and stop the run.
+                # Never one of the two alerted stops (BUZON-ESTADO-UNIDAD-
+                # HONESTA-1): an unexpected exception is exactly the "a
+                # bug" case that must keep the unit's own exit code 1.
                 directorio_fallo = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
                 linea, motivo = _fallo_inesperado_fuente(directorio_fallo, exc)
                 fue_fallo_auth = False
+                fue_rechazo_permanente = False
             print(f"fuente={fuente.id} {linea}")
             if motivo is not None:
                 parada = f"fuente={fuente.id} parada: {motivo}"
                 if fue_fallo_auth and _estado_alerta(config, fuente, _ahora()) is not None:
                     parada += " alerta=si"
                 print(parada, file=sys.stderr)
-                algun_fallo = True
+                if not (fue_fallo_auth or fue_rechazo_permanente):
+                    algun_fallo_no_alertado = True
     finally:
         cliente_finanzas.cerrar()
         if cliente_r2 is not None:
@@ -1295,7 +1344,7 @@ def comando_sincronizar(config: Config) -> int:
             cliente_cuenta_reenvio.cerrar()
 
     _enviar_estado_a_cuenta(config)
-    return 1 if algun_fallo else 0
+    return 1 if algun_fallo_no_alertado else 0
 
 
 def _imprimir_historial(id_fuente: str, directorio: str, limite: int) -> None:
@@ -1366,6 +1415,8 @@ def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
         ruta_estado = Path(directorio) / NOMBRE_ARCHIVO_ESTADO
         if ruta_estado.is_file():
             print(f"fuente={fuente.id} {ruta_estado.read_text(encoding='utf-8').strip()}")
+
+        _imprimir_permisos_fuente(fuente, directorio)
 
         en_alerta = _estado_alerta(config, fuente, _ahora())
         if en_alerta is not None:
