@@ -1401,6 +1401,14 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     wired only into `sincronizar.ejecutar_pasada` (Graph/Gmail/IMAP/Zoho); the `reenvio` source had no
     progress line of its own, so a long `reenvio` backlog printed nothing until it finished. **Closed
     2026-12-04, see this file's own section below.**
+21. `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1` -- a live, mid-pass checkpoint could silently skip an older
+    message forever on an interrupted Zoho/Gmail pass, with no counter anywhere ever naming it. **Closed
+    2026-12-04, see this file's own section below.**
+22. **New, named here**: `gmail.py`'s own listing order was never confirmed either way (ascending,
+    descending, or unspecified) -- this slice treats it conservatively (the same checkpoint cap as
+    Zoho's confirmed-unsafe order) rather than guessing. Confirming it with a live account could let
+    Gmail regain `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`'s own incremental-checkpoint benefit, or
+    simply confirm the conservative cap is the right permanent answer.
 
 ### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
 
@@ -1489,6 +1497,44 @@ slice recovers from never re-sends anything already forwarded this pass.
 
 Never a second retry helper: `_ESPERAS_BASE_SEGUNDOS`/`_REINTENTOS_MAXIMOS` are imported straight from
 `graph.py`, the same ones Gmail/Zoho already reuse.
+
+### A live, mid-pass checkpoint can silently skip an older message forever on Zoho/Gmail (BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1, 2026-12-04)
+
+Named by this dispatch's own "fresh lens": for each source kind, does a kill or a handled stop mid-pass
+ever make a restart forward a message twice, or never? Every source relies on `sincronizar.
+ejecutar_pasada`'s per-message checkpoint (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`), which assumed
+`listar_mensajes` always yields in non-decreasing `recibido_en` order -- true for `graph.py` (`$orderby=
+receivedDateTime asc`, explicit) and irrelevant for `cliente_imap.py` (its own per-folder UID watermark
+resumes correctly regardless of date order), but Zoho's own `listar_mensajes` requests `sortorder=false`
+-- DOCUMENTED, CONFIRMED newest-first (`BUZON-ZOHO-SORT-ORDER-CONFIRM-1`) -- and `gmail.py`'s own order
+was never confirmed either way.
+
+**The defect, proven end to end against a real `ZohoMailClient`** (`test_zoho_checkpoint_no_pierde_un_
+mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada`, `tests/test_sincronizar.py`): a pass sees
+a newer message first (Zoho's own confirmed order), forwards it, and the live checkpoint advances to ITS
+date. An older message, 30 minutes behind, then hits a transient Finanzas failure -- the pass stops, but
+the checkpoint already written to disk sits 30 minutes past the older message, well outside the
+10-minute `SOLAPE`. The next pass's own overlap window starts AFTER it: the older message is skipped
+forever, with no counter anywhere ever naming it -- unlike `omitidos_por_error_proveedor`'s own gap,
+which at least increments a count. No actual DUPLICATE was found for any of Graph/Zoho/IMAP/Gmail: every
+source checkpoints strictly AFTER Finanzas confirms a message (`_avanzar` is only ever called once a
+message's fate for this pass is already decided), and a message re-sent across the ordinary overlap
+window is absorbed by Finanzas' own idempotency on `id_externo`, never posted twice.
+
+**What changed.** `Proveedor.orden_fecha_ascendente_confirmado` (`getattr` default `True`, so every
+provider and every test fake that does not set it keeps today's behaviour byte for byte) lets
+`sincronizar.ejecutar_pasada`'s own `_avanzar` cap the LIVE checkpoint at `cursor_inicial` for the WHOLE
+pass, the same way an `omitidos_por_error_proveedor` gap already does -- `zoho.py` and `gmail.py` set it
+`False`; `graph.py` and `cliente_imap.py` leave it unset. This costs Zoho/Gmail only the INCREMENTAL part
+of `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`'s own benefit (an interrupted pass re-scans its whole
+backlog next time, exactly as every provider already did before that slice existed) -- it never changes
+what a pass that finishes NORMALLY persists, since by then every message in range was already seen.
+
+**Open follow-up, named here**: `gmail.py`'s own listing order was never confirmed either way (no network
+access in this slice to check it against a real account or Google's own docs) -- treated conservatively
+(the same cap as Zoho's confirmed-unsafe order) rather than guessed safe. Confirming it one way or the
+other, with a live account, could let Gmail regain the full incremental-checkpoint benefit if it turns
+out to be ascending -- or would simply confirm today's conservative cap is the correct permanent answer.
 
 ## Gate
 

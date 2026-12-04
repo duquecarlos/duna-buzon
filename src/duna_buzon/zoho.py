@@ -363,6 +363,14 @@ class ZohoMailClient:
         # client could not make sense of and skipped rather than let block
         # every other row in the same page.
         self.omitidos_por_error_proveedor: int = 0
+        # BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- read by `sincronizar.
+        # ejecutar_pasada` the same `getattr` way as the field above.
+        # `False` because `listar_mensajes` requests `sortorder=false`,
+        # Zoho's own DOCUMENTED, CONFIRMED newest-first order (see this
+        # module's own docstring and `BUZON-ZOHO-SORT-ORDER-CONFIRM-1`) --
+        # the opposite of the non-decreasing order a live, mid-pass
+        # checkpoint needs to be safe.
+        self.orden_fecha_ascendente_confirmado = False
 
     def cerrar(self) -> None:
         self._cliente.close()

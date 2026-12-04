@@ -58,6 +58,21 @@ loses at most the work since the LAST checkpoint, never the whole pass,
 and a normal completion (or a handled stop) ends by writing the exact
 value this module always computed, unchanged byte for byte from before
 this slice.
+
+BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1: the paragraph above is only true
+when `listar_mensajes` yields in non-decreasing `recibido_en` order --
+otherwise a live checkpoint can persist a date NEWER than an older message
+still queued behind it, and a kill or handled stop right then would make
+the next pass's own overlap start AFTER that older message, skipping it
+forever, silently (see `_avanzar`'s own comment). `graph.py` is confirmed
+safe (`$orderby=receivedDateTime asc`); `cliente_imap.py` never depends on
+this at all (its own per-folder UID watermark resumes correctly regardless
+of date order). `zoho.py` (confirmed newest-first) and `gmail.py` (never
+confirmed either way) are not safe, so `Proveedor.orden_fecha_ascendente_
+confirmado` (`getattr` default `True`, so every provider and every test
+fake that does not set it keeps today's behaviour) lets this module cap
+their own live checkpoint at `cursor_inicial` for the whole pass, the same
+way an `omitidos_por_error_proveedor` gap already does.
 """
 
 from __future__ import annotations
@@ -406,9 +421,41 @@ def ejecutar_pasada(
             # The identical cap the end-of-pass return applies below --
             # computed live, so a checkpoint never advances past a
             # provider row whose own date this pass never learned.
+            #
+            # BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1: the SAME cap also
+            # applies for the whole pass whenever `proveedor` does not
+            # confirm (`orden_fecha_ascendente_confirmado`, `getattr`
+            # default `True` -- every provider before this slice, and
+            # every fake a test builds without setting it) that
+            # `listar_mensajes` yields in non-decreasing `recibido_en`
+            # order. `max(cursor_final, ...)` above has no way to tell
+            # "every message up to here is done" from "a NEWER message
+            # happened to be listed before an OLDER, still-unprocessed
+            # one" -- `graph.py` requests `$orderby=receivedDateTime asc`
+            # explicitly (confirmed safe), and `cliente_imap.py` never
+            # relies on this cap at all (its own per-folder UID watermark,
+            # `cursor_proveedor_final`, resumes correctly regardless of
+            # date order). `zoho.py` requests `sortorder=false` --
+            # DOCUMENTED, CONFIRMED newest-first -- and `gmail.py`'s own
+            # order was never confirmed either way. For both, a live
+            # checkpoint taken mid-pass could otherwise persist a date
+            # newer than an older, not-yet-seen message still queued
+            # behind it; a kill or a handled stop (auth, a transient or
+            # permanent Finanzas rejection) right then would make the next
+            # pass's own `desde_con_solape` start AFTER that older
+            # message, skipping it forever with no counter anywhere ever
+            # naming it -- unlike `omitidos_por_error_proveedor`'s own
+            # gap, which at least increments a count. Capping here costs
+            # Zoho/Gmail only the INCREMENTAL part of `BUZON-SIGUIENTE-
+            # SEGUIMIENTO-2026-12-04-F`'s own benefit (an interrupted pass
+            # re-scans its whole backlog next time, exactly as every
+            # provider already did before that slice) -- it never changes
+            # what a pass that finishes normally persists, since by then
+            # every message in range was already seen.
             cursor_seguro = (
                 cursor_inicial
                 if getattr(proveedor, "omitidos_por_error_proveedor", 0)
+                or not getattr(proveedor, "orden_fecha_ascendente_confirmado", True)
                 else cursor_final
             )
             punto_de_control(cursor_seguro, cursor_proveedor_final)

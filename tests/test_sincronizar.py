@@ -1273,6 +1273,220 @@ def test_punto_de_control_se_congela_tras_una_omision_de_proveedor(tmp_path) -> 
     assert resultado.cursor_final == _CURSOR_INICIAL
 
 
+def test_punto_de_control_se_congela_cuando_el_proveedor_no_confirma_orden_ascendente(tmp_path) -> None:
+    """BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- the same cap as the test
+    above, now from `orden_fecha_ascendente_confirmado=False`
+    (`zoho.py`/`gmail.py`'s own value) rather than a provider-reported
+    omission: a provider that is NOT confirmed to yield in non-decreasing
+    `recibido_en` order gets its live checkpoint frozen at `cursor_inicial`
+    for the WHOLE pass, even though every message it yields is genuinely
+    forwarded -- never a provider that leaves this attribute unset
+    (`getattr` default `True`), which keeps every existing fake and every
+    other provider byte-for-byte unaffected."""
+
+    @dataclass
+    class _ProveedorFalsoOrdenNoConfirmado:
+        mensajes: list[MensajeResumen]
+        omitidos_por_error_proveedor: int = 0
+        orden_fecha_ascendente_confirmado: bool = False
+
+        def listar_mensajes(self, desde: datetime.datetime):
+            yield from self.mensajes
+
+        def listar_adjuntos_metadata(self, id_mensaje: str) -> list:
+            return []
+
+        def obtener_mensaje_completo(self, id_mensaje: str, metadatos_adjuntos) -> MensajeCompleto:
+            return MensajeCompleto(cuerpo_html="", adjuntos=())
+
+        def cerrar(self) -> None:
+            pass
+
+    m_nuevo = MensajeResumen(
+        id="m-nuevo",
+        internet_message_id="<m-nuevo@mail.example>",
+        remitente="notificaciones@banco-ejemplo.com",
+        asunto="factura",
+        recibido_en=datetime.datetime(2026, 3, 1, 10, 30, tzinfo=datetime.UTC),
+        tiene_adjuntos=False,
+    )
+    m_viejo = MensajeResumen(
+        id="m-viejo",
+        internet_message_id="<m-viejo@mail.example>",
+        remitente="notificaciones@banco-ejemplo.com",
+        asunto="factura",
+        recibido_en=datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+        tiene_adjuntos=False,
+    )
+    proveedor = _ProveedorFalsoOrdenNoConfirmado(mensajes=[m_nuevo, m_viejo])
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    puntos_de_control: list[datetime.datetime] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+
+    # Both messages were genuinely forwarded (never a rule skip or a
+    # provider-reported omission) -- this cap is purely about the UNSAFE
+    # yield order, not about anything wrong with either message.
+    assert resultado.contadores.reenviados == 2
+    assert puntos_de_control == [_CURSOR_INICIAL, _CURSOR_INICIAL]
+    # A pass that finishes NORMALLY still persists the true max at the end
+    # -- the cap only protects a checkpoint taken mid-pass, never the final
+    # return once everything in range has genuinely been seen.
+    assert resultado.cursor_final == m_nuevo.recibido_en
+
+
+def test_punto_de_control_no_se_congela_para_un_proveedor_sin_el_atributo(tmp_path) -> None:
+    """The opposite of the test above: a fake that never sets `orden_fecha_
+    ascendente_confirmado` at all (every fake and every provider before
+    this slice) reads the `getattr` default of `True` and keeps advancing
+    its live checkpoint exactly as before -- the new cap is opt-in by
+    provider, never a behaviour change for Graph/IMAP or for a test that
+    predates this slice."""
+    mensajes = [
+        MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-01T10:00:00Z"),
+        MensajeFalso(id="m2", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-02T10:00:00Z"),
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    puntos_de_control: list[datetime.datetime] = []
+
+    ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+
+    assert puntos_de_control == [
+        datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+        datetime.datetime(2026, 3, 2, 10, 0, tzinfo=datetime.UTC),
+    ]
+
+
+def test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada(
+    tmp_path,
+) -> None:
+    """BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- end to end, against a real
+    `ZohoMailClient`: Zoho's own confirmed newest-first order
+    (`BUZON-ZOHO-SORT-ORDER-CONFIRM-1`) lists the OLDER of two matching
+    messages SECOND. Before this slice, a transient Finanzas failure while
+    processing it -- after the NEWER one was already forwarded and
+    checkpointed -- would leave `cursor.json` pointing 30 minutes past the
+    older message, well outside the 10-minute `SOLAPE`; the next pass would
+    never scan back far enough to see it again, silently, forever. This
+    proves the fix with a real restart: two actual `ejecutar_pasada` calls,
+    the second one's `cursor_inicial` set to exactly what the first one
+    persisted."""
+    from duna_buzon.zoho import ZohoMailClient
+
+    cursor_inicial = datetime.datetime(2026, 3, 1, 9, 0, tzinfo=datetime.UTC)
+    recibido_viejo = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    recibido_nuevo = datetime.datetime(2026, 3, 1, 10, 30, tzinfo=datetime.UTC)
+
+    def _envoltura(data: object) -> dict:
+        return {"status": {"code": 200, "description": "success"}, "data": data}
+
+    def _fila(id_: str, fecha: datetime.datetime) -> dict:
+        return {
+            "messageId": id_,
+            "folderId": "f1",
+            "receivedTime": str(int(fecha.timestamp() * 1000)),
+            "subject": "factura",
+            "sender": "Banco Ejemplo",
+            "fromAddress": "notificaciones@banco-ejemplo.com",
+            "hasAttachment": "0",
+        }
+
+    def transporte_zoho(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return httpx.Response(200, json=_envoltura([{"accountId": "acc-1"}]))
+        if request.url.path.endswith("/messages/view"):
+            # The documented, confirmed order: NEWER message listed first.
+            return httpx.Response(200, json=_envoltura([_fila("m-nuevo", recibido_nuevo), _fila("m-viejo", recibido_viejo)]))
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, json=_envoltura({"content": "<p>factura</p>"}))
+        raise AssertionError(f"unexpected Zoho path {request.url.path}")
+
+    cliente_zoho = ZohoMailClient(
+        "token-falso", servidor_cuentas="https://accounts.zoho.eu", transport=httpx.MockTransport(transporte_zoho)
+    )
+    # A real Finanzas is idempotent on `id_externo` -- stands in for its own
+    # store here, shared across BOTH simulated passes below, keyed on
+    # `recibido_en` (unique per message in this test) read back off the
+    # SAME multipart body `_meta_json_desde_multipart` already parses
+    # elsewhere in this file. `m-viejo`'s own entry 503s exactly once, the
+    # transient failure this test forces; every other call -- including the
+    # SAME entry retried on restart -- succeeds, reporting `duplicada=True`
+    # only for a `recibido_en` already stored.
+    almacenados: set[str] = set()
+    fallo_ya_forzado = {"viejo": False}
+
+    def finanzas_real_simulada(request: httpx.Request) -> httpx.Response:
+        meta = _meta_json_desde_multipart(request.read())
+        clave = meta["recibido_en"]
+        if clave == recibido_viejo.isoformat() and not fallo_ya_forzado["viejo"]:
+            fallo_ya_forzado["viejo"] = True
+            return httpx.Response(503, text="no file store")
+        # `finanzas.py`'s own `enviar_entrada`: 200 means `duplicated`, 201
+        # means `forwarded` -- the HTTP STATUS decides, never a body field.
+        ya_estaba = clave in almacenados
+        almacenados.add(clave)
+        codigo = 200 if ya_estaba else 201
+        return httpx.Response(codigo, json={"id": "e", "duplicada": ya_estaba, "adjuntos_omitidos": 0})
+
+    cliente_finanzas_1 = _cliente_finanzas(tmp_path, finanzas_real_simulada)
+    puntos_de_control: list[datetime.datetime] = []
+
+    resultado_1 = ejecutar_pasada(
+        proveedor=cliente_zoho,
+        cliente_finanzas=cliente_finanzas_1,
+        reglas=_reglas(),
+        cursor_inicial=cursor_inicial,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+    cliente_zoho.cerrar()
+
+    assert resultado_1.detenida_por_error_transitorio
+    assert resultado_1.contadores.reenviados == 1
+    # The fix: the only live checkpoint this pass took (for `m-nuevo`,
+    # forwarded BEFORE the transient failure on `m-viejo`) stays frozen at
+    # `cursor_inicial` -- never the 30-minutes-later date that would have
+    # pushed the next pass's own overlap window past `m-viejo` for good.
+    assert puntos_de_control == [cursor_inicial]
+
+    # Restart: a second, real pass from exactly what the first one
+    # persisted, against the SAME Finanzas simulator -- `m-viejo` no longer
+    # 503s (`fallo_ya_forzado` already flipped), and `m-nuevo` is already in
+    # `almacenados` from pass 1.
+    cliente_zoho_2 = ZohoMailClient(
+        "token-falso", servidor_cuentas="https://accounts.zoho.eu", transport=httpx.MockTransport(transporte_zoho)
+    )
+    cliente_finanzas_2 = _cliente_finanzas(tmp_path, finanzas_real_simulada)
+
+    resultado_2 = ejecutar_pasada(
+        proveedor=cliente_zoho_2,
+        cliente_finanzas=cliente_finanzas_2,
+        reglas=_reglas(),
+        cursor_inicial=puntos_de_control[-1],
+    )
+    cliente_zoho_2.cerrar()
+
+    # `m-viejo` is reachable and genuinely forwarded; `m-nuevo` is re-scanned
+    # by the same overlap mechanism that always re-scans a pass's own start
+    # boundary, and Finanzas' own idempotency on `id_externo` reports it as
+    # `duplicated`, never a second real forward -- no message forwarded
+    # twice, none forwarded never.
+    assert resultado_2.contadores.reenviados == 1
+    assert resultado_2.contadores.duplicados == 1
+
+
 def test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_de_finanzas(
     tmp_path,
 ) -> None:
