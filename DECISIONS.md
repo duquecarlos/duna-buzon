@@ -7927,3 +7927,158 @@ and silently repeating it forever.
    several prior slices have now hit.
 10. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
     worker cannot run -- explicitly excluded by this dispatch's own spec, not attempted.
+
+## BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- `carpetas`/`carpetas-graph` report the folders they do NOT read too (2026-12-04)
+
+### Why
+
+On 4 Dec the desk checked whether duna-zoho's week of `silencio_info` meant a stuck source.
+`duna-deploy-buzon carpetas duna-zoho` showed every folder it reads at `nuevos=0` (INBOX, Notification,
+Newsletter...). But for the folders it does NOT read (Drafts, Sent, Spam, Trash) it printed no
+MESSAGES/UIDNEXT at all, so nobody could tell whether bank or customer mail was piling up in Spam, a place
+this connector was never going to look. `comando_carpetas` (`BUZON-CARPETAS-CONTEO-1`) counted only the
+folders a source would read. Approved as a read-only operator diagnostic, reversible, tested, with its
+printed text operator-facing -- merge on green rather than stop for approval (`ORCH-CARLOS-DELEGATES-
+TIER-1-1`).
+
+### What changed
+
+`cliente_imap.py` gains `_carpeta_es_spam(banderas, nombre)`: the same flag-first, name-fallback-only-
+when-no-OTHER-known-SPECIAL-USE-attribute rule `_carpeta_excluida` already applies, narrowed to Junk/Spam
+only (`\Junk`, or the name fallback "Junk"/"Junk E-mail"/"Junk Email"/"Spam") -- a `\Trash`-flagged folder
+named "Spam" is never mistaken for Junk. `ClienteImap.diagnosticar_carpeta_no_leida(nombre, banderas, *,
+desde_7_dias)` is `diagnosticar_carpeta`'s own twin for a folder this source would NOT read: the same
+read-only EXAMINE, reporting MESSAGES and UIDNEXT only -- never UIDVALIDITY or a watermark, since this
+source has no cursor at all for a folder it has never synced and never will. A folder whose own EXAMINE
+the server refuses raises `ClienteImapErrorTransitorio`, exactly like `diagnosticar_carpeta` already does.
+For a Junk/Spam folder, it also calls the new `_contar_desde_fecha(desde)` (`UID SEARCH SINCE`, counts
+only, never a FETCH) to report `ultimos_7_dias`; THAT count's own failure never kills the folder's line --
+MESSAGES/UIDNEXT are still good -- it is carried instead as `ultimos_7_dias_error`, read by the caller,
+never a guessed count in its place.
+
+`comando_carpetas` (`cli.py`) now calls the new method for every folder `listar_carpetas_con_estado`
+marks `leida=no`, computing `desde_7_dias` once from `_ahora() - timedelta(days=7)` (the module's own
+existing clock seam, so a test can pin it). Prints `mensajes=<n> uidnext=<n>`, then, for a Junk/Spam
+folder, either `ultimos_7_dias=<n>` or `ultimos_7_dias=desconocido error=imap <razon>` -- never silently
+omitted. An EXAMINE failure on an unread folder prints `error=imap <razon>` on that folder's own line, same
+as the already-read branch, and the listing continues to the next folder (`BUZON-IMAP-MENSAJE-AISLADO-1`'s
+own "one broken folder never blocks the rest" principle, now shared by both branches).
+
+`graph.py`'s `CarpetaGraph` gains `total_junk: int | None = None`. `GraphClient.listar_carpetas` widens
+its own `$select` on the EXISTING `junkemail` well-known-name probe from `"id"` to `"id,totalItemCount"`
+-- no extra call -- and carries that count on the matching row as `total_junk`, `None` on every other row
+and on Junk Email itself when this mailbox has none. `comando_carpetas_graph` prints `total_junk=<n>` on
+that one row when present.
+
+No change to `Contadores`, to any wire field's shape, to `listar_mensajes` on either provider (this
+diagnostic is never called from the sync path), or to any existing counter's name or meaning.
+
+### Tests
+
+`tests/test_cliente_imap.py`, six new: `test_diagnosticar_carpeta_no_leida_reporta_mensajes_y_uidnext`
+(a non-spam excluded folder, no SEARCH ever issued); `test_diagnosticar_carpeta_no_leida_cuenta_llegados_
+en_spam_por_bandera` (`\Junk`-flagged, three messages, two within 7 days); `test_diagnosticar_carpeta_no_
+leida_detecta_spam_por_nombre_sin_bandera` (name fallback, "Junk Email", no flag at all);
+`test_diagnosticar_carpeta_no_leida_otro_special_use_nunca_es_spam_por_nombre` (a folder named "Spam" but
+flagged `\Archive` is never treated as Junk -- the server already answered); `test_diagnosticar_carpeta_
+no_leida_examine_fallido_propaga_error` (EXAMINE refused -> `ClienteImapErrorTransitorio` raised, not
+swallowed); `test_diagnosticar_carpeta_no_leida_busqueda_since_fallida_no_adivina` (SEARCH SINCE refused
+-> `ultimos_7_dias is None` and `ultimos_7_dias_error is not None`, while `mensajes`/`es_spam` are still
+reported). The fake server (`_ServidorImapFalso`) gains `busqueda_since_falla_en`, the same shape as the
+existing `carpetas_examine_falla`/`uids_fetch_falla`, to make the last test possible.
+
+`tests/test_cli.py`: renamed `test_comando_carpetas_excluida_no_imprime_conteos` to `test_comando_
+carpetas_excluida_tambien_imprime_mensajes_y_uidnext` and rewrote its own assertions for the new behaviour
+(an excluded folder IS now EXAMINEd, and its MESSAGES/UIDNEXT are printed) -- the old assertion that Trash
+was NEVER EXAMINEd by this command was exactly what this slice changes, and would otherwise have become a
+false failure for a reason that has nothing to do with a regression; `listar_mensajes`'s own separate
+"never EXAMINEs an excluded folder during a live pass" tests in `test_cliente_imap.py` are untouched and
+still green, since the sync path itself is unchanged. Three new: `test_comando_carpetas_spam_no_leida_
+imprime_llegados_7_dias` (end to end through `comando_carpetas`, `_ahora` pinned); `test_comando_carpetas_
+examine_fallido_en_no_leida_imprime_error_y_continua` (one broken unread folder's own error line, the
+other folder's full report still printed); `test_comando_carpetas_graph_junk_email_imprime_total_junk`.
+
+`tests/test_graph.py`, two new: `test_listar_carpetas_junk_email_lleva_total_junk` (the count is carried
+on the right row, never on an unrelated one, and the probe is still exactly one GET);
+`test_listar_carpetas_sin_junk_email_total_junk_es_none` (a mailbox with no Junk Email folder at all).
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1113 tests collected in 4.63s
+
+Run once, on this same final tree:
+
+    uv run pytest -q
+    1102 passed, 11 skipped in 244.66s (0:04:04)
+
+1102 + 11 = 1113, matching the collected count exactly. Reconciled against this slice's own base (`main`
+at `b6d7589451efdbd62b462c11a6d93fa1c963a019` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own entry
+recorded 1091 passed + 11 skipped = 1102 collected): 1113 - 1102 = 11 new collected and 1102 - 1091 = 11
+new passed, matching the 11 net-new `def test_` functions exactly (6 + 3 + 2, the one renamed test
+carrying its assertion forward rather than adding to the count) -- no drift, 0 new skips, nothing
+pre-existing broke.
+
+### Tree identity
+
+Slice commit `049ffbe6ffa07333f27512a629a627e5e7ec95d0` on `feat/buzon-carpetas-conteo-no-leidas-1`,
+branched from `main` at `b6d7589451efdbd62b462c11a6d93fa1c963a019` (confirmed: `git merge-base
+feat/buzon-carpetas-conteo-no-leidas-1 main` equalled `main`'s own HEAD exactly before the merge, so the
+branch carried no other change). Merged `--no-ff` into `main` as
+`4626ee711db498caeebe180fb406c7f68b7d942e`; `git rev-parse HEAD^{tree}` on both the slice branch and the
+merge commit equal `587d02cb0ae84823f9914f729184ecbc2dcecf71` exactly (`git diff HEAD
+feat/buzon-carpetas-conteo-no-leidas-1 --stat` against the merge commit is empty) -- proven tree-identical,
+so the gate above carries forward without re-running it a second time for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and nothing on disk changed shape:
+`CarpetaGraph` gained one new, optional, default-`None` field, the same category prior additions to this
+exact dataclass already were. No cross-repo contract or DTO change -- Finanzas' own wire
+(`finanzas.py`, `limites.py`) is untouched, and `graph.GraphClient`/`cliente_imap.ClienteImap`'s own public
+surface used by `sincronizar.py` (`listar_mensajes`, every counter) kept its exact signature and return
+shape; the two new methods and the one new field are additive and read only by this slice's own CLI
+commands. Customer-facing bytes: this repository has no product, no UI, and no customer or operator other
+than Carlos acting as this system's own administrator -- `carpetas`/`carpetas-graph` are read-only operator
+diagnostics, the same category `BUZON-CARPETAS-CONTEO-1` already established, never a product surface a
+customer, operator-app or owner-app user reads inside a Duna product. This dispatch's own approval reason
+named this directly ("its printed text is operator-facing, approved here, so merge rather than stop
+AWAITING_APPROVAL"), so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, traced a week of `silencio_info` on duna-zoho down to `carpetas`'s own blind
+spot: it answered "is a READ folder stuck" but had nothing to say about a folder this source was never
+going to read at all, which is exactly where a bank or customer email could be silently piling up. This
+slice closes that blind spot for both providers: `carpetas <id>` now EXAMINEs every unread folder too
+(MESSAGES/UIDNEXT, plus a 7-day arrival count for Junk/Spam specifically, never guessed when the server's
+own SEARCH refuses), and `carpetas-graph <id>` reports the Microsoft twin (`total_junk`) off a GET it
+already issues, at no extra cost.
+
+### Open follow-ups, ranked
+
+1. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` -- the Graph side reports Junk Email's own
+   `totalItemCount` (a running total), never a 7-day arrival count the way the IMAP side does: Graph's
+   `/me/mailFolders/{id}/messages` could filter by `receivedDateTime` the same way `_listar_mensajes_de`
+   already does for the sync path, but that is a SECOND call this probe does not make today, unlike the
+   IMAP SEARCH which reuses a connection already open. Not built: this dispatch's own spec only asked for
+   `totalItemCount` "if the existing client already reaches it", and a running total already answers "is
+   anything piling up here" well enough to triage a `silencio_info` report; a time-boxed count is a
+   refinement, not the gap this slice was asked to close.
+2. The Gmail and Zoho providers (`gmail.py`, `zoho.py`) have no `carpetas`-style operator diagnostic at
+   all, read or unread -- `BUZON-CARPETAS-CONTEO-1` and this slice both only ever covered imap and
+   microsoft. Not built: outside this dispatch's own spec, and neither provider's own module docstring
+   names an open follow-up for one yet.
+3. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   RULING for whoever owns `deploy/` next, untouched by this slice.
+4. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   design widening across two providers' own retry code, not attempted here.
+5. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): an
+   efficiency gain across all four providers, not a defect, untouched by this slice.
+6. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
+   own diff does not touch.
