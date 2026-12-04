@@ -937,6 +937,30 @@ live mailbox, per this slice's own scope. Graph's `itemAttachment` expand path s
 real mailbox; its safe-failure design above means a wrong assumption there degrades to "not recognised,"
 never a stop, so the risk is bounded to missing a real match, not breaking one.
 
+### Zoho gets the quoted-block match too (BUZON-ZOHO-REMITENTE-ORIGINAL-1)
+
+The follow-up the section above named (and DECISIONS.md's own "Open follow-ups" #2): `ZohoMailClient`'s
+own shape was "never verified against this mechanism." Checked here, against the real client (not a
+stub): `ZohoMailClient` already satisfies `proveedor.Proveedor` structurally -- `obtener_mensaje_completo`
+is its own `GET .../content` call -- so `sincronizar._candidato_por_remitente_original`, the SAME generic
+function Graph/Gmail/IMAP already use, was already running for a Zoho source every time this connector
+calls `sincronizar.ejecutar_pasada` for one, unchanged since `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`
+landed. This was a gap in test coverage, never in code: nothing in `zoho.py` needed to change.
+`tests/test_sincronizar_remitente_original.py` gained a Zoho section, built against a real `ZohoMailClient`
+and `httpx.MockTransport` exactly like the Graph/Gmail/IMAP sections beside it, proving: a forward with a
+quoted "From: ... Subject: ..." block matches on the bank's own address inside it (`coincididos_por_
+remitente_original`); an ordinary (non-forward) message never even reaches `.../content`; a forward of a
+non-bank sender still ends up `omitidos_por_reglas`, exactly like every other reader's own fallback.
+
+The ONE tier that genuinely does not reach Zoho is the nested `message/rfc822` "forward as attachment"
+shape (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, above): `sincronizar._candidato_por_mensaje_anidado`
+reaches `obtener_adjunto_crudo` through `getattr`, and `ZohoMailClient` has no such method -- Zoho's own
+`attachmentinfo` rows (`attachmentId`/`attachmentName`/`attachmentSize`/`isInline`) carry no content-type
+field to even recognise the shape from in the first place, the same gap the section above's own table
+already names for why this needed a provider-specific peek per reader. That tier declines for Zoho exactly
+as it would for any provider with no such method -- `getattr(..., None)` returning `None`, never a crash,
+never attempted -- and stays a named follow-up, never built here.
+
 ### Recovering from a long outage: what a first pass after a multi-day gap actually does (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F)
 
 A fresh census, prompted by `hotmail-carlos` sitting auth-stopped for days: does a first pass after a long
@@ -1347,9 +1371,10 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
     earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
     own diff does not touch.
-11. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
-    FUENTES-ORDINARIAS-1`'s own fix either: its own tests were never part of that slice's `touches:` scope,
-    which named Graph/IMAP/Gmail only.
+11. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- **Closed:** was a test-coverage gap, not a code one -- see "Zoho
+    gets the quoted-block match too" above. The nested `message/rfc822` tier still does not reach Zoho
+    (`ZohoMailClient` has no `obtener_adjunto_crudo`), same as `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`
+    above, and stays a named follow-up.
 13. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
     `cliente_imap.py`'s own BODYSTRUCTURE parsing has no RFC 2231 filename-continuation decoding -- a
     cosmetic, name-only gap.
