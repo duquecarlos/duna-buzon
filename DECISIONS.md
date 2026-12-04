@@ -10258,3 +10258,175 @@ shaped gap as its own, narrower follow-up rather than forcing it into the same f
    storage-sanitisation question, respectively.
 10. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
     slice).
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-K -- `cripto.escribir_archivo_sensible` now writes atomically, closing the one remaining truncate-in-place state file (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov: "please keep everything moving ... don't let anyone to get caught, and put
+work in every queue." This slice's own spec asked for a FRESH lens, never a pick from the shipped list: THE
+HOST RUNTIME -- the systemd timer firing every 10 minutes, and what a kill mid-pass (`TimeoutStartSec`, the
+OOM killer, a crash, a power loss) actually does to the state this connector keeps on disk. "The failure
+that matters is silent corruption of a cursor or a state file" (the spec's own words).
+
+### Starting state
+
+Base `main` at `268966040843fc12b8082440ebe6f64ee8122c60` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`'s own
+ledger entry commit). Clean tree, confirmed before writing anything (`git status --porcelain` empty).
+
+### Investigation, by surface
+
+| Surface censused | Found |
+|---|---|
+| Two passes overlapping (a lock?) | `duna-buzon.service` is `Type=oneshot`, started only by `duna-buzon.timer`'s own `OnCalendar=*:0/10` -- systemd does not start a second instance of a unit still active, so the timer itself cannot produce two concurrent passes of the same source. Already named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census (README.md:7809 at the time). No mismatch. |
+| A pass longer than `TimeoutStartSec` | `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=` -- still the known, unbuilt `BUZON-TIMER-TIMEOUTSTARTSEC-1`, a RULING for whoever owns `deploy/` next (how long is long enough for a mailbox this size), repeated unchanged across five prior ledger entries (B, D, H, I, J). Not re-attempted here: a quantity only Carlos can set, not a mechanism this slice can build without guessing it. |
+| A full disk or an unwritable state directory -- does it fail loudly, or corrupt the cursor? | Traced every writer under `$BUZON_DATOS`. `cursor.guardar_cursor`/`guardar_cursor_proveedor` (`cursor.py`), `historial.agregar_pasada`/`guardar_ultimo_exito`/`acumular_total_diario` (`historial.py`), and `fuentes.guardar_fuente`/`guardar_fuente_atomico` (`fuentes.py`) already write via a temp file in the same directory plus `os.replace`, with `except BaseException: os.remove(temporal); raise` -- a crash mid-write leaves the PREVIOUS file intact, never a truncated one (confirmed by reading each module directly, not from the ledger's own past description of them). But `auth._guardar_cache_si_cambio` (`cache.bin`), `credencial_imap`'s own save (`credencial.bin`), `alerta.marcar_auth_fallando`/`marcar_ultimo_visto`/`marcar_primera_pasada`/`marcar_carpetas_actual`/`marcar_carpetas_base` (`alerta.py`'s five markers), and five call sites in `cli.py` writing `estado.json` all go through `cripto.escribir_archivo_sensible`: `os.open(..., O_TRUNC)`, write, done -- no temp file, no rename. A kill mid-write there leaves the file truncated. **Found and fixed below.** |
+| Clock skew | `cli._ahora()` is the one clock every pass reads, used for `total_diario.json`'s own UTC calendar date and the auth/silence alert thresholds (`BUZON_ALERTA_AUTH_HORAS`/`BUZON_ALERTA_SILENCIO_HORAS`). A skewed host clock could misfile a day's own total under the wrong date, or misjudge how long an alert threshold has run -- but nothing in this codebase, or reasonably buildable in it, corrects a host's own clock; outside what a code change here can fix. |
+| Log volume and rotation | `duna-buzon.service` has no `Restart=` and prints `registro.linea_resumen`'s own one-line-per-pass summary (invariant 2: counts only). The systemd journal, not this repository, owns rotation. No code-level lever here. |
+| The unit's hardening (`ProtectSystem`, `NoNewPrivileges`, `ReadWritePaths`) | `deploy/systemd/duna-buzon.service` (read directly) sets `Type=oneshot`, `User=duna`, two `EnvironmentFile=` lines and `ExecStart=` -- nothing else. Already not root, but none of `NoNewPrivileges=`/`ProtectSystem=`/`ProtectHome=`/`ReadWritePaths=` is set: a real defense-in-depth gap, smaller and less urgent than the write-corruption gap above (the systemd overlap protection and the atomic-write fix both bound the DAMAGE a bug or a kill can do; this hardening item bounds what a COMPROMISED process could reach, a different and lower-probability risk). Named as a new follow-up below, not built here -- outside this slice's own budget alongside the TimeoutStartSec RULING. |
+
+**The one real, buildable defect this census found.** Traced `alerta.py`'s own five markers against their
+call sites in `cli.py`: `alerta.marcar_primera_pasada` is called from `cli._ejecutar_una_fuente` (`cli.py:
+660`) as the FIRST line of EVERY pass this connector runs, for EVERY source -- before the token/credential
+is even read, before rules are loaded, before anything else. It calls `alerta.cargar_primera_pasada_en`
+first (`alerta.py:138-145`), which does a RAW `json.loads(ruta.read_text(...))` with no `try`/`except`
+anywhere in the module, and is not wrapped by any `except` in `_ejecutar_una_fuente` either -- only
+`comando_sincronizar`'s own generic per-source catchall (`BUZON-CLI-PER-SOURCE-CATCHALL-1`, `cli.py:1339`)
+catches it, logs `error inesperado=...`, and moves on to the next source. A kill mid-write to
+`primera_pasada.json` during ANY earlier pass -- from the already-known `TimeoutStartSec` kill, the OOM
+killer, or a host crash -- leaves it truncated; the json parse of a truncated file raises
+`json.JSONDecodeError`, uncaught, on the very first line of that source's NEXT pass, and every pass after
+it, forever: no token is ever requested, no cursor is ever read, no mail is ever forwarded for that source
+again, until an operator manually finds and deletes the file. `alerta.json`/`visto.json`/`carpetas_actual.
+json`/`carpetas_base.json` share the identical unwrapped-`json.loads` shape (confirmed by reading all five
+functions directly), each one a standing, self-perpetuating single-source outage from one bad kill.
+`cache.bin`/`credencial.bin` corrupting the same way is caught more gracefully today
+(`cripto.ClaveInvalidaError`, an explicit `except` in `_ejecutar_una_fuente` at `cli.py:682`) but still
+forces an unneeded `entrar`/app-password-regeneration cycle for an account whose real credential was fine.
+`estado.json` is read back as plain TEXT (`cli.py:1457-1458`, `.read_text().strip()`, never parsed), so its
+own corruption is merely cosmetic and self-heals on the next successful pass -- confirmed by reading that
+call site directly, not assumed from the shared write path alone.
+
+This is the exact class of bug `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D`'s own census already fixed once,
+for `cursor.json`/`cursor_proveedor.json` (before that slice, `cursor.guardar_cursor` used this SAME
+truncate-in-place `cripto.escribir_archivo_sensible` path) -- but that census and the one before it
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D`'s own "Token/app-password stores" row) only ever checked these
+files' MODE (0600), never whether the WRITE itself survives an interruption; no prior entry's census
+actually traced `cripto.escribir_archivo_sensible`'s own body against this failure mode for the files that
+still go through it. A genuinely new finding, not a known item re-confirmed.
+
+### What changed
+
+`src/duna_buzon/cripto.py` -- `escribir_archivo_sensible` now writes via `tempfile.mkstemp` in the SAME
+directory as `ruta` (mode 0600 from `mkstemp`'s own default, reinforced with an explicit `os.chmod` on
+POSIX for the same reason `cursor.py`/`historial.py` already do), then `os.replace(temporal, ruta)`; on any
+exception, the temp file is removed (`contextlib.suppress(OSError)`) before re-raising -- the exact
+`tempfile.mkstemp` + `os.fdopen` + `os.replace` + `except BaseException: remove; raise` pattern `cursor.py`'s
+`_escribir_json_atomico` and `historial.py`'s `_escribir_atomico_bytes` already use, now shared by this
+primitive instead of being reimplemented a third time. Every caller -- `auth.py`'s `cache.bin`,
+`credencial_imap.py`'s `credencial.bin`, `alerta.py`'s five markers, `cli.py`'s `estado.json` (five call
+sites) -- gets the guarantee for free, with NO change to its own code: the bytes written, the file's final
+mode (0600), and the directory it lands in are all unchanged. The function's signature, its callers, and
+every existing test asserting its CURRENT behaviour (mode 0600, content round-trips, `os.open` called
+exactly once with mode `0o600`) are untouched and still pass unmodified, because `tempfile.mkstemp` itself
+calls `os.open(file, flags, 0o600)` internally -- the same single call, the same mode, the instrumented test
+(`test_archivo_sensible_nunca_tiene_una_ventana_con_modo_amplio`) still sees exactly `[0o600]`.
+
+`README.md` gains one new section (between the provider-retry census and the final ranked follow-up list)
+documenting this census's own table and the fix, and the ranked follow-up list gains
+`BUZON-SYSTEMD-ENDURECIMIENTO-1` (new, position 2) for the unit-hardening gap this census found but did not
+build.
+
+### What was NOT built
+
+- **`BUZON-TIMER-TIMEOUTSTARTSEC-1`** -- still not built: a RULING for whoever owns `deploy/` next (how
+  long is long enough for a mailbox this size), unchanged by this slice.
+- **`BUZON-SYSTEMD-ENDURECIMIENTO-1`** (new, named here) -- `NoNewPrivileges=`/`ProtectSystem=`/
+  `ProtectHome=`/`ReadWritePaths=` on `deploy/systemd/duna-buzon.service`: a defense-in-depth gap, not a
+  defect this census found evidence of being exploited, smaller and less urgent than the write-corruption
+  fix above. Not attempted this slice.
+- A batching/retry redesign of `_ejecutar_una_fuente`'s own early reads (reordering so `marcar_primera_
+  pasada` runs AFTER the token is obtained, say) was considered and rejected: it would change WHEN a
+  `primera_pasada_en` marker is set relative to an auth failure, a behaviour change to what `_estado_
+  silencio`'s own fallback measures, not a pure crash-safety fix -- out of this slice's own NOT-ALLOWED
+  scope (no new outward-facing behaviour) for a smaller win than fixing the write primitive itself.
+
+### Tests, measured
+
+3 new `def test_` (`git diff main~1 main -- tests/ | grep -c '^+def test_'`, confirmed against the actual
+diff), all in `tests/test_cripto.py`: `test_archivo_sensible_no_deja_archivo_tmp` (no leftover `.tmp` after
+a normal write), `test_archivo_sensible_sobrescribe_sin_dejar_tmp` (overwriting works, no leftover `.tmp`),
+and `test_archivo_sensible_una_escritura_interrumpida_deja_el_archivo_anterior_intacto` (monkeypatches
+`cripto.os.replace` to raise mid-write and asserts the PREVIOUS content is still readable afterwards and no
+`.tmp` file survives) -- the exact property this slice exists to prove, mirroring `test_cursor.py`'s own
+`test_guardar_cursor_una_escritura_interrumpida_deja_el_cursor_anterior_intacto` test shape exactly. Every
+pre-existing test in `tests/test_cripto.py`, `tests/test_auth.py`, `tests/test_credencial_imap.py`, and
+`tests/test_alerta.py` passes unchanged -- confirmed by running each file directly before the full gate.
+
+### Gate, measured
+
+`uv run pytest` on this slice's own final tree (merge commit `92b2c69ee4435e3c34ad604fe71756d1f3741bf4`,
+tree `432341d17d7ee111ddf8b7e6717dc941a0a43560` -- identical to the branch tip's own tree, `git diff`
+between them printed nothing): **1197 passed, 21 skipped, 0 failed**, wall time 306.31s. The 21 skips are
+the same `no_es_windows`-guarded permission-mode tests every run on this Windows host skips, with a reason
+(chmod is a meaningless no-op there) -- unrelated to this slice's own diff.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-k` tip `0f6bb5ef29a92cae4bd0e24513c7dac4449bb82b`, tree
+`432341d17d7ee111ddf8b7e6717dc941a0a43560`. Merge commit `92b2c69ee4435e3c34ad604fe71756d1f3741bf4`, tree
+`432341d17d7ee111ddf8b7e6717dc941a0a43560` -- identical, and `git diff` between the branch tip and `HEAD`
+(excluding this ledger entry itself) printed nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own SHAPE changed: every
+file `cripto.escribir_archivo_sensible` writes carries the exact same bytes, the exact same mode (0600),
+in the exact same location as before this slice; only HOW the write reaches disk changed. No cross-repo
+contract or DTO change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched (confirmed: `git diff
+main --stat` lists only `README.md`, `src/duna_buzon/cripto.py`, `tests/test_cripto.py`); the wire to
+Finanzas and to Cuenta Duna is neither read nor modified by this diff. No customer-facing bytes -- this
+repository has no product, no UI and no customer or operator other than Carlos acting as this system's own
+administrator; the new `README.md` section is operator documentation, the same category every other
+paragraph in that file already is. All three conditions clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`), with a
+FRESH lens for this repository: the host runtime itself. This slice censused every surface the spec named,
+confirmed four of six as already closed or outside what code can fix, found the one remaining
+truncate-in-place state-file writer, and closed it for every file that shared it -- not only the one
+(`primera_pasada.json`) whose own failure mode is severe enough to disable a source permanently.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): the
+   systemd `TimeoutStartSec=` RULING for whoever owns `deploy/` next.
+2. `BUZON-SYSTEMD-ENDURECIMIENTO-1` (new, named here): `deploy/systemd/duna-buzon.service` sets no
+   `NoNewPrivileges=`/`ProtectSystem=`/`ProtectHome=`/`ReadWritePaths=` -- a defense-in-depth gap, not
+   built this slice.
+3. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (named by `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`,
+   unchanged): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source.
+4. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
+   folding the unread-backlog count into `status` automatically, a cadence/opt-in design question.
+5. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`, unchanged):
+   IMAP has no HTTP status/`Retry-After` concept to retry against, so it did not get that slice's own fix.
+6. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
+   a RULING if Carlos wants Zoho's own `messageId` fallback given the same content-hash treatment as the
+   other three providers.
+7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half /
+   `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` /
+   `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (all named by earlier
+   entries, unchanged): cross-repo, untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps
+   this slice's own diff does not touch.
+8. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+   unchanged): no live "catching up: N of M" signal for a long-running pass.
+9. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+   unchanged): Zoho's own inline-attachment-always-dropped gap.
+10. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (both named by
+    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged): a cosmetic name-only gap and a cross-repo
+    storage-sanitisation question, respectively.
+11. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+    slice).
