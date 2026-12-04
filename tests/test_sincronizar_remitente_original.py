@@ -7,6 +7,23 @@ section per provider (Graph, Gmail, IMAP) -- the four fixtures `touches`
 asked for: a forwarded bank email matched by the bank rule; a non-forward
 unchanged (no extra fetch at all); a forward of a non-bank email still
 skipped; a malformed forward skipped and counted, never a crash.
+
+BUZON-ZOHO-REMITENTE-ORIGINAL-1 -- the Zoho section below proves what was
+only ever a documented gap in test coverage, never a code gap:
+`ZohoMailClient` already satisfies `proveedor.Proveedor` structurally (`GET
+.../content` is its own `obtener_mensaje_completo`), so `sincronizar.
+_candidato_por_remitente_original` -- the SAME generic function, never a
+second parser -- already runs for a Zoho source exactly as it does for
+Graph/Gmail/IMAP; this was simply never exercised against a real
+`ZohoMailClient` before this slice (`BUZON-REMITENTE-ORIGINAL-FUENTES-
+ORDINARIAS-1`'s own ledger entry, "Open follow-ups" #2). The one tier that
+genuinely does NOT apply to Zoho is the nested `message/rfc822` "forward as
+attachment" shape (`_candidato_por_mensaje_anidado`): `ZohoMailClient` has no
+`obtener_adjunto_crudo` method at all (Zoho's own `attachmentinfo` rows carry
+no content-type field to even recognise the shape from), so that tier's own
+`getattr(proveedor, "obtener_adjunto_crudo", None)` is `None` for Zoho and it
+declines immediately, every time -- never attempted, never a crash; the
+quoted-body-block tier below is the one Zoho actually gets.
 """
 
 from __future__ import annotations
@@ -24,6 +41,7 @@ from duna_buzon.gmail import GmailClient
 from duna_buzon.graph import GraphClient
 from duna_buzon.reglas import Reglas
 from duna_buzon.sincronizar import ejecutar_pasada
+from duna_buzon.zoho import ZohoMailClient
 
 from .conftest import CLAVE_VALIDA_BASE64
 from .test_cliente_imap import _cliente as _cliente_imap
@@ -497,3 +515,122 @@ def test_gmail_asunto_reenviado_malformado_se_omite_contado_sin_bloquear_la_pasa
     assert resultado.contadores.reenviados == 1
     assert not resultado.detenida_por_error_transitorio
     assert not resultado.detenida_por_autenticacion
+
+
+# ---------------------------------------------------------------------------
+# Zoho -- REST, not IMAP. Body always comes back as HTML (`zoho.py`'s own
+# `MensajeCompleto.es_html` default), same shape as Graph's own section
+# above, so the quoted block below reuses `_BLOQUE_CITADO_HTML`.
+# ---------------------------------------------------------------------------
+
+_ZOHO_ACCOUNT_ID = "acc-1"
+
+
+def _zoho_envoltura(data: object, *, codigo: int = 200) -> dict:
+    return {"status": {"code": codigo, "description": "success"}, "data": data}
+
+
+def _epoch_ms(momento: datetime.datetime) -> str:
+    return str(int(momento.timestamp() * 1000))
+
+
+def _transporte_zoho_reenvio(
+    *, remitente_exterior: str, asunto_exterior: str, cuerpo_html: str, id_mensaje: str = "m1"
+) -> tuple[httpx.MockTransport, list[str]]:
+    llamadas_de_cuerpo: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/accounts":
+            return httpx.Response(200, json=_zoho_envoltura([{"accountId": _ZOHO_ACCOUNT_ID}]))
+        if path.endswith("/messages/view"):
+            return httpx.Response(
+                200,
+                json=_zoho_envoltura(
+                    [
+                        {
+                            "messageId": id_mensaje,
+                            "folderId": "f1",
+                            "receivedTime": _epoch_ms(datetime.datetime(2026, 3, 1, 10, tzinfo=datetime.UTC)),
+                            "subject": asunto_exterior,
+                            "sender": "Quien sea",
+                            "fromAddress": remitente_exterior,
+                            "hasAttachment": "0",
+                        }
+                    ]
+                ),
+            )
+        if path.endswith("/attachmentinfo"):
+            return httpx.Response(200, json=_zoho_envoltura([]))
+        llamadas_de_cuerpo.append(str(request.url))
+        return httpx.Response(200, json=_zoho_envoltura({"content": cuerpo_html}))
+
+    return httpx.MockTransport(handler), llamadas_de_cuerpo
+
+
+def test_zoho_reenvio_manual_coincide_por_remitente_original(tmp_path) -> None:
+    cuerpo = _BLOQUE_CITADO_HTML.format(remitente_original=_REMITENTE_BANCO, asunto_original="Aviso de cargo")
+    transporte, _llamadas = _transporte_zoho_reenvio(
+        remitente_exterior="carlos@gmail.com", asunto_exterior="Fwd: Aviso de cargo", cuerpo_html=cuerpo
+    )
+    cliente_zoho = ZohoMailClient("token", servidor_cuentas="https://accounts.zoho.eu", transport=transporte)
+
+    capturado: dict[str, bytes] = {}
+
+    def finanzas_capturar(request: httpx.Request) -> httpx.Response:
+        capturado["cuerpo"] = request.read()
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_capturar)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_zoho, cliente_finanzas=cliente_finanzas, reglas=_reglas(), cursor_inicial=_CURSOR_INICIAL
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.coincididos_por_remitente_original == 1
+    assert resultado.contadores.omitidos_por_reglas == 0
+    meta_enviada = _meta_json_desde_multipart(capturado["cuerpo"])
+    assert meta_enviada["remitente"] == _REMITENTE_BANCO
+    assert meta_enviada["asunto"] == "Aviso de cargo"
+
+
+def test_zoho_mensaje_no_reenviado_se_omite_sin_leer_el_cuerpo(tmp_path) -> None:
+    """Same guarantee as `test_graph_mensaje_no_reenviado_se_omite_sin_leer_el_cuerpo`:
+    a subject with no forward prefix never reaches `/content` at all."""
+    transporte, llamadas_de_cuerpo = _transporte_zoho_reenvio(
+        remitente_exterior="alguien@otro-dominio.com", asunto_exterior="nada relevante", cuerpo_html="<p>nunca leido</p>"
+    )
+    cliente_zoho = ZohoMailClient("token", servidor_cuentas="https://accounts.zoho.eu", transport=transporte)
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_zoho, cliente_finanzas=cliente_finanzas, reglas=_reglas(), cursor_inicial=_CURSOR_INICIAL
+    )
+
+    assert resultado.contadores.omitidos_por_reglas == 1
+    assert resultado.contadores.coincididos_por_remitente_original == 0
+    assert resultado.contadores.reenviados == 0
+    assert not llamadas_de_cuerpo
+
+
+def test_zoho_reenvio_de_remitente_no_bancario_sigue_omitido(tmp_path) -> None:
+    """The subject looks forwarded (the body IS fetched, once), but the
+    ORIGINAL sender inside it matches no rule either -- the same fallback
+    every other reader already gets: a plain `omitidos_por_reglas` skip,
+    never posted, never a crash."""
+    cuerpo = _BLOQUE_CITADO_HTML.format(remitente_original="un.amigo@gmail.com", asunto_original="mira esto")
+    transporte, llamadas_de_cuerpo = _transporte_zoho_reenvio(
+        remitente_exterior="carlos@gmail.com", asunto_exterior="Fwd: mira esto", cuerpo_html=cuerpo
+    )
+    cliente_zoho = ZohoMailClient("token", servidor_cuentas="https://accounts.zoho.eu", transport=transporte)
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_zoho, cliente_finanzas=cliente_finanzas, reglas=_reglas(), cursor_inicial=_CURSOR_INICIAL
+    )
+
+    assert resultado.contadores.omitidos_por_reglas == 1
+    assert resultado.contadores.coincididos_por_remitente_original == 0
+    assert resultado.contadores.reenviados == 0
+    assert llamadas_de_cuerpo  # the body WAS fetched once
