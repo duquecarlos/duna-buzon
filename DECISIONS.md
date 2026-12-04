@@ -12201,3 +12201,155 @@ UNDER RESTART ... Fix the most valuable real defect with tests, and name the res
    `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1`, `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
    `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, and the nested `message/rfc822` gap for Zoho
    (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open tier).
+
+---
+
+## BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1 -- `carpetas-graph` gets a real 7-day arrival count for Junk Email (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`), asked that every queue keep moving. This
+dispatch's own TAKE FIRST (wiring a counts-only progress callback into `reenvio.ejecutar_pasada_reenvio`)
+was verified against the code, not the sentence, to be ALREADY shipped: `reenvio.py:541,558-570` already
+has the `progreso`/`reloj` parameters and `_tal_vez_progreso()` calls throughout the per-object loop,
+matching the "Shipped, pick none" list's own `BUZON-REENVIO-PROGRESO-OPERADOR-1` (sweep 2026-12-04-O,
+`14f0e37`). This slice's real work is therefore the spec's own point 1-2: census this repository's open
+follow-ups against the code and pick one by value.
+
+The census (`DECISIONS.md`'s own "Open follow-ups, ranked" sections, newest first) found the most recently
+ranked, highest-value item still open and genuinely buildable within this slice's own `touches:` and the
+"no cross-repo contract, no live provider" bounds: `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`, named
+by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1` and re-confirmed open by every entry since. `carpetas-graph <id>`'s
+Junk Email row printed only `total_junk` -- Graph's own `totalItemCount`, a running total -- while
+`carpetas <id>`'s own IMAP twin already prints `ultimos_7_dias`, an actual 7-day ARRIVAL count
+(`cliente_imap.diagnosticar_carpeta_no_leida`). The two numbers answer different questions and were never
+actually comparable, despite both this repository's own README and `graph.py`'s own prior comment
+describing `total_junk` as "the Microsoft twin of the IMAP report's own Junk/Spam 7-day count" -- it never
+was. Other open candidates were set aside: `gmail.py`'s unconfirmed listing order, `BUZON-GRAPH-
+ITEMATTACHMENT-EXPAND-CONFIRMAR-1` and `BUZON-GMAIL-RFC822-SIN-FILENAME-1` all need a real provider account
+this slice has no access to; every `FIN-API-*` item and `BUZON-ALERTA-CONSOLE-LINE-1` are cross-repo;
+`BUZON-IMAP-FILENAME-RFC2231-1` is cosmetic (bytes are never lost); `BUZON-STATUS-BACKLOG-AUTOMATICO-1` is
+a cadence/design question, not a defect; the nested Zoho `message/rfc822` gap was already judged, in the
+immediately prior entry, bigger than this slice's own budget.
+
+### What this slice built
+
+`graph.GraphClient.listar_carpetas` gains an optional `desde_7_dias: datetime.datetime | None = None`
+parameter. `None` (the default, and every call before this slice) skips the new work entirely -- today's
+behaviour, byte for byte, proven by `test_listar_carpetas_sin_desde_7_dias_no_hace_llamada_extra`. When
+given, the Junk Email probe (the same single GET that already reads `totalItemCount`) also calls a new
+`_contar_mensajes_desde(id_carpeta, desde)`: one paginated GET against
+`/me/mailFolders/{id}/messages?$filter=receivedDateTime ge ...&$select=id&$top=50`, following
+`@odata.nextLink` to exhaustion and counting rows -- the EXACT request shape `_listar_mensajes_de` already
+proves against a real mailbox (same `$filter` format via the existing `_formato_fecha_filtro`, same
+pagination), never a new, unconfirmed `$count` query this repository has no live Graph account to verify
+(Graph's own advanced-query `$count` support on a folder-scoped collection is documented to need a
+`ConsistencyLevel: eventual` header in some cases -- guessing that shape, untested, would only trade one
+unconfirmed follow-up for another). The result is carried as two new `CarpetaGraph` fields,
+`ultimos_7_dias`/`ultimos_7_dias_error`, mirroring the exact split
+`cliente_imap.DiagnosticoCarpetaNoLeida` already has: the count's own failure (a transient Graph error on
+this second, independent call) never drops `total_junk` or any other field on that row --
+`ultimos_7_dias_error` carries `GraphError.motivo` instead, proven directly by
+`test_listar_carpetas_7_dias_falla_sin_perder_total_junk_ni_mensajes` (a 503 on `/messages`, retried and
+exhausted, still leaves `total_junk == 9`).
+
+`cli.py`'s `comando_carpetas_graph` now computes `desde_7_dias = _ahora() - datetime.timedelta(days=7)`
+(the identical expression `comando_carpetas`'s own IMAP path already uses) and passes it to
+`listar_carpetas`, printing `ultimos_7_dias=<n>` when the count succeeded or
+`ultimos_7_dias=desconocido error=<motivo>` when it did not -- the same two-branch shape
+`comando_carpetas`'s own Junk/Spam line already prints for IMAP. Never prints message content; this is one
+more counts-only GET, like every other call this client makes.
+
+`README.md`'s "Telling apart no mail from mail piling up somewhere we never look" section and the
+`carpetas-graph` command description are both corrected to no longer claim `total_junk` already was the
+IMAP side's own twin, and to describe the real `ultimos_7_dias` this slice adds; the intro paragraph gains
+one sentence naming the fix; the ranked follow-up list's own item 8 is split and marked closed for the
+Graph-7-days half, leaving the separate Gmail-and-Zoho `carpetas` gap open exactly as before.
+
+### Tests, measured
+
+5 new `def test_` (`git diff main~1..main -- tests/ | grep -c "^+def test_"`), none parametrized:
+
+`tests/test_graph.py`, 4 new:
+1. `test_listar_carpetas_sin_desde_7_dias_no_hace_llamada_extra` -- no `desde_7_dias` means zero calls to
+   any `/messages` path; `ultimos_7_dias`/`_error` both `None`.
+2. `test_listar_carpetas_con_desde_7_dias_cuenta_mensajes_de_junk` -- one page of 2 messages; asserts the
+   exact `$filter`/`$select`/`$top` sent, `ultimos_7_dias == 2`, `total_junk` unaffected, and that an
+   unrelated (non-Junk) row never carries the count.
+3. `test_listar_carpetas_cuenta_pagina_hasta_agotar_nextlink` -- two pages (2 then 1 message) behind
+   `@odata.nextLink`; `ultimos_7_dias == 3`, both pages actually consumed (`not paginas`).
+4. `test_listar_carpetas_7_dias_falla_sin_perder_total_junk_ni_mensajes` -- a persistent 503 on
+   `/messages` (retried per `_get`'s own budget, `dormir=lambda s: None` so the test does not really
+   sleep); `total_junk == 9` survives, `ultimos_7_dias is None`, `ultimos_7_dias_error ==
+   "graph carpetas http=503"`.
+
+`tests/test_cli.py`, 1 new, plus one existing test extended:
+5. `test_comando_carpetas_graph_junk_email_7_dias_falla_imprime_error` -- a 503 on `/messages` prints
+   `... ultimos_7_dias=desconocido error=graph carpetas http=503` on the Junk Email line, and the error
+   string is asserted to never double its own "graph" prefix (`GraphError.motivo` already carries it).
+   `test_comando_carpetas_graph_junk_email_imprime_total_junk` (pre-existing) gained a `/messages` branch
+   returning one message and now asserts the full line including `ultimos_7_dias=1`.
+
+Every pre-existing test in both files stayed green. Collected and run on the final (merged) tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1323 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate_result_carpetas_graph_7dias.xml
+    1301 passed, 22 skipped in 300.49s (0:05:00)
+
+Reconciled against the prior floor (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`'s own measured 1318
+collected / 1296 passed / 22 skipped, this slice's own branch point, confirmed by `git rev-parse main`
+before branching): 1323 - 1318 = 5 new collected, 1301 - 1296 = 5 new passed, 22 - 22 = 0 new skipped --
+matching the 5 new tests exactly, 0 new failures, nothing pre-existing broke. This run was taken on the
+branch tip BEFORE the merge; tree identity below proves the merge introduced no further change, so this
+one run covers both. The junit artifact was written only to read the result back through the runner's own
+output (never shell redirection) and was removed (`git add -f` then `git rm -f`) before this entry was
+committed -- `git status --porcelain` was empty on the final tree, confirmed before and after.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-q` tip `8aa93d5314ee0bc1d27ad948daff6c227cc19cab`, tree
+`9ec561fd846caa18d84c2e8c5f91f1771976a0df`. Merge commit `85402d7a361ff130f593d695b490dfbeb4736570`, tree
+`9ec561fd846caa18d84c2e8c5f91f1771976a0df` -- the exact same tree sha; `git diff` between them printed
+nothing, so the merge introduced no further change and the one gate run above covers both the branch tip
+and the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+at all (`cursor.json`/`estado.json`/every other persisted file is untouched; `ultimos_7_dias`/
+`ultimos_7_dias_error` are in-memory `CarpetaGraph` fields, computed fresh on every `carpetas-graph` call,
+never serialized anywhere). No cross-repo contract or DTO change -- `finanzas.py`, `limites.py` and
+`cuenta.py` are untouched; this fix is entirely internal to one read-only operator diagnostic command's
+own extra GET to Microsoft Graph, never to what this connector sends onward to Finanzas. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; `carpetas-graph <id>`'s own printed line is operator
+diagnostics, the same category every other paragraph and counter in this repository already is, and the
+README changes are documentation of the same. All three conditions clear, so this slice merges on green
+without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch's own TAKE FIRST was verified already shipped; the spec's own
+point 1-2 ("List the open follow-ups ... choose ONE by value") led to this one.
+
+### Open follow-ups, ranked
+
+1. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+2. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread.
+3. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow, not attempted here.
+4. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question, not a plain reuse.
+5. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+   tier, unchanged): judged bigger than this slice's own budget by the immediately prior entry; unchanged
+   here too.
+6. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+7. Every cross-repo follow-up this repository already carried stays open, unchanged by this slice's own
+   narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-
+   SANEAMIENTO-CENSO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
+   cross-repo siblings.
