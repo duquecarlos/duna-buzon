@@ -12697,3 +12697,184 @@ site that mattered.
     narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-
     SANEAMIENTO-CENSO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
     cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T -- a hostile MIME nesting crashes and permanently wedges a whole IMAP pass (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`), asked that every queue keep moving. This
+dispatch carried no TAKE FIRST item (both earlier ones already shipped) and pointed straight at a FRESH
+lens: one crafted, hostile email per source kind -- a compressed/nested attachment that expands hugely, a
+50 MB body, malformed MIME boundaries, a header with CRLF injection, an attachment name with path
+separators, HTML with scripts and tracking pixels. Can any of them crash or stall the whole pass, exhaust
+memory, write outside the work dir, or reach Finanzas unescaped?
+
+Each shape, checked against the code (never guessed):
+
+- **A compressed/nested attachment that expands hugely (a zip bomb).** Safe by construction: this
+  connector never decompresses an attachment's own bytes, anywhere -- `adjuntos.sniff_tipo_contenido`
+  only reads the first few magic bytes (`PK\x03\x04` for `application/zip`), and every caller forwards
+  the attachment's raw, still-compressed bytes to Finanzas unchanged, capped at `LIMITE_TAMANO_ARCHIVO_
+  BYTES` (10 MiB) per file and `LIMITE_CUERPO_BYTES` (12,582,912 bytes) for the whole multipart request
+  (`adjuntos.empacar`, `adjuntos.tamano_cuerpo_multipart`, which MEASURES the real encoded body rather
+  than estimating it). A zip bomb's own expansion only matters to whatever unzips it -- never this
+  process. No defect found.
+- **A 50 MB body.** Not fixed here -- named as an open follow-up below. `texto.html_a_texto`/
+  `html_a_texto_con_saltos` already truncate their OWN output to `LIMITE_CARACTERES` (20,000 characters),
+  but only AFTER feeding the WHOLE input through `html.parser` first; no provider caps a body's own size
+  before fetching or decoding it. `html.parser` itself is linear-time and non-recursive, so this is a
+  bandwidth/memory cost (tens of MB held in memory for one message, a handful of seconds of CPU), never a
+  crash or a hang this census could reproduce -- but it was never measured end to end against this
+  connector's own code, only reasoned about, so it is named rather than claimed safe.
+- **Malformed MIME boundaries -- the real defect, found in `cliente_imap.py` only.** Every OTHER
+  provider's own per-message parse already runs inside a GENERIC `except Exception:` (`sincronizar.
+  ejecutar_pasada`'s own per-message try, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`; `reenvio.
+  ejecutar_pasada_reenvio`'s own per-object try) or isolates every row of its OWN listing already
+  (`graph._mensaje_resumen_desde_json`, `zoho._mensaje_resumen_desde_fila`) -- so a malformed MIME shape
+  reaching any of THOSE call sites was already isolated to one message before this slice. `cliente_imap.
+  py`'s own hand-written recursive-descent BODYSTRUCTURE grammar (`_parsear_valor`/`_parsear_lista`,
+  and `_particionar_bodystructure`, which recurses once per nested multipart) is the one exception: it
+  walks one stack frame per level of parenthesized nesting, with no depth cap of its own, and
+  `listar_mensajes`'s own per-UID try (`_ERRORES_DE_CONTENIDO_AISLABLES`) -- the ONLY place this one
+  gap could have been caught, since it runs BEFORE a `MensajeResumen` exists, outside every generic
+  `except Exception:` above -- did not include `RecursionError`. **Confirmed, not guessed**: a
+  synthetic BODYSTRUCTURE nesting `multipart/mixed` a few hundred levels deep (`_bodystructure_bomba`,
+  `tests/test_cliente_imap.py`) -- nothing any real mail client would ever produce, but nothing IMAP's
+  own grammar forbids a server from reporting for a message whose actual MIME structure nests that deep
+  -- raised `RecursionError` straight out of `_particionar_bodystructure(_parsear_bodystructure(...))` at
+  depth 500 (200 still parsed fine). Before this slice's own fix, that exception was NOT one of
+  `_ERRORES_DE_CONTENIDO_AISLABLES`'s isolable errors: it escaped `listar_mensajes` entirely, uncaught
+  by `sincronizar.ejecutar_pasada`'s own per-message try (which only wraps what happens AFTER a
+  `MensajeResumen` already exists, too late for this) and uncaught by `_ejecutar_una_fuente` (`cli.py`,
+  which wraps `ejecutar_pasada` in a bare `try/finally`, no `except` at all) -- caught only by `cli.py`'s
+  own per-SOURCE catch-all (`BUZON-CLI-PER-SOURCE-CATCHALL-1`), which keeps every OTHER source running
+  but still stops THIS source's WHOLE pass on the spot. Because the UID watermark can only advance past
+  a message that finished (invariant 5), the hostile message is never "parked" -- the exact same crash
+  repeats identically on EVERY future pass, forever, wedging every message behind it, in that folder and
+  every folder after it in listing order, with no counter anywhere ever naming why: a single hostile
+  email permanently stops an entire IMAP mailbox from reaching Finanzas, with nothing short of manually
+  deleting that one message ever clearing it. This is the most valuable real defect this census found:
+  the exact failure mode `BUZON-IMAP-MENSAJE-AISLADO-1` was built to close for every OTHER content-level
+  parse error this client makes, left open for the one case that is hand-written and recursive, fully
+  inside `cliente_imap.py` and its own tests, no schema, no customer bytes, no cross-repo wire change.
+- **A header with CRLF injection.** Checked where a hostile header value could actually reach the wire:
+  an attachment's own `nombre` is the only field placed inside a raw HTTP header (`Content-Disposition:
+  form-data; filename="..."`, httpx's own `FileField.render_headers`) rather than inside the JSON `meta`
+  body. Read at `.venv/Lib/site-packages/httpx/_multipart.py`: `_format_form_param` already percent-
+  encodes `"`, `\`, and every C0 control character including `\r` and `\n` (`_HTML5_FORM_ENCODING_
+  REPLACEMENTS`) before building that header -- confirmed live:
+  `_format_form_param("filename", 'a"\r\nX-Evil: 1\r\n.pdf')` returns
+  `b'filename="a%22%0D%0AX-Evil: 1%0D%0A.pdf"'`, a single, unbroken header value, no injected line.
+  `remitente`/`asunto`/every other field reaches the wire only inside the JSON `meta` string
+  (`MetaEntrada.como_json`), where `json.dumps` already escapes a literal `\r`/`\n` as `\\r`/`\\n` inside
+  the JSON string, never a raw control character in the HTTP body. No defect found.
+- **An attachment name with path separators.** Checked where this repository itself ever turns an
+  attachment's own name into a filesystem path: nowhere. Every attachment's bytes stay in memory for the
+  one pass that forwards them, handed straight to `httpx`'s multipart encoder (invariant 5's own census,
+  `README.md`'s "Storage permissions and retention" row) -- the ONLY attachment-shaped bytes this
+  connector ever writes to disk at all are the dedicated `reenvio` source's own `.eml` objects in R2,
+  keyed by a token and a server-generated timestamp (`worker/src/index.ts`'s own key format), never by
+  anything inside the message. Whether Finanzas sanitizes a hostile filename before using it on ITS OWN
+  storage is a real question, but a cross-repo one this repository already tracks and cannot fix from
+  here: `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged, see "Open follow-ups" below). No
+  NEW defect found on this repository's own side.
+- **HTML with scripts and tracking pixels.** Checked whether this connector ever renders HTML, executes
+  script content, or fetches an external URL a hostile body references: never. `texto.html_a_texto`
+  already drops every byte inside `<script>`/`<style>` (`_ETIQUETAS_SIN_TEXTO`) without ever executing
+  it, and the ONLY thing this connector ever does with a body is extract plain text from it -- no
+  renderer, no JS engine, no image/resource fetch of any kind, for a tracking pixel's own `<img src=...>`
+  or anything else. No defect found.
+
+### What this slice built
+
+`cliente_imap.py`'s own `_ERRORES_DE_CONTENIDO_AISLABLES` tuple -- the one `listar_mensajes` already
+catches to isolate a single malformed folder or message (`BUZON-IMAP-MENSAJE-AISLADO-1`) -- now also
+catches `RecursionError`, exactly like every other content-level parse error this provider already
+isolates: skipped, counted (`omitidos_por_error_proveedor`), and the SAME hostile UID is retried (and
+re-skipped, harmlessly) on every future pass, never blocking a genuinely newer message behind it. The
+same tuple also guards `obtener_adjunto_crudo`'s own, narrower `_obtener_hojas` call -- already safe in
+practice (every caller of THAT path already sits inside `sincronizar.ejecutar_pasada`'s own generic
+`except Exception:`), but now consistent rather than relying on two different nets to catch the same
+shape. Nothing else changes: a message with ordinary, real-world MIME nesting parses exactly as before.
+
+### Tests, measured
+
+1 new `def test_` (`git diff -- tests/ | grep -c "^+def test_"`), in `tests/test_cliente_imap.py`:
+
+1. `test_bodystructure_con_anidamiento_extremo_se_omite_y_no_bloquea_el_resto` -- a folder with three
+   messages, the middle one's own BODYSTRUCTURE overridden (`_MensajeFalso.bodystructure_cruda`, a new
+   test-only field; `None` for every other test, today's behaviour unchanged) to nest `multipart/mixed`
+   800 levels deep. Confirmed FAILING before this slice's own fix -- removing `RecursionError` from
+   `_ERRORES_DE_CONTENIDO_AISLABLES` and re-running this one test reproduces the exact uncaught
+   `RecursionError` traceback described above, straight out of `_parsear_valor`/`_parsear_lista`. With the
+   fix: the hostile message is skipped (`omitidos_por_error_proveedor == 1`) and the THIRD message --
+   newer, perfectly ordinary -- is still yielded, proving the rest of the mailbox keeps flowing exactly as
+   the spec asked.
+
+Collected and run on the final tree:
+
+    uv run pytest -q --collect-only
+    1338 tests collected
+
+    uv run pytest -q
+    1316 passed, 22 skipped in 280.03s (0:04:40)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S`'s own measured 1337
+collected / 1315 passed / 22 skipped, this slice's own branch point): 1338 - 1337 = 1 new collected,
+1316 - 1315 = 1 new passed, 22 - 22 = 0 new skipped -- matching the 1 new test item exactly, 0 new
+failures, nothing pre-existing broke. No shell redirection and no leftover artifact: both runs' own
+output was read directly from the tool result, nothing written to disk for either.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+(`cursor.json`/`estado.json`/`historial.jsonl` untouched; `_ERRORES_DE_CONTENIDO_AISLABLES` is an
+in-memory exception tuple, never serialized). No cross-repo contract or DTO change -- the wire this
+connector sends to Finanzas is entirely unchanged, in shape and in content: this fix only changes which
+EXCEPTIONS one provider's own listing isolates, never what reaches Finanzas for any message that still
+parses. No customer-facing bytes -- this repository has no product, no UI and no customer or operator
+other than Carlos acting as this system's own administrator; `README.md`'s change is documentation of
+the same internal behaviour. All three conditions clear, so this slice merges on green without waiting
+for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch carried no TAKE FIRST item and pointed straight at the FRESH
+lens named in its own spec -- a hostile, crafted email per source kind -- and the real defect this entry
+fixes is exactly that question answered against the code: `cliente_imap.py`'s own hand-written recursive
+parser, the one place this provider's existing per-message isolation discipline did not yet reach.
+
+### Open follow-ups, ranked
+
+1. **New, named by this slice's own census:** a 50 MB body is never capped before being fetched and fed
+   through `html.parser` -- reasoned to be a bandwidth/memory cost, never a crash, but never actually
+   measured end to end against this connector's own code (no live mailbox to send one through). Worth a
+   real measurement before being called safe outright.
+2. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+3. `zoho.py` never sets `MensajeCompleto.es_html` at all (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+   2026-12-04-S`, unchanged): whether Zoho's own REST API ever returns genuinely plain, un-normalised
+   content needs its own documentation-confirmed answer, never guessed.
+4. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated
+   `ALERTA`/`alertas --json` entry (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged):
+   worth a genuine design pass, not a plain reuse.
+5. `FinanzasClient.reintentos_usados` is not surfaced in `estado`/`historial.jsonl` (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged, small): an observability nicety.
+6. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread.
+7. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow, not attempted here.
+8. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question, not a plain reuse.
+9. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+   tier, unchanged): judged bigger than this slice's own budget by an earlier entry; unchanged here too.
+10. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+11. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged, cross-repo): whether Finanzas sanitizes
+    a hostile attachment filename (path separators, control characters) before using it on its own
+    storage -- this census's own "path separators" finding above folds into this already-tracked item,
+    never a new one.
+12. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
+    slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
+    OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
+    cross-repo siblings.
