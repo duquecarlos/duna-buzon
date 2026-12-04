@@ -11294,3 +11294,119 @@ open: `BUZON-TIMER-TIMEOUTSTARTSEC-1` (`grep -r TimeoutStartSec deploy/` -- no m
 12. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (re-verified open, unchanged): a RULING if Carlos wants Zoho's own
     `id_externo` on the content-hash fallback too.
 13. `BUZON-ESTADO-REPARAR-PERMISOS-BAJO-READONLY-1` (unchanged): not a defect, named for a future reader.
+
+---
+
+## BUZON-PASE-LARGO-RECUPERACION-1 -- a long recovery pass: a start timeout that lets it finish, and a pulse while it runs (2026-12-04)
+
+### Why
+
+Two follow-ups named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N` (`846ae11`, 4 Dec), both about the
+SAME situation -- a long recovery pass after the mailbox was stopped or fell behind:
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` -- `deploy/systemd/duna-buzon.service` set no `TimeoutStartSec=`, so
+   a `oneshot` pass recovering a large backlog could be killed mid-pass by systemd's own default start
+   timeout.
+2. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` -- a long recovery pass printed nothing at all until it
+   finished (or stopped), so the operator reading `registros` could not tell a working pass from a
+   hung one.
+
+### Measured first, per the spec's own instruction
+
+- Timer interval: `deploy/systemd/duna-buzon.timer`'s `OnCalendar=*:0/10` -- every 10 minutes
+  (`deploy/systemd/duna-buzon.timer:5`).
+- The oneshot-not-restarted-while-active guarantee: already established and documented by this
+  repository's own earlier census (`README.md`'s "Two passes overlapping" row, named by
+  `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`) -- "`duna-buzon.service` is `Type=oneshot`, started only
+  by its own timer -- systemd does not start a second instance of a unit still active." Re-confirmed
+  here by reading the unit again: no `Restart=` directive (`deploy/systemd/duna-buzon.service:46-50`'s
+  own comment already explains why one is deliberately absent), so there is nothing in this unit that
+  could make it restart itself, and a timer-triggered start of an already-active unit is systemd's own
+  job-queue behaviour, not something this unit's own directives control either way.
+- The mid-pass checkpoint already built (sweep F, merge `fa41fbf`): `sincronizar.ejecutar_pasada`'s
+  `punto_de_control` kwarg, called from `_avanzar` -- the ONE place every message that finishes this
+  pass (forwarded, duplicated, rejected, or skipped by rule/cap/limit/exception) passes through exactly
+  once (`src/duna_buzon/sincronizar.py:330-345` before this slice).
+- The actual bound on one message's own worst-case cost: `temporizadores.TIMEOUT_HTTPX`'s 60-second
+  read ceiling (`src/duna_buzon/temporizadores.py:16`), and `GraphClient`'s own retry ladder --
+  `_REINTENTOS_MAXIMOS = 2`, `_ESPERA_MAXIMA_SEGUNDOS = 30.0` (`src/duna_buzon/graph.py:171-173`) -- so a
+  single stalling Graph call tops out at a few minutes before the pass stops with a reported transient
+  error, never hangs unbounded.
+
+### What changed
+
+**1. `TimeoutStartSec=14400`** (4 hours, 24x the timer's own 10-minute interval) added to
+`deploy/systemd/duna-buzon.service`'s `[Service]` section, with the reasoning above recorded directly
+in the unit file's own comment (never a bare number with no justification beside it). Chosen against
+the one real bound -- per-message worst case of a few minutes, even across a multi-thousand-message
+backlog -- leaving roughly three orders of magnitude of margin while staying finite: a genuinely wedged
+pass (a bug, not backlog size) past 4 hours is still killed and reported failed by systemd, the same
+safety net `BUZON-SYSTEMD-ENDURECIMIENTO-1`'s own hardening already relies on elsewhere in the same
+section. Never risks overlapping passes, for the reason measured above (unchanged, re-confirmed, never
+added a `Restart=`).
+
+**2. `progreso`**, a new optional kwarg on `sincronizar.ejecutar_pasada` (`Callable[[Contadores], None]
+| None = None` -- `None` for every caller before this slice and every existing test, so today's
+behaviour is unchanged by default), plus `reloj` (`Callable[[], float] = time.monotonic`, injectable
+only so a test can pin elapsed time without really sleeping). Called from the SAME choke point
+`punto_de_control` already uses (`_avanzar`), through a new `_tal_vez_progreso` helper that fires
+whichever of two named thresholds (`PROGRESO_CADA_N_MENSAJES = 200`, `PROGRESO_CADA_M_SEGUNDOS = 60.0`)
+the pass crosses FIRST since the last call -- both comfortably inside the 600-second timer interval, so
+a slow pass gives the operator a pulse well before the next scheduled run would even fire. An ordinary
+short pass (under both thresholds) never calls it at all -- the final summary line
+(`registro.linea_resumen`) is byte-for-byte unchanged. `cli.py`'s `_ejecutar_una_fuente` wires it to one
+print: `fuente=<id> progreso vistos=<n> reenviados=<n> duplicados=<n>` -- counts and the source label
+only, the same invariant-2 discipline every other line this connector prints already holds; never a
+sender, subject, body, filename or address. Scoped to `ejecutar_pasada` only (Graph/Gmail/IMAP/Zoho),
+matching the checkpoint mechanism it piggybacks on; the `reenvio` source has neither a datetime cursor
+nor a per-message checkpoint of its own (see `reenvio.py`'s own module docstring) and is left untouched,
+named as a new follow-up (`BUZON-REENVIO-PROGRESO-OPERADOR-1`, README.md) rather than guessed at here.
+
+### Tests, measured
+
+7 new `def test_` (counted directly from the diff): `tests/test_sincronizar.py` gains 4
+(`test_progreso_no_se_llama_en_una_pasada_corta`,
+`test_progreso_se_llama_al_cruzar_el_umbral_de_mensajes`,
+`test_progreso_se_llama_al_cruzar_el_umbral_de_tiempo`,
+`test_progreso_nunca_incluye_contenido` -- the last plants a unique marker in every message's own
+sender and subject and proves it never reaches anything the callback prints); `tests/test_cli.py` gains
+1 (`test_sincronizar_pasa_un_progreso_que_imprime_solo_conteos` -- proves `_ejecutar_una_fuente` actually
+wires `progreso` into `ejecutar_pasada` and prints exactly the counts-only line, the same boundary-fake
+pattern `test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de_pasada` already
+uses for `punto_de_control`); `tests/test_systemd_endurecimiento.py` gains 2
+(`test_timeout_start_sec_permite_una_pasada_de_recuperacion`,
+`test_no_restart_sigue_ausente_junto_al_nuevo_timeout`). All through `httpx.MockTransport` or a fake
+clock, never a real Finanzas, Graph, or systemd.
+
+### Gate, measured
+
+    uv run pytest -q --collect-only
+    1278 tests collected
+
+    uv run pytest -q
+    1257 passed, 21 skipped in 156.96s (0:02:36)
+
+1257 + 21 = 1278, matching. 1278 is exactly the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N`'s
+own measured 1271) plus the 7 new tests this slice adds.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database. No cross-repo contract or DTO change --
+nothing posted to Finanzas changes shape, and `limites.py`/`finanzas.py` are untouched; `progreso`,
+`reloj` and `TimeoutStartSec=` are entirely internal to this connector and its own deploy unit. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; the new progress line is an operator diagnostic in
+`registros`/the systemd journal, the same category every other line `registro.linea_resumen` and
+`cli.py` already print, never a byte any person reads as product output. All three conditions clear, so
+this slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### For the desk: does this reach the host automatically?
+
+**No -- the unit change needs `duna-deploy-buzon deploy` re-run.** The `progreso`/`reloj` changes are
+plain Python under `src/duna_buzon/`, picked up by this wrapper's own ordinary code pull like any other
+slice. But `TimeoutStartSec=14400` lives in `deploy/systemd/duna-buzon.service`, and that file only
+reaches `/etc/systemd/system/duna-buzon.service` (and a `systemctl daemon-reload`) through `deploy`'s
+own unit-diff-and-copy step (`BUZON-ENTRADA-UNIDADES-REGISTROS-1`, `deploy/host/duna-deploy-buzon:80-85,
+809`) -- the same step every other slice that touches a unit file already needs, not a new, separate
+one: the desk's normal `duna-deploy-buzon deploy` for this merge already covers it.
