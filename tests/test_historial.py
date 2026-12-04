@@ -289,3 +289,87 @@ def test_ultimo_exito_archivo_es_modo_0600(tmp_path: Path, no_es_windows: None) 
     )
     ruta = tmp_path / historial.NOMBRE_ARCHIVO_ULTIMO_EXITO
     assert cripto.modo_octal(ruta) == 0o600
+
+
+# ---------------------------------------------------------------------------
+# `total_diario.json`, surviving `historial.jsonl`'s own 20-pass window
+# (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H)
+# ---------------------------------------------------------------------------
+
+
+def test_total_diario_sin_archivo_es_none(tmp_path: Path) -> None:
+    assert historial.cargar_total_diario(str(tmp_path)) is None
+
+
+def test_total_diario_primera_pasada_del_dia_arranca_desde_cero(tmp_path: Path) -> None:
+    nuevo = historial.acumular_total_diario(str(tmp_path), _registro(1), fecha="2026-12-04")
+
+    assert nuevo == historial.TotalDiario(
+        fecha="2026-12-04", vistos=1, reenviados=1, duplicados=0, omitidos=0, pasadas=1
+    )
+    assert historial.cargar_total_diario(str(tmp_path)) == nuevo
+
+
+def test_total_diario_suma_varias_pasadas_del_mismo_dia(tmp_path: Path) -> None:
+    historial.acumular_total_diario(str(tmp_path), _registro(3), fecha="2026-12-04")
+    historial.acumular_total_diario(str(tmp_path), _registro(4), fecha="2026-12-04")
+
+    total = historial.cargar_total_diario(str(tmp_path))
+    assert total == historial.TotalDiario(
+        fecha="2026-12-04", vistos=7, reenviados=7, duplicados=0, omitidos=0, pasadas=2
+    )
+
+
+def test_total_diario_una_pasada_fallida_sigue_contando_con_ceros(tmp_path: Path) -> None:
+    historial.acumular_total_diario(str(tmp_path), _registro(2), fecha="2026-12-04")
+    fallida = historial.RegistroPasada(
+        finalizado_en="2026-12-04T11:00:00Z",
+        vistos=0,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        errors="auth error=invalid_grant",
+        leyo_buzon=False,
+    )
+    historial.acumular_total_diario(str(tmp_path), fallida, fecha="2026-12-04")
+
+    total = historial.cargar_total_diario(str(tmp_path))
+    assert total == historial.TotalDiario(
+        fecha="2026-12-04", vistos=2, reenviados=2, duplicados=0, omitidos=0, pasadas=2
+    )
+
+
+def test_total_diario_un_nuevo_dia_nunca_hereda_el_total_anterior(tmp_path: Path) -> None:
+    historial.acumular_total_diario(str(tmp_path), _registro(5), fecha="2026-12-03")
+    nuevo = historial.acumular_total_diario(str(tmp_path), _registro(1), fecha="2026-12-04")
+
+    assert nuevo == historial.TotalDiario(
+        fecha="2026-12-04", vistos=1, reenviados=1, duplicados=0, omitidos=0, pasadas=1
+    )
+    assert historial.cargar_total_diario(str(tmp_path)) == nuevo
+
+
+def test_total_diario_archivo_corrupto_es_none(tmp_path: Path) -> None:
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO_TOTAL_DIARIO
+    ruta.write_text("esto no es json", encoding="utf-8")
+
+    assert historial.cargar_total_diario(str(tmp_path)) is None
+
+
+def test_total_diario_archivo_corrupto_se_reemplaza_en_la_siguiente_pasada(tmp_path: Path) -> None:
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO_TOTAL_DIARIO
+    ruta.write_text("esto no es json", encoding="utf-8")
+
+    nuevo = historial.acumular_total_diario(str(tmp_path), _registro(1), fecha="2026-12-04")
+
+    assert nuevo == historial.TotalDiario(
+        fecha="2026-12-04", vistos=1, reenviados=1, duplicados=0, omitidos=0, pasadas=1
+    )
+
+
+def test_total_diario_archivo_es_modo_0600(tmp_path: Path, no_es_windows: None) -> None:
+    from duna_buzon import cripto
+
+    historial.acumular_total_diario(str(tmp_path), _registro(1), fecha="2026-12-04")
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO_TOTAL_DIARIO
+    assert cripto.modo_octal(ruta) == 0o600

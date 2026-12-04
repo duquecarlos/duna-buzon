@@ -87,6 +87,10 @@ fuentes/<id>/historial.jsonl        -- this source's own last 20 pass summaries 
                                        oldest first), so `estado` can still show a pass before the latest one
                                        even after a pass that forwarded nothing or failed overwrote
                                        estado.json -- see `historial.py` and BUZON-ESTADO-HISTORIAL-PASADAS-1
+fuentes/<id>/total_diario.json     -- this source's own running total (vistos/reenviados/duplicados/omitidos/
+                                       pasadas) for ONE UTC calendar date, surviving `historial.jsonl`'s own
+                                       20-pass window (at the timer's 10-minute cadence, roughly 3 hours) --
+                                       see `historial.py` and BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H
 fuentes/<id>/alerta.json            -- ABSENT unless this source's own auth is currently failing: the UTC
                                        instant the FIRST failure of the current unbroken run happened. Set on
                                        that first failure, kept while auth keeps failing, cleared the moment a
@@ -934,55 +938,83 @@ adjuntos_en_linea_incluidos` -> `registro.linea_resumen`'s own `adjuntos_en_line
 only when nonzero, the same "only shown when it found something" rule every other optional counter here
 already follows. Nothing personal -- a count only, never a filename.
 
+### The operator's own view: `status`, `registros`, the alerts (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H)
+
+A fresh census of what Carlos and the desk actually see -- `duna-deploy-buzon status` (`comando_estado`),
+`registros` (the systemd journal, read-only) and `alertas` (`comando_alertas`, read by Main's own hub
+check) -- against what an operator needs at a glance: per source, the last good read, the unread backlog,
+what was forwarded and skipped TODAY, why a source stopped and the one command that fixes it, and whether
+a warning repeats forever or ages out.
+
+| Area censused | Found |
+|---|---|
+| Per source, the last good read | Already true and durable: `historial.cargar_ultimo_exito`/`alerta.cargar_auth_fallando_desde` (BUZON-ESTADO-REAL-1/-2) keep answering "when did this source last actually sync" for the Cuenta heartbeat even once every retained pass has failed. The console path (`estado`'s own per-source loop) never needed a separate fix: its ALERTA line already names the instant the CURRENT failure streak began, which is the same fact stated the other way round. No mismatch. |
+| Unread backlog | `carpetas`/`carpetas-graph` (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`) already answer this precisely -- but only on demand, as a SEPARATE command an operator has to think to run; `status` itself never surfaces it. Left as a named follow-up below (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` already covers Graph/Gmail's own remaining gap in that same command), not rebuilt here -- folding a second EXAMINE/SEARCH round trip into every `status` call would slow down the one command run most often, for a number that changes far more slowly than a 10-minute pass. |
+| What was forwarded and skipped TODAY | **Found and fixed here.** The timer runs every 10 minutes (`deploy/systemd/duna-buzon.timer`) -- 144 passes a day against `historial.jsonl`'s own `CAPACIDAD` of 20 (`historial.py`), so by the time an operator looks, the detailed per-pass table has already rolled the start of the day off the end: there was no way to answer "what did this source do today" without manually summing a window that does not even reach back a full day. `total_diario.json` (below) fixes this. |
+| Why a source stopped, and the one command that fixes it | Already solid: an auth failure names `_remedio_credencial`'s own exact host command (`_comando_entrar_host`, BUZON-REMEDIO-COMANDO-HOST-1); a permanent Finanzas rejection names its own HTTP status (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`); a silent mailbox names its own remedy (`BUZON-ALERTA-SILENCIO-1`). No mismatch. |
+| Whether a warning repeats forever or ages out | Every ALERTA line is recomputed LIVE on each `estado`/`alertas` call from the CURRENT condition (`_estado_alerta`/`_entrada_rechazo_permanente`/`_entrada_silencio`), never from a fact logged once and replayed -- it clears the instant the condition genuinely resolves (auth succeeds again, the rejection is fixed, mail arrives), and a permanent rejection correctly keeps showing "forever" because the underlying problem (a blocked message queued behind a cursor that cannot advance) really does persist until something changes. No stale-forever alert defect found. |
+
+**The fix.** `historial.acumular_total_diario`/`cargar_total_diario` (`historial.py`) keep one running total
+per source -- `vistos`/`reenviados`/`duplicados`/`omitidos` (the same four `historial.jsonl` already
+carries per pass) plus `pasadas` -- in a new `total_diario.json`, keyed by its own UTC calendar date. Every
+pass, through the single choke point every source's own pass already goes through (`cli._agregar_historial`),
+folds its own counts in: a new day never inherits the one before it (the date simply does not match, so the
+next pass starts fresh), and a pass that saw nothing or failed outright still truthfully adds
+`vistos=0 reenviados=0 duplicados=0 omitidos=0`, exactly like every other counter here. `estado` prints it
+right under the latest pass's own line, as `hoy(<fecha>) vistos=<n> reenviados=<n> duplicados=<n>
+omitidos=<n> pasadas=<n>` -- but ONLY when the stored `fecha` matches `estado`'s own clock: a source stuck
+for days keeps a stale date on disk (correctly, by design -- see `historial.py`'s own module docstring),
+and printing that labelled "hoy" would claim activity that never happened, so this line stays silent for
+that source and lets the ALERTA/silence line above it explain why there is nothing to add up today. Counts
+only, never a sender, a subject or an address.
+
 ### Open follow-ups this census found, ranked
 
-1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged, and the
-   one item this census's own fresh lens makes sharper): `deploy/systemd/duna-buzon.service` still sets no
-   `TimeoutStartSec=`, so a `oneshot` pass recovering a genuinely large backlog can still be killed by
-   systemd itself mid-pass. The checkpoint fix above now bounds the DAMAGE a kill like that does (at most
-   the work since the last checkpoint, never the whole pass) but does not stop the kill from happening --
-   still a RULING for whoever owns `deploy/` next.
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
+   `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=`, so a `oneshot` pass recovering a
+   genuinely large backlog can still be killed by systemd itself mid-pass -- still a RULING for whoever
+   owns `deploy/` next.
 2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
    shape, for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
    quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
    ever fetching a real attachment's own bytes needs its own, provider-specific design.
-3. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): a message with no
+3. **New, named here**: `BUZON-STATUS-BACKLOG-AUTOMATICO-1` -- `status` (`comando_estado`) never folds the
+   unread-backlog count `carpetas`/`carpetas-graph` already know how to compute into its own output; an
+   operator has to think to run a second, separate command to see it. Considered and set aside this
+   slice: a folder's own EXAMINE/SEARCH round trip is relatively slow and a backlog count changes far more
+   slowly than a 10-minute pass does, so adding it to the command run most often (every `status` call)
+   trades a real, if modest, latency cost for a number that is almost never different since the last time
+   anyone looked -- a cadence/opt-in design (e.g. only on request, or once an hour), not a plain reuse, so
+   named rather than built here.
+4. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): a message with no
    real `Message-ID` header posts twice across a `cuenta-<id>`-plus-local overlap of the same mailbox --
-   considered for this slice and set aside, since the fresh census above found no silent-read-loss defect
-   ranking above the checkpoint fix built here.
-4. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   weighed against this slice's own fresh lens (the operator's view) and the attachment slice's before it,
+   and did not rank first either time.
+5. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
-5. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+6. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
    `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
-6. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+7. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
-7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+8. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
    own diff does not touch.
-8. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
+9. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
    FUENTES-ORDINARIAS-1`'s own fix either: its own tests were never part of that slice's `touches:` scope,
    which named Graph/IMAP/Gmail only.
-9. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`, unchanged):
-   a long recovery pass still prints nothing at all until it finishes (or stops) -- that slice's own
-   checkpoint fix makes it CRASH-SAFE, but an operator still has no live "catching up: N of M" visibility
-   into one still running.
-10. **New, named here**: `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` -- Zoho's own `obtener_mensaje_completo`
-    (`zoho.py`) has the IDENTICAL inline-attachment-always-dropped gap this slice fixes for Graph/Gmail/IMAP
-    (`if metadato.es_en_linea or not metadato.id: continue`, no name-based rescue). Not built here: Zoho was
-    never part of this slice's own fresh lens (Graph/Gmail/IMAP only), and `nombre_parece_adjunto_financiero`
-    is a straightforward reuse once it is -- a small, mechanical follow-up, not a design question.
-11. **New, named here**: `BUZON-IMAP-FILENAME-RFC2231-1` -- `cliente_imap.py`'s own BODYSTRUCTURE parsing
-    reads the `FILENAME` disposition parameter literally, with no RFC 2231 (`filename*=UTF-8''...`)
-    continuation decoding; a sender that encodes an accented filename that way falls back to the
-    Content-Type `NAME` parameter or, failing that, to the literal `"adjunto"`. The attachment's own BYTES
-    are never lost, only its real name can be -- a cosmetic gap, lower value than every silent-drop fix
-    this file's own census history has prioritised, which is why it was named rather than built here.
-12. **New, named here**: `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` -- this connector never builds a
-    filesystem path from an attachment's own name (it is held in memory and handed straight to `httpx`'s
-    multipart encoder, never written to disk), so a name with a slash or `..` is not a traversal risk HERE.
-    Whether Finanzas' own storage layer (`duna-finanzas-api`) sanitises that same name before using it in a
-    path it DOES write is a separate, cross-repo question this slice's own `touches:` cannot answer.
+10. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+    unchanged): a long recovery pass still prints nothing at all until it finishes (or stops) -- an
+    operator still has no live "catching up: N of M" visibility into one still running.
+11. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+    unchanged): Zoho's own `obtener_mensaje_completo` has the identical inline-attachment-always-dropped
+    gap fixed for Graph/Gmail/IMAP.
+12. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
+    `cliente_imap.py`'s own BODYSTRUCTURE parsing has no RFC 2231 filename-continuation decoding -- a
+    cosmetic, name-only gap.
+13. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+    unchanged): cross-repo, whether Finanzas' own storage layer sanitises an attachment name before using
+    it in a path it writes -- outside this repository's own `touches:`.
 
 ## Gate
 

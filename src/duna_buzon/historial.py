@@ -47,6 +47,26 @@ non-fabricated answer for "when did this source last actually sync", however
 long the failing streak runs. Overwritten unconditionally on every pass that
 reads the mailbox, exactly like `alerta.marcar_ultimo_visto`'s own
 latest-sighting marker -- never on a pass that does not.
+
+`total_diario.json` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H) answers a
+question `historial.jsonl` cannot: what did this source forward and skip
+TODAY. The timer runs this connector every 10 minutes (`deploy/systemd/
+duna-buzon.timer`) -- 144 passes a day against `CAPACIDAD`'s own 20-pass
+window, so by mid-morning the detailed table has already rolled the start of
+the day off the end, and an operator reading `estado` has no way to add up a
+whole day's own `reenviados`/`omitidos` by hand. This file holds exactly one
+running total, keyed by its own UTC calendar date (`fecha`, the finished
+pass's own date -- never the date `estado` happens to be read on): the SAME
+four counters `historial.jsonl` already carries per pass (`vistos`,
+`reenviados`, `duplicados`, `omitidos`), summed, plus `pasadas` (how many
+passes contributed). `acumular_total_diario` resets to the one pass's own
+numbers the moment its date differs from what is stored -- never carries a
+previous day's total into a new one, and never needs a background job to
+roll over at midnight, since the reset happens lazily on the next pass that
+runs. Overwritten atomically on EVERY pass, successful or not (unlike
+`ultimo_exito.json`, which only moves on a pass that reached the mailbox): a
+pass that saw nothing, or failed outright, still truthfully contributes
+`vistos=0 reenviados=0 duplicados=0 omitidos=0` to today's own total.
 """
 
 from __future__ import annotations
@@ -60,6 +80,7 @@ from pathlib import Path
 
 NOMBRE_ARCHIVO = "historial.jsonl"
 NOMBRE_ARCHIVO_ULTIMO_EXITO = "ultimo_exito.json"
+NOMBRE_ARCHIVO_TOTAL_DIARIO = "total_diario.json"
 
 # How many pass summaries are kept on disk -- `estado --pasadas N` can never
 # show more than this, however large `N` is.
@@ -92,12 +113,30 @@ class UltimoExito:
     reenviados: int
 
 
+@dataclass(frozen=True)
+class TotalDiario:
+    """This source's own running total for ONE UTC calendar date -- see this
+    module's own docstring for why `historial.jsonl` cannot answer this on
+    its own."""
+
+    fecha: str
+    vistos: int
+    reenviados: int
+    duplicados: int
+    omitidos: int
+    pasadas: int
+
+
 def _ruta(directorio_fuente: str) -> Path:
     return Path(directorio_fuente) / NOMBRE_ARCHIVO
 
 
 def _ruta_ultimo_exito(directorio_fuente: str) -> Path:
     return Path(directorio_fuente) / NOMBRE_ARCHIVO_ULTIMO_EXITO
+
+
+def _ruta_total_diario(directorio_fuente: str) -> Path:
+    return Path(directorio_fuente) / NOMBRE_ARCHIVO_TOTAL_DIARIO
 
 
 def _a_dict(registro: RegistroPasada) -> dict[str, object]:
@@ -220,3 +259,68 @@ def guardar_ultimo_exito(directorio_fuente: str, registro: UltimoExito) -> None:
         }
     ).encode("utf-8")
     _escribir_atomico_bytes(_ruta_ultimo_exito(directorio_fuente), contenido)
+
+
+def cargar_total_diario(directorio_fuente: str) -> TotalDiario | None:
+    """Whatever is currently stored in `total_diario.json`, for WHATEVER
+    date it was last written under -- the caller decides whether that date
+    is still today's. `None` when the file is missing, corrupt, or missing a
+    required field -- same tolerance as `cargar_ultimo_exito`, since this is
+    also a derived convenience file, not the record of truth."""
+    ruta = _ruta_total_diario(directorio_fuente)
+    if not ruta.is_file():
+        return None
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return TotalDiario(
+            fecha=str(datos["fecha"]),
+            vistos=int(datos["vistos"]),
+            reenviados=int(datos["reenviados"]),
+            duplicados=int(datos["duplicados"]),
+            omitidos=int(datos["omitidos"]),
+            pasadas=int(datos["pasadas"]),
+        )
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def acumular_total_diario(directorio_fuente: str, registro: RegistroPasada, *, fecha: str) -> TotalDiario:
+    """Folds `registro` (this pass's own counts) into `total_diario.json`,
+    keyed by `fecha` (the pass's own UTC calendar date, never the clock at
+    read time). When nothing is stored yet, or what is stored is for a
+    DIFFERENT date, starts fresh from this one pass -- a new day never
+    inherits a number from the one before it. Otherwise adds to what is
+    already there and counts this as one more contributing pass. Written
+    atomically, same as every other file in this module; returns the value
+    now on disk so a caller never has to re-read it."""
+    anterior = cargar_total_diario(directorio_fuente)
+    if anterior is not None and anterior.fecha == fecha:
+        nuevo = TotalDiario(
+            fecha=fecha,
+            vistos=anterior.vistos + registro.vistos,
+            reenviados=anterior.reenviados + registro.reenviados,
+            duplicados=anterior.duplicados + registro.duplicados,
+            omitidos=anterior.omitidos + registro.omitidos,
+            pasadas=anterior.pasadas + 1,
+        )
+    else:
+        nuevo = TotalDiario(
+            fecha=fecha,
+            vistos=registro.vistos,
+            reenviados=registro.reenviados,
+            duplicados=registro.duplicados,
+            omitidos=registro.omitidos,
+            pasadas=1,
+        )
+    contenido = json.dumps(
+        {
+            "fecha": nuevo.fecha,
+            "vistos": nuevo.vistos,
+            "reenviados": nuevo.reenviados,
+            "duplicados": nuevo.duplicados,
+            "omitidos": nuevo.omitidos,
+            "pasadas": nuevo.pasadas,
+        }
+    ).encode("utf-8")
+    _escribir_atomico_bytes(_ruta_total_diario(directorio_fuente), contenido)
+    return nuevo

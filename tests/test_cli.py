@@ -388,6 +388,120 @@ def test_estado_linea_de_historial_corrupta_se_descarta_con_una_nota(
     assert "vistos=1" in salida.out
 
 
+# ---------------------------------------------------------------------------
+# `estado` shows today's own running total, surviving `historial.jsonl`'s
+# own 20-pass window (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H)
+# ---------------------------------------------------------------------------
+
+
+def test_estado_sin_total_diario_no_muestra_la_linea_de_hoy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path)
+
+    assert cli.comando_estado(config) == 0
+    assert "hoy(" not in capsys.readouterr().out
+
+
+def test_estado_muestra_el_total_diario_de_hoy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon import historial as modulo_historial
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    monkeypatch.setattr(
+        cli, "_ahora", lambda: datetime.datetime(2026, 12, 4, 12, 0, tzinfo=datetime.UTC)
+    )
+    modulo_historial.acumular_total_diario(
+        str(directorio),
+        modulo_historial.RegistroPasada(
+            finalizado_en="2026-12-04T09:00:00Z",
+            vistos=3,
+            reenviados=2,
+            duplicados=1,
+            omitidos=0,
+        ),
+        fecha="2026-12-04",
+    )
+    modulo_historial.acumular_total_diario(
+        str(directorio),
+        modulo_historial.RegistroPasada(
+            finalizado_en="2026-12-04T09:10:00Z",
+            vistos=1,
+            reenviados=1,
+            duplicados=0,
+            omitidos=1,
+        ),
+        fecha="2026-12-04",
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert (
+        "fuente=hotmail-carlos hoy(2026-12-04) vistos=4 reenviados=3 duplicados=1 omitidos=1 pasadas=2"
+        in salida
+    )
+
+
+def test_estado_total_diario_de_ayer_no_se_muestra_como_si_fuera_hoy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A source stuck for days (dead credential, mailbox gone quiet) still
+    # has YESTERDAY's own total on disk -- showing it labelled "hoy" would
+    # claim activity that never happened; the ALERTA/silence line above
+    # already explains why there is nothing for today.
+    from duna_buzon import historial as modulo_historial
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    monkeypatch.setattr(
+        cli, "_ahora", lambda: datetime.datetime(2026, 12, 4, 12, 0, tzinfo=datetime.UTC)
+    )
+    modulo_historial.acumular_total_diario(
+        str(directorio),
+        modulo_historial.RegistroPasada(
+            finalizado_en="2026-12-03T09:00:00Z", vistos=9, reenviados=9, duplicados=0, omitidos=0
+        ),
+        fecha="2026-12-03",
+    )
+
+    assert cli.comando_estado(config) == 0
+    assert "hoy(" not in capsys.readouterr().out
+
+
+def test_total_diario_persistido_tras_una_pasada_real(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end through `comando_sincronizar`: a real pass's own counts
+    land in `total_diario.json`, and `estado` reads them back on the very
+    next run -- no separate wiring needed between the two commands."""
+    from duna_buzon import historial as modulo_historial
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    momento = datetime.datetime(2026, 12, 4, 9, 0, tzinfo=datetime.UTC)
+    monkeypatch.setattr(cli, "_ahora", lambda: momento)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    resultado_falso = ResultadoPasada(contadores=Contadores(vistos=2, reenviados=2), motivo=None)
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
+
+    assert cli.comando_sincronizar(config) == 0
+    capsys.readouterr()
+
+    total = modulo_historial.cargar_total_diario(str(directorio))
+    assert total is not None
+    assert (total.fecha, total.vistos, total.reenviados, total.pasadas) == ("2026-12-04", 2, 2, 1)
+
+    assert cli.comando_estado(config) == 0
+    assert "fuente=hotmail-carlos hoy(2026-12-04) vistos=2 reenviados=2" in capsys.readouterr().out
+
+
 def test_entrar_delega_en_auth_entrar_con_la_sola_fuente(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
