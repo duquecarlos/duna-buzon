@@ -41,8 +41,12 @@ BUZON-CARPETAS-CONTEO-NO-LEIDAS-1. Every HTML body converted to `cuerpo_texto`, 
 forces a word-boundary space at each block-level tag (table cell, paragraph, line break, ...), so a bank's
 own table-based layout -- which routinely carries no literal whitespace at all between `</td><td>` -- no
 longer glues a label, an amount and the next field into one unparseable token, by
-BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C. See `CLAUDE.md` for the gate and the invariants, `DECISIONS.md`
-for the ledger, and `deploy/host/README.md` for the operator steps.
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C. A rule-skip that carried a PDF/XML/ZIP attachment anyway -- the
+shape a real bank or employer receipt almost always has -- now counts separately
+(`omitidos_por_reglas_con_adjunto_financiero`), so a bank that changed its sending address or subject
+wording, or one Carlos has not configured a rule for at all, no longer drops silently indistinguishable
+from ordinary non-financial mail, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E. See `CLAUDE.md` for the
+gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md` for the operator steps.
 
 ## Shape
 
@@ -194,7 +198,11 @@ The commands:
   (`BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1`, see "A UID past the watermark is new, whatever its date says"
   below). For a Gmail or Microsoft source, `marca_buzon_fallo` appears the same way too (only when it is
   1): that pass's own dedicated mail-silence marker call failed
-  (`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`, see below). Nothing personal. Below that, a
+  (`BUZON-SILENCIO-INFO-GMAIL-GRAPH-1`, see below). `omitidos_por_reglas_con_adjunto_financiero` also
+  appears the same way, only when not zero: a SUBSET of `omitidos_por_reglas`, never a second total --
+  how many of this pass's own rule-skips carried a PDF/XML/ZIP attachment anyway, the shape a real bank
+  or employer receipt almost always has (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E`, see "Telling a rule
+  gap apart from ordinary mail" below). Nothing personal. Below that, a
   compact table of up to 5 PREVIOUS passes (`finalizado_en`, `vistos`, `reenviados`,
   `duplicados`, `omitidos`, `errors`), most recent first, read from that source's own `historial.jsonl`
   (`BUZON-ESTADO-HISTORIAL-PASADAS-1`) -- so a pass that forwarded nothing, or failed, no longer hides what
@@ -759,6 +767,53 @@ sender address and attachment type only, by design ("DATA, never code"), never o
 and `cuerpo_texto` is sent as the bank's own words, verbatim, for Finanzas to interpret. Fixing any of those
 means changing how Finanzas' own parser reads a number or classifies a message, not how this connector
 builds or forwards one -- named as the follow-up below, for `duna-finanzas-api`, not built here.
+
+### Telling a rule gap apart from ordinary mail (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E)
+
+A fresh census of `reglas.py` -- the matching logic itself, never the real `reglas.json` any deployment
+holds, per invariant 4 -- against the failure that matters most, a real bank movement silently dropped by
+a rule:
+
+| Scenario censused | What happens today | Found |
+|---|---|---|
+| Sender/subject case and accents | `_normalizar` casefolds and strips combining accents before every `palabras` comparison; `_remitente_coincide` casefolds the address and its domain | No mismatch |
+| A bank that changes its sender address, or widens to a new subdomain | A `remitentes` domain entry already matches any subdomain (`hetzner.com` also matches `mail.hetzner.com`); a genuinely NEW address or domain has no rule and is correctly skipped -- this is `reglas.json` needing an update, which no code change can substitute for | No mismatch -- a data problem, not a code one |
+| A forwarded email whose sender is the forwarder | For the dedicated `reenvio` source kind, `extraer_origen` already reads the ORIGINAL sender out of a nested `message/rfc822` attachment or a quoted plain-text block, never the forwarding mailbox. An ordinary source (Microsoft/IMAP/Gmail) has no such extraction at all -- its `remitente` is always the `From` header Graph/IMAP/Gmail itself reports, so a bank email a THIRD PARTY auto-forwarded into one of Carlos's own mailboxes (rather than through the dedicated forwarding address) matches on the forwarder's own address, not the bank's | **Found, not fixed here**: a real gap, but reusing `reenvio.extraer_origen` for an ordinary source means parsing a message body this connector does not otherwise read at all for those providers -- a bigger, riskier change than this slice's own budget, named as the follow-up below |
+| A new bank Carlos has not configured at all | Rule (c) already matches ANY XML/ZIP attachment unconditionally, regardless of sender -- a safe default for that shape. A PDF-only receipt from an unconfigured sender has no such default: rule (b) needs a `palabras` hit too, so it is skipped, correctly, until `reglas.json` is updated | A real gap, addressed by the fix below -- not by loosening the rule (which would also forward every unrelated PDF -- invoices, attachments, scanned forms -- a much louder failure than the one being fixed), but by making the skip itself visible |
+| Can the operator see WHAT was dropped and why, in counts, never content? | Before this slice: `omitidos_por_reglas` was a single total -- indistinguishable from the overwhelming majority of ordinary, correctly-skipped mail (newsletters, personal correspondence, anything with no financial shape at all) | **Fixed here** |
+
+**The fix.** `reglas.parece_financiero_sin_coincidir` is a new, pure, diagnostic-only predicate (never part
+of the matching decision `coincide` makes): does a message `coincide` already said `False` for carry a
+PDF/XML/ZIP attachment anyway -- the same extension set rule (b) already checks. An XML/ZIP attachment can
+never make this `True` in practice (rule (c) would have already matched it first), so this only ever fires
+on a PDF -- exactly the "new or changed bank, no matching rule yet" case the census above found. `sincronizar.
+ejecutar_pasada` and `reenvio.ejecutar_pasada_reenvio` both call it the moment they count a rule-skip, into a
+new `Contadores.omitidos_por_reglas_con_adjunto_financiero` -- a SUBSET of `omitidos_por_reglas`, never a
+second total, so `historial.jsonl`'s own `omitidos` sum is unchanged. `registro.linea_resumen` prints it,
+only when nonzero, in `estado`'s own per-source line and in `estado.json` -- the same "only shown when it
+found something" rule every other optional counter here already follows. A run of passes where this number
+keeps climbing is the signal to go look at `reglas.json`, with no content ever read or logged to find it.
+
+### Open follow-ups this census found, ranked
+
+1. **An ordinary source's own forwarded-sender gap** (table above): give Microsoft/IMAP/Gmail sources the
+   same original-sender extraction `reenvio.extraer_origen` already has for the dedicated forwarding
+   address, so a bank email a third party auto-forwarded into one of Carlos's own mailboxes matches on the
+   bank's own address, not the forwarder's. Real, but a bigger change than this slice's own budget -- it
+   means reading and parsing a message's own body for a nested or quoted original, something these
+   providers' own `listar_mensajes` never does today.
+2. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   cross-repo, outside this repository's own `touches:`.
+3. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   RULING for whoever owns `deploy/` next, untouched by this slice.
+5. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
+6. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
+   diff does not touch.
 
 ## Gate
 

@@ -35,7 +35,7 @@ from duna_buzon.graph import AdjuntoMetadata, MensajeResumen
 from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
 from duna_buzon.proveedor import Proveedor
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
-from duna_buzon.reglas import MensajeCandidato, Reglas, coincide
+from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
 from duna_buzon.texto import html_a_texto
 
 
@@ -55,6 +55,13 @@ class Contadores:
     reenviados: int = 0
     duplicados: int = 0
     omitidos_por_reglas: int = 0
+    # A SUBSET of `omitidos_por_reglas` above, never a second total: how
+    # many of those rule-skips carried a PDF/XML/ZIP attachment
+    # (`reglas.parece_financiero_sin_coincidir`) -- a bank or employer
+    # receipt-shaped message `reglas.json` was never told to recognise, by
+    # sender, subject wording, or at all. Never a sender, a subject or a
+    # filename -- a count only, same as every other counter here.
+    omitidos_por_reglas_con_adjunto_financiero: int = 0
     # Also counts a message skipped BEFORE posting because `id_externo` or
     # `remitente` is over its own wire cap (`limites.py`) -- the same
     # permanent, cursor-advancing skip a 413/422 from Finanzas gets. ALSO
@@ -174,6 +181,8 @@ def ejecutar_pasada(
                 )
                 if not coincide(candidato, reglas):
                     contadores.omitidos_por_reglas += 1
+                    if parece_financiero_sin_coincidir(candidato):
+                        contadores.omitidos_por_reglas_con_adjunto_financiero += 1
                     _avanzar(mensaje)
                     continue
 

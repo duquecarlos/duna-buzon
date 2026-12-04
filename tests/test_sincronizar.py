@@ -190,6 +190,46 @@ def test_mensaje_sin_coincidencia_se_omite_sin_leer_cuerpo_ni_adjuntos(tmp_path)
     assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
 
 
+def test_mensaje_con_pdf_que_no_coincide_marca_el_contador_de_riesgo(tmp_path) -> None:
+    mensajes = [
+        MensajeFalso(
+            id="m1",
+            remitente="alguien@banco-nuevo-sin-configurar.com",
+            asunto="tu resumen del mes",
+            adjuntos=[("resumen.pdf", b"contenido-pdf")],
+        )
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.omitidos_por_reglas == 1
+    assert resultado.contadores.omitidos_por_reglas_con_adjunto_financiero == 1
+    assert resultado.contadores.reenviados == 0
+
+
+def test_mensaje_sin_coincidencia_ni_adjunto_no_marca_el_contador_de_riesgo(tmp_path) -> None:
+    mensajes = [MensajeFalso(id="m1", remitente="alguien@otro-dominio.com", asunto="hola")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.omitidos_por_reglas == 1
+    assert resultado.contadores.omitidos_por_reglas_con_adjunto_financiero == 0
+
+
 def test_401_de_finanzas_detiene_la_pasada_y_no_persiste_cursor(tmp_path) -> None:
     mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
     cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))

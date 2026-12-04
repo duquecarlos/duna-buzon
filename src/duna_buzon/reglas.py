@@ -141,3 +141,21 @@ def coincide(mensaje: MensajeCandidato, reglas: Reglas) -> bool:
         return True
 
     return False
+
+
+def parece_financiero_sin_coincidir(mensaje: MensajeCandidato) -> bool:
+    """A diagnostic, never part of the matching decision itself: does this
+    message carry a PDF/XML/ZIP attachment (`_EXTENSIONES_REGLA_B`, the same
+    set rule (b) already checks) -- the shape a real bank or employer
+    receipt almost always has? Meant to be called ONLY on a message `coincide`
+    already returned `False` for, so a caller can count, without ever
+    reading a sender or subject, how many of its rule-skips looked
+    financial anyway: a bank that changed its sending address or subject
+    wording, or a new bank Carlos has not configured a rule for yet, still
+    sends a PDF attachment -- this is the one thing about it `reglas.json`
+    was never asked about. An XML or ZIP attachment can never make this
+    `True` in practice, since rule (c) already matches either one
+    unconditionally -- `coincide` would have already returned `True` first
+    -- so this only ever fires on a PDF; the broader set is kept so it stays
+    true if rule (c) ever narrows."""
+    return _tiene_adjunto_con_extension(mensaje.nombres_adjuntos, _EXTENSIONES_REGLA_B)

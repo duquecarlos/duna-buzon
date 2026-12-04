@@ -10,6 +10,7 @@ from duna_buzon.reglas import (
     ReglasInvalidasError,
     cargar_reglas,
     coincide,
+    parece_financiero_sin_coincidir,
     parsear_reglas,
 )
 
@@ -236,6 +237,30 @@ def test_cargar_reglas_usa_parsear_reglas(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert cargar_reglas(ruta) == parsear_reglas(ruta.read_text(encoding="utf-8"))
+
+
+def test_parece_financiero_sin_coincidir_marca_pdf_de_remitente_desconocido() -> None:
+    candidato = MensajeCandidato(
+        remitente="alguien@banco-nuevo-sin-configurar.com",
+        asunto="tu resumen del mes",
+        nombres_adjuntos=["resumen.pdf"],
+    )
+    assert not coincide(candidato, _reglas())
+    assert parece_financiero_sin_coincidir(candidato)
+
+
+def test_parece_financiero_sin_coincidir_falso_sin_adjunto_reconocido() -> None:
+    candidato = MensajeCandidato(
+        remitente="alguien@otro-dominio.com", asunto="asunto cualquiera", nombres_adjuntos=["foto.jpg"]
+    )
+    assert not coincide(candidato, _reglas())
+    assert not parece_financiero_sin_coincidir(candidato)
+
+
+def test_parece_financiero_sin_coincidir_falso_sin_ningun_adjunto() -> None:
+    candidato = MensajeCandidato(remitente="alguien@otro-dominio.com", asunto="hola", nombres_adjuntos=[])
+    assert not coincide(candidato, _reglas())
+    assert not parece_financiero_sin_coincidir(candidato)
 
 
 def test_ejemplo_enviado_no_contiene_remitentes_reales() -> None:
