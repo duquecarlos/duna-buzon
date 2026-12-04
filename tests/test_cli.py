@@ -500,6 +500,75 @@ def test_sincronizar_sin_fuentes_activas_es_error(
     assert "no active sources" in capsys.readouterr().err
 
 
+def test_sincronizar_repara_permisos_antes_de_la_pasada_e_imprime_la_linea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # BUZON-PERMISOS-EXISTENTES-1 -- the repair runs even when there is
+    # nothing else for this pass to do (no active sources), and prints
+    # ONLY when something was actually tightened.
+    config = _config(tmp_path)
+    monkeypatch.setattr(
+        cripto,
+        "reparar_permisos_datos",
+        lambda _: cripto.ResultadoReparacionPermisos(directorios=2, archivos=3, fallos=0),
+    )
+
+    assert cli.comando_sincronizar(config) == 1
+    salida = capsys.readouterr()
+    assert "permisos: directorios=2 archivos=3" in salida.out
+    assert "no active sources" in salida.err
+
+
+def test_sincronizar_no_imprime_permisos_cuando_nada_se_corrigio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    monkeypatch.setattr(
+        cripto,
+        "reparar_permisos_datos",
+        lambda _: cripto.ResultadoReparacionPermisos(directorios=0, archivos=0, fallos=0),
+    )
+
+    cli.comando_sincronizar(config)
+    salida = capsys.readouterr()
+    assert "permisos:" not in salida.out
+    assert "permisos:" not in salida.err
+
+
+def test_sincronizar_permisos_con_fallos_los_registra_en_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    monkeypatch.setattr(
+        cripto,
+        "reparar_permisos_datos",
+        lambda _: cripto.ResultadoReparacionPermisos(directorios=0, archivos=0, fallos=2),
+    )
+
+    cli.comando_sincronizar(config)
+    salida = capsys.readouterr()
+    assert "permisos: fallos=2" in salida.err
+
+
+def test_estado_repara_permisos_e_imprime_la_linea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # BUZON-PERMISOS-EXISTENTES-1 -- `estado` is the one subcommand
+    # `deploy`'s own health check already runs as `duna`
+    # (`_chequear_salud`, deploy/host/duna-deploy-buzon), so the repair
+    # runs there too, with no change to the entry script itself.
+    config = _config(tmp_path)
+    monkeypatch.setattr(
+        cripto,
+        "reparar_permisos_datos",
+        lambda _: cripto.ResultadoReparacionPermisos(directorios=1, archivos=1, fallos=0),
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr()
+    assert "permisos: directorios=1 archivos=1" in salida.out
+
+
 def test_sincronizar_sin_cuenta_retorna_1_y_nunca_toca_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
