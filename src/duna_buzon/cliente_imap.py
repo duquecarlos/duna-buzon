@@ -1210,6 +1210,12 @@ class ClienteImap:
         hojas = {hoja.numero: hoja for hoja in self._obtener_hojas(uid)}
 
         cuerpo_html = ""
+        # `cuerpo_elegido.subtipo` is the chosen body leaf's OWN BODYSTRUCTURE
+        # subtype -- "HTML" preferred, "PLAIN" only when there is no HTML
+        # leaf at all (see the selection below). `MensajeCompleto.es_html`'s
+        # own docstring names the one reader this feeds; `True` when there
+        # is no body leaf at all (`cuerpo_html` stays `""` either way).
+        es_html = True
         candidatos_cuerpo = [h for h in hojas.values() if not h.es_adjunto]
         cuerpo_elegido = next((h for h in candidatos_cuerpo if h.subtipo == "HTML"), None) or (
             candidatos_cuerpo[0] if candidatos_cuerpo else None
@@ -1218,6 +1224,7 @@ class ClienteImap:
             _, literal = self._fetch_uno(uid, f"BODY.PEEK[{cuerpo_elegido.numero}]")
             crudo = _decodificar_contenido(literal or b"", cuerpo_elegido.codificacion)
             cuerpo_html = _decodificar_cuerpo_con_resguardo(crudo, cuerpo_elegido.charset)
+            es_html = cuerpo_elegido.subtipo == "HTML"
 
         adjuntos: list[AdjuntoDescargado] = []
         for metadato in metadatos_adjuntos:
@@ -1230,4 +1237,4 @@ class ClienteImap:
             contenido = _decodificar_contenido(literal or b"", hoja.codificacion)
             adjuntos.append(AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=contenido))
 
-        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos))
+        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos), es_html=es_html)

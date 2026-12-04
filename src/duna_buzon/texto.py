@@ -57,14 +57,15 @@ _ETIQUETAS_BLOQUE = frozenset(
 
 
 class _ExtractorDeTexto(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, separador: str = " ") -> None:
         super().__init__(convert_charrefs=True)
+        self._separador = separador
         self._fragmentos: list[str] = []
         self._profundidad_omitida = 0
 
     def _forzar_separador(self) -> None:
         if self._profundidad_omitida == 0:
-            self._fragmentos.append(" ")
+            self._fragmentos.append(self._separador)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _ETIQUETAS_SIN_TEXTO:
@@ -95,3 +96,22 @@ def html_a_texto(html: str) -> str:
     extractor.close()
     colapsado = " ".join(extractor.texto().split())
     return colapsado[:LIMITE_CARACTERES]
+
+
+def html_a_texto_con_saltos(html: str) -> str:
+    """BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- like `html_a_texto`,
+    but a block-level tag forces a real line break instead of a single
+    collapsed space, and only the HORIZONTAL whitespace within one
+    resulting line is trimmed -- the shape `reenvio.extraer_origen`'s own
+    quoted "From: ... Subject: ..." block regex needs (`^`/`$` anchored
+    per line; `html_a_texto`'s own single-line collapse would erase every
+    line break the regex depends on). Used ONLY by `sincronizar.
+    _candidato_por_remitente_original` to recognise a forwarded message's
+    own quoted header block in an ordinary source's body -- never for the
+    `cuerpo_texto` actually posted to Finanzas, which stays `html_a_texto`'s
+    own form, unchanged by this function's existence."""
+    extractor = _ExtractorDeTexto(separador="\n")
+    extractor.feed(html)
+    extractor.close()
+    lineas = (" ".join(linea.split()) for linea in extractor.texto().splitlines())
+    return "\n".join(lineas)[:LIMITE_CARACTERES]

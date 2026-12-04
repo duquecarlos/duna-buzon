@@ -161,6 +161,32 @@ _PATRON_ENLACE_CONFIRMACION_GMAIL = re.compile(
 
 _PUNTUACION_FINAL = ".,;:)>]\"'"
 
+# BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- the cheap, already-known
+# signal `sincronizar.ejecutar_pasada` uses to decide whether a message an
+# ORDINARY source's (Graph/Gmail/IMAP) own outer-sender rule-check already
+# skipped is even worth fetching its body for, so a message that is plainly
+# not a forward never pays for that fetch at all: a manually-forwarded
+# message's own mail client almost always prefixes the subject this way, in
+# English or Spanish -- the one signal already in hand from `listar_
+# mensajes` itself, no extra round trip. A forward whose client added no
+# such prefix (or whose subject was edited) is simply never checked further
+# by that caller -- a deliberate, documented gap, never a bug: the outer
+# sender keeps deciding for it, exactly as before this slice.
+_PATRON_ASUNTO_REENVIADO = re.compile(
+    r"^\s*\[?(?:fwd|fw|rv|reenviado|reenviar)\]?\s*:", re.IGNORECASE
+)
+
+
+def asunto_parece_reenviado(asunto: str | None) -> bool:
+    """Whether `asunto` carries a common forward prefix (`Fwd:`/`FW:`
+    English, `RV:`/`Reenviado:`/`Reenviar:` Spanish), at the start, with an
+    optional bracket (`[Fwd: ...]`). `False` for `None` or for a subject
+    with no such prefix -- never a guess about the message's own content,
+    which this function never reads."""
+    if asunto is None:
+        return False
+    return _PATRON_ASUNTO_REENVIADO.match(asunto) is not None
+
 # Gmail's "---------- Forwarded message ---------" block and Outlook's own
 # "From: ... Sent: ... To: ... Subject: ..." block both put `From:` on its
 # own line, followed somewhere later by `Subject:` on its own line -- this

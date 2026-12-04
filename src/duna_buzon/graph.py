@@ -291,6 +291,19 @@ class MensajeCompleto:
     # `itemAttachment` or `referenceAttachment`) -- `contentBytes` only
     # exists on `fileAttachment`, so these are never fetched, only counted.
     adjuntos_descartados: int = 0
+    # BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- whether `cuerpo_html`
+    # is actually HTML (the default, and every provider/caller before this
+    # slice, which always treated it as such) or already plain text (a
+    # genuine `text/plain` leaf IMAP/Gmail chose, carried verbatim, never
+    # itself converted). `sincronizar._candidato_por_remitente_original` is
+    # the only reader: real HTML goes through `texto.html_a_texto_con_
+    # saltos`'s tag-aware conversion, already-plain text is used as is --
+    # running a genuinely plain body through an HTML parser would read a
+    # bank's own `<address@banco.com>` as a bogus tag and silently drop it.
+    # The field `sincronizar.ejecutar_pasada`'s own MAIN path posts
+    # (`html_a_texto` on `cuerpo_html`) never reads this -- unchanged,
+    # byte for byte, by this slice.
+    es_html: bool = True
 
 
 def _top_de(url: str, parametros: dict[str, str] | None) -> int:
@@ -650,7 +663,14 @@ class GraphClient:
         respuesta = self._get(f"/me/messages/{id_mensaje}", params={"$select": "body"}, paso="mensaje")
         self._exigir_ok(respuesta, paso="mensaje")
         cuerpo = respuesta.json()
-        cuerpo_html = (cuerpo.get("body") or {}).get("content") or ""
+        cuerpo_body = cuerpo.get("body") or {}
+        cuerpo_html = cuerpo_body.get("content") or ""
+        # Graph's own two documented values are "html" (the default a
+        # message with no explicit format stored still answers) and "text"
+        # -- read off the SAME `$select=body` response, never an extra
+        # call. `MensajeCompleto.es_html`'s own docstring names the one
+        # reader this feeds.
+        es_html = cuerpo_body.get("contentType") != "text"
 
         adjuntos: list[AdjuntoDescargado] = []
         descartados = 0
@@ -691,5 +711,8 @@ class GraphClient:
                 AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=contenido)
             )
         return MensajeCompleto(
-            cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos), adjuntos_descartados=descartados
+            cuerpo_html=cuerpo_html,
+            adjuntos=tuple(adjuntos),
+            adjuntos_descartados=descartados,
+            es_html=es_html,
         )

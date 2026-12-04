@@ -11,7 +11,12 @@ nonzero, for a `reenvio` source -- how many messages its own "who may
 post" gate held rather than forward (BUZON-REENVIO-REMITENTE-1), plus --
 only when nonzero -- how many of this pass's own rule-skips carried a
 PDF/XML/ZIP attachment anyway (`omitidos_por_reglas_con_adjunto_financiero`,
-a subset of `omitidos_por_reglas`, never a second total) -- never a
+a subset of `omitidos_por_reglas`, never a second total), plus -- only
+when nonzero, for an ordinary source (Graph/Gmail/IMAP) -- how many of
+this pass's own `reenviados` were matched on a forwarded message's
+ORIGINAL sender rather than its outer one
+(`coincididos_por_remitente_original`, a subset of `reenviados`, never a
+second total, BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1) -- never a
 sender, a subject, a body, a filename, a token, a cache or a Graph message
 id."""
 
@@ -65,6 +70,14 @@ def linea_resumen(
     # stays 0 and never appears here.
     if contadores.omitidos_por_confirmar:
         partes.append(f"omitidos_por_confirmar={contadores.omitidos_por_confirmar}")
+    # A SUBSET of `reenviados` above (never a second total), only shown
+    # when it actually fired -- the same "only shown when nonzero" rule
+    # every other optional counter here already follows
+    # (BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1).
+    if contadores.coincididos_por_remitente_original:
+        partes.append(
+            f"coincididos_por_remitente_original={contadores.coincididos_por_remitente_original}"
+        )
     # Only shown when a provider actually skipped something -- a plain
     # Microsoft/Gmail pass, and every IMAP pass before this one ever
     # existed, never had anything to show here, so no existing line
