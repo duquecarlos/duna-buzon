@@ -235,15 +235,19 @@ The commands:
   variable at all -- the host entry script's `reglas`/`reglas-ver` subcommands run it, as `duna`, with
   no env file sourced (see `deploy/host/README.md`).
 - `alertas [--json]` -- read-only, machine-readable: every source currently past its own auth-failure
-  threshold (`"tipo": "auth"`, `BUZON-ALERTA-AUTH-1`), OR -- when it is not already an auth alert -- past
+  threshold (`"tipo": "auth"`, `BUZON-ALERTA-AUTH-1`), OR -- when it is not already an auth alert -- stuck
+  on a permanent Finanzas rejection (`"tipo": "rechazo_permanente"`, no threshold,
+  `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`, see below), OR -- when neither of those explains it -- past
   its own mail-silence threshold (`"tipo": "silencio"` or `"silencio_info"`, `BUZON-ALERTA-SILENCIO-1`/
   `BUZON-SILENCIO-SIN-CORREO-NUEVO-1`, see below), as a JSON
   list, `[]` when none, exit 0 either way. Each entry is
-  `{"fuente": <id>, "tipo": "auth"|"silencio"|"silencio_info", "desde": <ts>, "horas": <n>, "remedio": <how|null>}`
+  `{"fuente": <id>, "tipo": "auth"|"rechazo_permanente"|"silencio"|"silencio_info", "desde": <ts>,
+  "horas": <n, absent for "rechazo_permanente">, "remedio": <how|null>}`
   -- never a token, password or address beyond the source's own id. The host entry script's own `alertas`
   subcommand runs this, as `duna`, the same way `status` runs `estado`; Main's own session-start hub check
-  reads it over `sudo -n` to relay a dead credential or a genuinely gone-quiet source to the desk (a console
-  line for the admin UI is a named follow-up, not built by this slice).
+  reads it over `sudo -n` to relay a dead credential, a source stuck on a permanent rejection, or a
+  genuinely gone-quiet source to the desk (a console line for the admin UI is a named follow-up, not built
+  by this slice).
 
 ### A dead credential becomes visible (BUZON-ALERTA-AUTH-1)
 
@@ -268,6 +272,34 @@ command named is always the one that can actually be typed on the host, never py
 `entrar --fuente <id>`. Main relays an `alertas --json` result to Carlos's own desk at session start; a
 console line surfacing the same thing in the admin UI needs a Buzón-to-console read that does not exist
 yet, named as a follow-up rather than built here.
+
+### A source stuck on a permanent Finanzas rejection becomes visible too (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A)
+
+`finanzas.py`'s `"rechazo_permanente"` (a 400/403/404/405 response, `BUZON-MOTIVO-DE-PARADA-1`) stops the
+whole pass with the cursor UNMOVED -- on purpose, since the next pass retries the exact same message, and a
+message Finanzas keeps rejecting outright is almost always a connector bug worth fixing rather than a bad
+message worth skipping (`BUZON-GRAPH-ADJUNTOS-1` is the real-world story: a `$expand` bug 400'd on every
+matching message, and stopping rather than silently skipping is what let Carlos notice and fix it). The
+same applies to `reenvio`'s own per-object loop, which also treats Finanzas answering `unauthorized` this
+way (that source kind has no credential that can die, so a 401 there is not an auth problem either) and
+simply leaves the object in `pendientes/`, never moved.
+
+Before this slice, this was visible only in `sincronizar`'s own `parada: finanzas enviar http=...` line on
+stderr and in `estado.json`'s matching `parada=...` field -- read by hand, every pass, forever. It never
+reached `alertas --json` (what Main's own hub check actually relays to Carlos's desk) or the Cuenta
+heartbeat, because it looks like neither an auth failure (no credential is involved) nor a quiet mailbox
+(the source keeps "seeing" the one stuck message every pass, so `ultimo_visto_en` keeps moving and the
+silence alert above never fires) -- a source genuinely wedged forever could read as perfectly healthy on
+every automated surface.
+
+Now `historial.jsonl`'s own `rechazo_permanente` field (set directly, the same way `leyo_buzon` already
+is, never inferred from `errors`' own text) drives `estado`'s own `ALERTA rechazo permanente` line,
+`alertas --json`'s `"tipo": "rechazo_permanente"` entry, and the Cuenta heartbeat's `alerta="error"` (the
+contract's own OTHER already-agreed value, `BUZON-CLI-PER-SOURCE-CATCHALL-1`, never a new one) -- read from
+this source's own MOST RECENT retained pass only, so a source that then clears on a later pass stops
+alerting on its own, with no separate marker to reset by hand. Deliberately NO time threshold, unlike the
+auth or silence alert above: a permanent rejection never resolves itself just by waiting, so the very first
+occurrence already means every message or object queued behind it in this source is blocked.
 
 ### A mailbox gone quiet becomes visible (BUZON-ALERTA-SILENCIO-1)
 

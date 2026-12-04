@@ -183,6 +183,68 @@ def test_leyo_buzon_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# `rechazo_permanente` persisted on the pass record
+# (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A)
+# ---------------------------------------------------------------------------
+
+
+def test_rechazo_permanente_ausente_en_una_linea_legada_es_false(tmp_path: Path) -> None:
+    """A line with no `rechazo_permanente` key at all -- exactly what every
+    line written before this field existed looks like -- deserializes to
+    `False`, not an error and not a guess: that pass was never flagged by
+    the alert this field drives, which is exactly what `False` means here,
+    unlike `leyo_buzon`'s own `None` (there is no ambiguous third state to
+    preserve)."""
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO
+    ruta.write_text(
+        json.dumps(
+            {
+                "finalizado_en": "2026-11-01T10:00:00Z",
+                "vistos": 1,
+                "reenviados": 1,
+                "duplicados": 0,
+                "omitidos": 0,
+                "errors": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    registros, descartadas = historial.leer_historial(str(tmp_path))
+    assert descartadas == 0
+    assert registros[0].rechazo_permanente is False
+
+
+def test_rechazo_permanente_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
+    atascada = historial.RegistroPasada(
+        finalizado_en="2026-12-04T10:00:00Z",
+        vistos=1,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        errors="finanzas enviar http=403",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+    limpia = historial.RegistroPasada(
+        finalizado_en="2026-12-05T10:00:00Z",
+        vistos=1,
+        reenviados=1,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        leyo_buzon=True,
+        rechazo_permanente=False,
+    )
+    historial.agregar_pasada(str(tmp_path), atascada)
+    historial.agregar_pasada(str(tmp_path), limpia)
+
+    registros, _ = historial.leer_historial(str(tmp_path))
+    assert [r.rechazo_permanente for r in registros] == [True, False]
+
+
+# ---------------------------------------------------------------------------
 # `ultimo_exito.json`, outside `historial.jsonl`'s own bound (BUZON-ESTADO-REAL-2)
 # ---------------------------------------------------------------------------
 
