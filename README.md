@@ -45,8 +45,13 @@ BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C. A rule-skip that carried a PDF/XML/ZIP
 shape a real bank or employer receipt almost always has -- now counts separately
 (`omitidos_por_reglas_con_adjunto_financiero`), so a bank that changed its sending address or subject
 wording, or one Carlos has not configured a rule for at all, no longer drops silently indistinguishable
-from ordinary non-financial mail, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E. See `CLAUDE.md` for the
-gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md` for the operator steps.
+from ordinary non-financial mail, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E. A fresh census of the whole wire to Finanzas found that an
+attachment Finanzas itself drops from an entry it still stores -- its own `adjuntos_omitidos` field on a
+`200`/`201` response -- was parsed and then discarded: an email could be marked forwarded with the one
+attachment that made it a receipt silently gone on Finanzas' own side and nothing anywhere saying so, now
+fixed and counted (`adjuntos_omitidos_por_finanzas`) by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N. See
+`CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md`
+for the operator steps.
 
 ## Shape
 
@@ -1041,6 +1046,48 @@ and printing that labelled "hoy" would claim activity that never happened, so th
 that source and lets the ALERTA/silence line above it explain why there is nothing to add up today. Counts
 only, never a sender, a subject or an address.
 
+### What Finanzas receives: the wire censused end to end, and one silent drop fixed (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N)
+
+A fresh census of the whole wire to Finanzas (`finanzas.py`, `limites.py`), against the failure that
+matters most: an email marked forwarded that Finanzas never actually stored, or stored with less than
+this connector believes it sent.
+
+| Area censused | Found |
+|---|---|
+| Fields posted per entry | The `meta` form part (`MetaEntrada.como_json`) carries exactly `fuente` (always `"correo"`), `id_externo`, `remitente`, `asunto`, `recibido_en`, `cuerpo_texto`, and `origen` only when `Config.enviar_origen` is set -- these six-or-seven keys, verbatim from `finanzas.py`'s own module docstring, which was itself read from `../finanzas/duna-finanzas-api`'s `EntradaBuzonMeta` (`extra="forbid"`: an eighth key gets a `422`, never silently dropped). No mismatch: this connector never builds or sends a field Finanzas does not declare. |
+| `id_externo` stability | The real RFC822 `Message-ID` header for Graph/Gmail/IMAP, falling back to a SHA-256 content hash (`identidad.identidad_de_contenido`) only when a provider's own row sets `es_identidad_de_contenido` (`BUZON-DEDUPE-SIN-MESSAGE-ID-1`) -- stable across passes and across the `cuenta`/local overlap (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`). Zoho's own `messages/view` never returns a real `Message-ID` for ANY message and was deliberately left off this fallback (`BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`, already named below) -- still open, confirmed unchanged by this slice's own census. |
+| A retry after Finanzas answers 5xx or times out | `enviar_entrada` converts a transport failure, 408, 429 or any 5xx into `estado="retry"` (`finanzas.py:139-141`); `sincronizar.ejecutar_pasada`/`reenvio.ejecutar_pasada_reenvio` stop the WHOLE pass on it with the cursor left exactly where it was before this message (`debe_persistir_cursor` is `False`) -- the next 10-minute timer run re-reads and re-posts the SAME message. **An email is marked `reenviados`/`duplicados` -- the one state this connector persists as "done" -- ONLY on a definitive `200`/`201` answer from Finanzas**, never on a guess; no path sets that counter, advances the cursor, or (for `reenvio`) moves the object to `procesados/` on a transient response. The failure named by this slice's own spec (forwarded-but-never-stored) does not exist in this code today. |
+| A 4xx from Finanzas (validation) | `413`/`422` -> `estado="rejected"`, counted (`omitidos_por_413_422`), cursor advances past it permanently -- Finanzas itself refused this exact entry, re-sending it every pass would only repeat the same rejection. Any OTHER 4xx (`400`/`403`/`404`/`405`) -> `estado="rechazo_permanente"`: the pass STOPS, cursor UNMOVED, so the same message is retried, and rejected again, on every future pass -- deliberately never silently skipped, because a 400 is almost always a connector bug worth Carlos noticing (the `BUZON-GRAPH-ADJUNTOS-1` story, `README.md` above) rather than a bad message worth discarding. Both are already surfaced to the operator -- `estado`'s own `ALERTA rechazo permanente` line and `alertas --json`'s `"tipo": "rechazo_permanente"` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`). No mismatch. |
+| The size of what is posted | `adjuntos.empacar` MEASURES the real encoded multipart body before sending (`httpx.Request.read()`), never estimates it, against Finanzas' own 12,582,912-byte ceiling, 10 MiB per file and 10 attachments per entry -- already covered above ("Attachments: what gets fetched..."). No new finding. |
+| **What happens to an attachment Finanzas refuses** | **Found and fixed here.** Finanzas' own `200`/`201` response body carries `adjuntos_omitidos`: how many of the attachments THIS entry's multipart POST included were themselves dropped on Finanzas' own side, even for an entry it otherwise stored. `finanzas.enviar_entrada` already parsed this into `ResultadoEnvio.adjuntos_omitidos` -- but nothing downstream ever read it. An email could be marked `reenviados`, cursor advanced, everything this connector's own records call success, while the one attachment that made it a receipt was silently gone on Finanzas' own side, with nothing anywhere -- not a log line, not `estado`, not `alertas --json` -- ever saying so. |
+
+**The fix.** `Contadores` gains `adjuntos_omitidos_por_finanzas` (`sincronizar.py`): accumulated from
+`resultado.adjuntos_omitidos` on both the `"forwarded"` and `"duplicated"` branches, in
+`sincronizar.ejecutar_pasada` and `reenvio.ejecutar_pasada_reenvio` alike (the dedicated `reenvio` source
+posts through the same `FinanzasClient`, so it can report the identical thing). `registro.linea_resumen`
+prints it as `adjuntos_omitidos_por_finanzas=<n>`, only when nonzero -- the same "only shown when it found
+something" rule every other optional counter here already follows, so a pass where every posted
+attachment survived has a byte-identical line to before this slice. A SUM across this pass's own entries,
+never a filename, an entry id or which attachment -- the same content-free discipline every counter here
+already keeps.
+
+**Named, not built here (ranked):**
+
+1. **The reason Finanzas dropped it.** The wire's own `adjuntos_omitidos` is an integer with no reason
+   attached (`docs/buzon.md`/`EntradaBuzonMeta`'s own response shape, read from the client code, never
+   guessed) -- this connector cannot tell "Finanzas' own dedup already had this exact file" apart from "a
+   type or size rule Finanzas enforces independently of this connector's own" from that count alone.
+   Telling them apart needs Finanzas to say more on the wire -- a cross-repo change, outside this
+   repository's own `touches:`, and a question for whoever owns `duna-finanzas-api`'s own response shape.
+2. **`adjuntos_descartados` conflates four different reasons.** `adjuntos.empacar` drops an attachment
+   for being over 10 MiB, for not sniffing as a known type, for being the 11th in one entry, or for
+   pushing the whole body over the 12,582,912-byte ceiling -- all four fold into the ONE count
+   `adjuntos_descartados` already carries (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`'s own module, unchanged
+   by this slice). An operator who sees that count rise has no way to tell which of the four happened
+   without reading a real attachment's own bytes by hand -- a reporting-shape question (whether this is
+   worth four new counters, or a different field entirely) rather than a mechanical reuse of this slice's
+   own fix, so left as a RULING for whoever next touches `adjuntos.py`.
+
 ### Provider rate limits and quotas: Gmail/Zoho now retry in-pass, like Graph already did (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J)
 
 A fresh census, re-confirming `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
@@ -1222,6 +1269,15 @@ its `.prev` copy); see `runbooks/systemd-endurecimiento.md` for the desk's own a
     own gate. Not built here: this slice found no evidence Gmail ever omits a filename for an attached
     `.eml` specifically (unlike a tiny embedded inline image, which commonly has none), so narrowing the
     existing filter would be guessed, not measured.
+18. **New, named here**: `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1` -- Finanzas' own `adjuntos_omitidos` is an
+    integer with no reason attached; this connector cannot tell its own dedup apart from a type/size rule
+    Finanzas enforces independently from that count alone. Cross-repo, outside this repository's own
+    `touches:` -- a question for whoever owns `duna-finanzas-api`'s own response shape.
+19. **New, named here**: `BUZON-ADJUNTO-DESCARTADO-RAZON-1` -- `adjuntos.empacar`'s own `adjuntos_descartados`
+    folds four different drop reasons (over 10 MiB, unrecognised type, 11th-plus attachment, over the whole-
+    body ceiling) into one count; an operator cannot tell which happened without reading the attachment's
+    own bytes by hand. A reporting-shape RULING (whether this is worth separate counters, or a different
+    field) for whoever next touches `adjuntos.py`, not a mechanical reuse of this slice's own fix.
 
 ## Gate
 

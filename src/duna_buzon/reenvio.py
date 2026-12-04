@@ -640,9 +640,13 @@ def ejecutar_pasada_reenvio(
 
             if resultado.estado == "forwarded":
                 contadores.reenviados += 1
+                if resultado.adjuntos_omitidos:
+                    contadores.adjuntos_omitidos_por_finanzas += resultado.adjuntos_omitidos
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
             elif resultado.estado == "duplicated":
                 contadores.duplicados += 1
+                if resultado.adjuntos_omitidos:
+                    contadores.adjuntos_omitidos_por_finanzas += resultado.adjuntos_omitidos
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
             elif resultado.estado == "rejected":
                 contadores.omitidos_por_413_422 += 1

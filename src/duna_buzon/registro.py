@@ -19,9 +19,12 @@ ORIGINAL sender rather than its outer one
 second total, BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1), plus -- only
 when nonzero -- how many INLINE attachments were fetched and forwarded
 anyway because their own name looked PDF/XML/ZIP-shaped
-(`adjuntos_en_linea_incluidos`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G) --
-never a sender, a subject, a body, a filename, a token, a cache or a Graph
-message id."""
+(`adjuntos_en_linea_incluidos`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G),
+plus -- only when nonzero -- how many attachments FINANZAS ITSELF dropped
+from an entry it otherwise stored, read straight off its own 200/201
+response body (`adjuntos_omitidos_por_finanzas`,
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N) -- never a sender, a subject, a
+body, a filename, a token, a cache or a Graph message id."""
 
 from __future__ import annotations
 
@@ -88,6 +91,12 @@ def linea_resumen(
     # here, so no existing line changes.
     if contadores.adjuntos_en_linea_incluidos:
         partes.append(f"adjuntos_en_linea_incluidos={contadores.adjuntos_en_linea_incluidos}")
+    # Only shown when Finanzas' own response actually reported dropping
+    # something from an entry it otherwise stored -- a plain pass where
+    # every posted attachment survived never had anything to show here, so
+    # no existing line changes (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N).
+    if contadores.adjuntos_omitidos_por_finanzas:
+        partes.append(f"adjuntos_omitidos_por_finanzas={contadores.adjuntos_omitidos_por_finanzas}")
     # Only shown when a provider actually skipped something -- a plain
     # Microsoft/Gmail pass, and every IMAP pass before this one ever
     # existed, never had anything to show here, so no existing line
