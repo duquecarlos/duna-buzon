@@ -1127,7 +1127,7 @@ whole pass and make the operator wait for the next timer run?
 | Graph (`graph.py`) | Already retries a transport failure or 429/500/502/503/504 in-pass, up to twice, honouring the response's own `Retry-After` (`BUZON-GRAPH-TIMEOUT-1`/`BUZON-GRAPH-502-1`). | Unchanged -- this slice's own fix widens the SAME shape to the other two HTTP-based providers rather than touching Graph's own already-tested code. |
 | Gmail (`gmail.py`) | `_get` had NO retry at all: any non-200/401 status, a 429 throttle included, raised `GmailErrorTransitorio` on the FIRST attempt, ending the whole pass for that source. | **Fixed.** `_get` now retries exactly like `GraphClient._get`, importing the same `_CODIGOS_REINTENTABLES`/`_ESPERAS_BASE_SEGUNDOS`/`_REINTENTOS_MAXIMOS`/`_espera_retry_after` from `graph.py` -- one shared definition of "what Graph itself documents, or is observed in production, as transient," never a second one risking drift. |
 | Zoho (`zoho.py`) | Same gap, same shape: `_get` had no retry, and a 429 at the HTTP level raised `ZohoErrorTransitorio` immediately. | **Fixed**, the same way, at the HTTP level in `_get` -- before Zoho's own JSON envelope (`status.code`) is ever parsed, since a 429 never carries that envelope anyway. |
-| IMAP (`cliente_imap.py`) | A connection-level failure (`OSError`/`imaplib.IMAP4.abort`) or a transient `NO` response stops the pass on the first failure, with no in-pass retry. | **Unchanged -- named below.** IMAP has no HTTP status code or `Retry-After` header to retry against; widening this shape to it is a differently-shaped design question (named below as its own follow-up), not a straightforward reuse of the HTTP-based fix. |
+| IMAP (`cliente_imap.py`) | A connection-level failure (`OSError`/`imaplib.IMAP4.abort`) or a transient `NO` response stops the pass on the first failure, with no in-pass retry. | **Fixed by `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (2026-12-04), see this file's own section below** -- IMAP's own transient class (a reset, EOF, timeout, BYE, or `NO`/`BAD [UNAVAILABLE]`/`[INUSE]`), the same backoff budget, imported, never a second copy. |
 
 **Why this is not "retry hot" in the dangerous sense.** `cli.py` makes no immediate re-attempt of a whole
 source either way -- a pass that exhausts its own in-pass retry budget still stops exactly as before this
@@ -1354,13 +1354,9 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
    `status` (`comando_estado`) never folds the unread-backlog count `carpetas`/`carpetas-graph` already
    know how to compute into its own output; an operator has to think to run a second, separate command to
    see it. A cadence/opt-in design question, not a plain reuse.
-6. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`, unchanged):
-   `BUZON-ZOHO-GMAIL-429-RETRY-1` is now BUILT for Gmail and Zoho -- closed for the two providers its own
-   name actually named. IMAP (`cliente_imap.py`) still stops on the first connection-level failure or
-   transient `NO` response with no in-pass retry: left open because IMAP has no HTTP status code or
-   `Retry-After` header to retry against, so widening the same shape to it is a differently-shaped design
-   question (what counts as "transient" for a raw `OSError`/`abort`, and what backoff makes sense with no
-   server-supplied wait hint), not a mechanical reuse of the fix just built.
+6. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`). **Closed
+   2026-12-04, see this file's own section below:** IMAP now has the same in-pass retry Gmail/Zoho already
+   had, for its own transient class (a reset, EOF, timeout, BYE, or `NO`/`BAD [UNAVAILABLE]`/`[INUSE]`).
 7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
 8. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
@@ -1460,6 +1456,39 @@ wires it into `_ejecutar_una_fuente_reenvio` with the exact same message shape
 three counts (`vistos`/`reenviados`/`duplicados`), never an object key or anything from its content
 (invariant 2). `None` (every caller before this slice) means today's behaviour exactly: no progress
 line, ever.
+
+### IMAP gets its own in-pass retry, the follow-up BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J left open (BUZON-IMAP-REINTENTO-TRANSITORIO-1, 2026-12-04)
+
+Sweep J gave Gmail and Zoho an in-pass retry on a 429/5xx, same shape as Graph already had, but left IMAP
+open: it has no HTTP status code or `Retry-After` header to retry against, so widening that SAME shape to
+it needed its own answer to "what counts as transient, and what backoff makes sense with no server-
+supplied wait hint." This slice answers it: IMAP's own transient class is a connection reset or EOF, a
+socket timeout, an unsolicited BYE (imaplib surfaces all three as a raw `OSError` or its own `abort`), or
+a `NO`/`BAD` carrying RFC 5530's `[UNAVAILABLE]`/`[INUSE]` -- and the backoff is the SAME one Graph/Gmail/
+Zoho already share (`graph._ESPERAS_BASE_SEGUNDOS`/`_REINTENTOS_MAXIMOS`, imported, never a second copy),
+since there is no server-supplied wait hint to prefer over it.
+
+**What changed.** `ClienteImap._invocar_con_reintento` wraps every command this provider sends (`LIST`,
+`EXAMINE`, `UID SEARCH`, `UID FETCH`) with the retry: a connection-level failure or a transient `NO`/`BAD`
+is retried at most twice, and on each retry the connection is rebuilt from scratch (a best-effort
+`logout` first, the same defensive shape `cerrar` already uses) and whichever folder was selected before
+the failing call is re-`EXAMINE`d before the SAME command is retried -- a fresh connection starts with
+nothing selected. `self.reintentos_usados` counts them the same way `GraphClient`/`GmailClient`/
+`ZohoMailClient` already do, read by `cli.py` through the same `getattr(..., 0)` fallback, so no wiring
+change was needed there at all.
+
+Exhausting the budget changes nothing about which failures stop the whole pass: a connection-level one
+still raises `ClienteImapConexionError` and stops the whole source (`BUZON-IMAP-CONEXION-ROTA-1`,
+unchanged), and a persistently-transient `NO`/`BAD` still isolates to one folder or message
+(`BUZON-IMAP-MENSAJE-AISLADO-1`, unchanged) -- only a SINGLE blip now rides out rather than ending the
+pass or wedging a folder for the next 10-minute timer run. Authentication is never retried: `LOGIN` is
+outside `_invocar_con_reintento` entirely. The per-folder UID watermark (`BUZON-IMAP-FECHA-DROP-
+VISIBLE-1`) only ever advances AFTER a message's FETCH actually succeeds, so a FETCH that fails and is
+retried, or succeeds on the first try, is yielded (and its cursor advanced) exactly once -- a retry this
+slice recovers from never re-sends anything already forwarded this pass.
+
+Never a second retry helper: `_ESPERAS_BASE_SEGUNDOS`/`_REINTENTOS_MAXIMOS` are imported straight from
+`graph.py`, the same ones Gmail/Zoho already reuse.
 
 ## Gate
 
