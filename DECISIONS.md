@@ -7544,3 +7544,82 @@ own boundary, never the per-message one that sweep already built.
    several prior slices have now hit.
 7. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
    worker cannot run -- not attempted this slice either.
+
+## BUZON-WRAPPER-AYUDA-SEGURA-1-M -- finishes BUZON-WRAPPER-AYUDA-SEGURA-1, merging the approved operator help (2026-12-04)
+
+### Why
+
+`BUZON-WRAPPER-AYUDA-SEGURA-1` built `help`/`--help`/`-h` (bare, or after any verb), a `--dry-run` on
+every verb that changes something and did not already preview by default, and `rollback-script` now
+naming what it is about to restore before acting even with no flag -- same shape as Lugares'
+`LUGARES-ROLLBACK-SCRIPT-AYUDA-1.G`, merged and live 4 Dec. That slice landed its commit, ran a green
+gate, and stopped `AWAITING_APPROVAL` for one reason only: the new usage/help text is new text a human
+reads, which trips merge policy A's customer-bytes condition on its face. This slice is the merge-only
+finish, dispatched under `ORCH-CARLOS-DELEGATES-TIER-1-1` with the approval reason "Operator-only
+wrapper help that makes rollback-script safe to ask about; reviewed against the report and the Lugares
+precedent."
+
+### Classification, re-checked against the actual diff, not the spec's description of it
+
+The text in question is `usage()`/`_texto_uso()`/`mostrar_ayuda()`'s own output from
+`deploy/host/duna-deploy-buzon`, and the matching prose in `deploy/host/README.md`. Both are read only
+by whoever runs `sudo -n /usr/local/sbin/duna-deploy-buzon ...` directly on `duna-prod-1` -- Carlos
+himself over SSH, or the Personal desk relaying his own words, never a Duna customer, operator-app user
+or owner-app user. No schema or migration (no file this script reads or writes gained, lost, or
+reshaped a field: `parse_args` grew new flag branches, nothing on disk changed shape). No cross-repo
+contract or DTO change (nothing here touches `finanzas.py`, `limites.py`, or any wire this repository
+sends). So this is operator-facing help text, not customer-facing bytes, confirmed independently of the
+spec's own claim -- the diff itself never reaches a customer, operator-app, or owner-app surface.
+
+### Gate, measured
+
+Supplied floor (`BUZON-WRAPPER-AYUDA-SEGURA-1`'s own observed report): commit `263f021` on
+`feat/buzon-wrapper-ayuda-segura-1`, tree clean, full gate GREEN, 55 new tests. This slice's own `HEAD`
+on that branch was already exactly `263f021138a405bac7429bf8565e7ab9056db83d` before any work began, so
+the floor's tree and this slice's starting tree are the same commit, not merely similar. `main`
+(`982d69c3cd8466497f73c6b3049b716de6a07c8b`) was still the exact merge-base between `main` and the
+branch, so main had not moved and no merge-main-into-branch step was needed.
+
+Run once, on that final tree, rather than trusted on the floor's claim alone (no literal tree sha came
+with it to verify against, only the commit):
+
+    uv run pytest -q
+    1079 passed, 11 skipped in 158.87s (0:02:38)
+
+    uv run pytest -q --collect-only
+    1090 tests collected in 5.46s
+
+1079 + 11 = 1090, matching the collected count exactly. Reconciled against `main`'s own prior entry
+(`BUZON-CLI-PER-SOURCE-CATCHALL-1`, above: 1024 passed + 11 skipped = 1035 collected): 1090 - 1035 = 55
+new collected and 1079 - 1024 = 55 new passed, matching the spec's own "55 new tests" claim exactly --
+0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Merged `--no-ff` into `main` as `09af68e3491c508975d876bc060e7b8e2c4a03d9`, first parent
+`982d69c3cd8466497f73c6b3049b716de6a07c8b` (main's own prior tip), second parent
+`263f021138a405bac7429bf8565e7ab9056db83d` (the slice branch's tip, unchanged since
+`BUZON-WRAPPER-AYUDA-SEGURA-1`). `git rev-parse HEAD^{tree}` on both the slice branch and the merge
+commit equal `73e76080d789d8e9e4859034e6b657273317c97f` exactly, and `git diff` between the merge commit
+and the branch tip is empty -- proven tree-identical, so the gate above carries forward for the merge
+without re-running it a second time.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration, no cross-repo contract or DTO change, and the new text is operator-only --
+Carlos or the Personal desk relaying his own words on `duna-prod-1`, never a customer, operator-app, or
+owner-app surface (see "Classification" above). All three conditions clear on this slice's own
+independent read of the diff, matching the dispatching spec's own approval reason, so this merges on
+green without a further approval round, under the standing delegation `ORCH-CARLOS-DELEGATES-TIER-1-1`.
+
+### Attribution
+
+Carlos, through Main, delegated this merge-only finish under `ORCH-CARLOS-DELEGATES-TIER-1-1`, citing
+`BUZON-WRAPPER-AYUDA-SEGURA-1`'s own observed report and the Lugares precedent
+(`LUGARES-ROLLBACK-SCRIPT-AYUDA-1.G`) as the review already done.
+
+### Open follow-ups, ranked
+
+Unchanged from `BUZON-CLI-PER-SOURCE-CATCHALL-1`'s own list above (1-7) -- this slice touched only
+`deploy/host/README.md`, `deploy/host/duna-deploy-buzon`, and `tests/test_host_deploy_entry_script.py`,
+none of which bear on any of them.
