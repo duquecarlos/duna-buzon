@@ -1134,11 +1134,34 @@ of those directives is set, that `ReadWritePaths=` matches the wrapper's own `$D
 that it covers every path this codebase's own writers use and nothing wider.
 
 The wrapper's own `estado`/`alertas`/`carpetas`/`fijar-carpetas`/`rebobinar-cursor` calls run through
-`systemd-run` as a SEPARATE transient unit, not through `duna-buzon.service` itself -- they carry their
-own `--property=EnvironmentFile=`/`--property=WorkingDirectory=` but never inherit this unit's own
-sandbox directives, so none of them needed a change to keep working, and none gained the same hardening
-either. See `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy check
-(`systemd-analyze security`) and what to do if a pass starts failing with a permission error.
+`systemd-run` as a SEPARATE transient unit, not through `duna-buzon.service` itself -- they carried their
+own `--property=EnvironmentFile=`/`--property=WorkingDirectory=` but never inherited this unit's own
+sandbox directives, so they ran LESS sandboxed than the scheduled pass. **Closed by
+`BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1`, see that section below.** See `runbooks/systemd-endurecimiento.md`
+for the desk's own after-deploy checks (`systemd-analyze security`, and now `estado`/`alertas`) and what
+to do if a pass or an operator command starts failing with a permission error.
+
+### The operator commands, sandboxed to match the unit (BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1)
+
+Named as a follow-up by `BUZON-SYSTEMD-ENDURECIMIENTO-1`'s own section above: the scheduled pass was
+sandboxed, but the wrapper's own six `systemd-run` call sites (`estado`'s own health check, `alertas`,
+`carpetas`/`carpetas-graph`, `fijar-carpetas`, `rebobinar-cursor`) started their own transient units with
+only `--property=EnvironmentFile=`/`--property=WorkingDirectory=`, so they ran with NONE of
+`duna-buzon.service`'s own sandbox. One shared array in the wrapper, `PROPIEDADES_SANDBOX_COMUNES`,
+defines `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
+`ProtectKernelTunables=`/`ProtectKernelModules=`/`ProtectControlGroups=yes`, `RestrictSUIDSGID=yes` and
+`LockPersonality=yes` -- exactly the unit's own values for those same directives, never a second,
+independently-maintained copy -- and every one of the six call sites now passes it, plus the one
+directive that legitimately differs per call: `ReadOnlyPaths=$DATOS_DIR` for the four read-only commands
+(`estado`, `alertas`, `carpetas`/`carpetas-graph`), `ReadWritePaths=$DATOS_DIR` for the two that write
+(`fijar-carpetas`, `rebobinar-cursor`). `_desc_estado_health`'s own `--dry-run` descriptor, and
+`fijar-carpetas --dry-run`'s own preview line, describe the same sandbox the real calls now carry, so
+neither preview goes stale. `tests/test_wrapper_systemd_run_endurecimiento.py` parses the wrapper and the
+unit as text and asserts the shared array's values equal the unit's own values for those directives (so
+the two can never drift apart), that every one of the six call sites uses the shared array, and that
+each grants exactly `ReadOnlyPaths=$DATOS_DIR` or `ReadWritePaths=$DATOS_DIR` and nothing else. Reversible
+with the wrapper's own `rollback-script` (it restores the entry script, where this hardening lives, from
+its `.prev` copy); see `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy check.
 
 ### Open follow-ups, ranked
 
