@@ -13399,3 +13399,176 @@ silent, typo-shaped gap between "signs in cleanly" and "ever sees a single messa
 15. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
     slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
     OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-X -- an empty `BUZON_DATOS` no longer silently redirects every state file into the working directory (2026-12-04)
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). No
+TAKE FIRST item this round -- both earlier ones (W, V) had already shipped -- and the dispatch pointed
+straight at a fresh lens of its own: STARTUP AND CONFIGURATION. Start the service with each required
+setting missing, empty, malformed (a URL without a scheme, a non-numeric interval, an unreachable
+Finanzas URL) or pointing at the wrong environment, and ask whether it refuses to start with one plain
+line naming the setting, or starts and fails silently on every pass, and whether the wrapper's own
+`status` reflects it.
+
+### The walk, and what was already right
+
+`config.py`'s own discipline turned out to be thorough almost everywhere this lens asked about, each
+point confirmed by reading the code and, where a gap might exist, proving it with a probe rather than
+guessing:
+
+- **Every required variable** (`BUZON_GRAPH_CLIENT_ID`, `BUZON_CLAVE_CIFRADO`, `FINANZAS_BUZON_TOKEN`)
+  missing OR empty is refused by `_requerido`, naming the variable, never its value --
+  `tests/test_config.py::test_cada_variable_requerida_se_nombra_al_faltar` already proves this for all
+  three.
+- **A malformed `BUZON_CLAVE_CIFRADO`** (not base64, or decoding to the wrong length) is refused by
+  name, already tested.
+- **A scheme-less or non-loopback `BUZON_FINANZAS_URL`** is refused by `_validar_url_finanzas` --
+  `urlsplit` gives a scheme-less value an empty `scheme`, which already fails the `!= "http"` check the
+  same way a wrong scheme does (confirmed directly: `urlsplit("127.0.0.1:8010").scheme == ""`); an empty
+  string reaches the SAME check, since `.get(key, default)` only substitutes the default when the key is
+  MISSING, not when it is present and empty -- so `BUZON_FINANZAS_URL=""` is already refused too, by
+  name, not silently defaulted. Already tested for every non-loopback case.
+- **A non-numeric or non-positive `BUZON_ALERTA_AUTH_HORAS`/`BUZON_ALERTA_SILENCIO_HORAS`** is refused
+  by name via `_horas_positivas_desde_entorno`; empty is treated as unset (the documented default
+  applies) -- already tested for both.
+- **A half-configured `BUZON_CUENTA_*` or `BUZON_REENVIO_R2_*` group** (one variable set, its three
+  siblings not) is refused by name, never silently treated as "not configured" -- already tested for
+  both groups.
+- **An unreachable `BUZON_FINANZAS_URL`** (Finanzas simply not running on that loopback port) is not,
+  and should not be, validated AT STARTUP -- this repository has no business making a network call
+  before its first real pass -- but is never silent either: `finanzas.FinanzasClient.enviar_entrada`
+  catches `httpx.TransportError`, retries in-pass, and on exhaustion returns `estado="retry"`, which
+  `sincronizar.py` turns into `motivo="finanzas enviar error=ConnectError"` -- one plain line on stderr,
+  `estado.json` and `historial.jsonl` both record it, and the pass exits 1 every single time until
+  Finanzas is reachable again. Already tested
+  (`tests/test_sincronizar.py` around `motivo == "finanzas enviar error=ConnectError"`).
+- **The wrapper's own `status`/health check DOES reflect a startup refusal.** `__main__.py`'s `main`
+  builds `Config` for every command but `validar-reglas`, catches `ConfigError` and prints `error:
+  <message>` naming the variable, exit 1 -- and `deploy/host/duna-deploy-buzon`'s `_chequear_salud`
+  (shared by `status`, `deploy`'s own final check and the rollback re-check) runs exactly `python -m
+  duna_buzon estado` through `systemd-run --pipe`, so that same line and that same exit code surface
+  straight through to the operator running `duna-deploy-buzon status` -- confirmed by reading
+  `cmd_status`/`cmd_deploy`/`revertir_despliegue` side by side, and already covered at the `main()` level
+  by `tests/test_main.py::test_variable_faltante_devuelve_1_y_nombra_la_variable`.
+
+### The real gap: an explicitly empty `BUZON_DATOS` silently became the current working directory
+
+`directorio_datos` was the ONE setting in `config.py` that did not follow its own module's stated
+convention. Every other optional-with-default variable here treats an empty value the same as an
+absent one (`_horas_positivas_desde_entorno`'s own `valor is None or valor == "": return
+predeterminado`), but `directorio_datos` was built with plain `entorno.get(_VAR_DATOS,
+_DATOS_PREDETERMINADO)` -- and `dict.get(key, default)` only substitutes `default` when `key` is
+MISSING, never when it is present and empty. Measured directly:
+`os.environ.get("BUZON_DATOS", "DEFAULT")` after `os.environ["BUZON_DATOS"] = ""` returns `""`, not
+`"DEFAULT"`. An explicitly empty `BUZON_DATOS` (a blank line in the systemd `EnvironmentFile`, a
+templating bug that leaves the value unset-but-present) therefore built a `Config` with
+`directorio_datos == ""` -- no `ConfigError`, no refusal, nothing printed anywhere.
+
+Every later directory operation in this codebase joins paths under `config.directorio_datos` with
+`Path`/`pathlib`, and `Path("")` resolves to the process's own CURRENT WORKING DIRECTORY (measured:
+`Path("").resolve()` on this machine returned the repository checkout itself). Under this service's own
+unit, `WorkingDirectory=$REPO` (`deploy/host/duna-deploy-buzon`'s `_chequear_salud`/`cmd_deploy`'s own
+`systemd-run --property=WorkingDirectory=$REPO`), which means a pass run under this bug would have
+written the encrypted MSAL token cache, every IMAP credential, every cursor, `estado.json` and
+`historial.jsonl` directly into the REPOSITORY CHECKOUT on the host -- never mode 0700, never excluded
+from a future `git status`, and silently, forever, every single pass, exactly the "starts and fails
+silently" shape this slice's own lens asked about. This is the one place in `config.py` invariant 5's
+own promise ("the data directory ... is mode 0700 and every file in it is mode 0600") could be defeated
+entirely by one blank environment-file line, with no error at any point.
+
+### What this slice built
+
+`Config.desde_entorno` now reads `directorio_datos` the same way every other optional-with-default
+variable in this module already does: `entorno.get(_VAR_DATOS) or _DATOS_PREDETERMINADO` -- `None` or
+`""` both fall through to the documented default, exactly like an absent variable. No behaviour changes
+for every deployment that already sets `BUZON_DATOS` to a real path, or leaves it unset entirely; only
+the one silent misconfiguration (explicitly empty) is now caught, by falling back rather than by
+refusing -- the same choice this module already made for the two `_horas_*` variables, since a missing
+or blank value here is exactly as recoverable as a missing or blank threshold, unlike a malformed
+`BUZON_CLAVE_CIFRADO` or a non-loopback `BUZON_FINANZAS_URL`, which are refused outright because no
+default could ever be the right answer for either.
+
+### Tests, measured
+
+1 new `def test_` in `tests/test_config.py`, beside the existing `BUZON_DATOS` default test:
+
+1. `test_directorio_datos_vacio_usa_el_valor_predeterminado` -- `BUZON_DATOS` set to `""`:
+   `config.directorio_datos == "/srv/duna/data/buzon"` -- proven failing before this slice's own fix
+   (`directorio_datos` would have been `""`).
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1350 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate-out/gate.xml
+    1328 passed, 22 skipped in 322.06s (0:05:22)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W`'s own measured 1349
+collected / 1327 passed / 22 skipped, this slice's own branch point, `5060213`): 1350 - 1349 = 1 new
+collected, 1328 - 1327 = 1 new passed, 22 - 22 = 0 new skipped -- matching the 1 new test item exactly, 0
+new failures, nothing pre-existing broke. No shell redirection: the collect-only count was read directly
+from the tool result; the gate's own JUnit artifact was written under `.gate-out/` (already gitignored)
+and never committed.
+
+Merged to `main` with `git merge --no-ff` (merge commit `8cc53052b53a3cc29d4f46a67406e0be870a2641`); the
+merge commit's own tree (`472a5e746ecf766077556aba7a34bc1e6983039e`) is identical to the slice branch's
+own tree at the same name, proving nothing else moved during the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own shape changed
+(only WHICH path `directorio_datos` resolves to when the variable is empty, never the files written
+under it). No cross-repo contract or DTO change -- Finanzas' wire, Cuenta Duna's pull/push and the R2
+wire are all entirely untouched. No customer-facing bytes -- this repository has no product or UI, and
+Carlos is this system's own administrator running this CLI by hand, the same precedent every earlier
+slice here has used. All three conditions clear, so this slice merges on green without waiting for
+further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+Unchanged by this slice's own narrow fix -- the full ranked list from `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-W` stays open, in the same order, none of it touched by this entry:
+
+1. `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` -- Cuenta Duna's own OAuth round trip, cross-repo, outside this
+   repository's own `touches:`.
+2. A message a provider isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, forever,
+   with no threshold or escalation (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`).
+3. `total_diario.json`'s own "hoy(<fecha>)" label, keyed by UTC midnight while Carlos's own business runs
+   on America/Bogota (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`) -- a product-wording ruling.
+4. A far-PAST `Date` header on a `reenvio` object is still trusted without bound
+   (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`) -- needs a business threshold.
+5. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated
+   `ALERTA`/`alertas --json` entry (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`).
+6. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`) -- needs
+   a real account.
+7. `zoho.py` never sets `MensajeCompleto.es_html` at all (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S`) --
+   needs a documentation-confirmed answer.
+8. The Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`).
+9. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` -- each needs a
+   real forward against a real mailbox.
+10. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` -- a cadence/opt-in design question.
+11. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`).
+12. `BUZON-IMAP-FILENAME-RFC2231-1` -- cosmetic, the bytes are never lost.
+13. A 50 MB body is never capped before being fetched and fed through `html.parser`
+    (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`).
+14. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (cross-repo).
+15. Every OTHER cross-repo follow-up this repository already carried: `FIN-API-BUZON-PARSER-CENSO-
+    FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo
+    siblings.
+16. `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (**new, named here**): `BUZON_REENVIO_R2_ENDPOINT` is the
+    one URL-shaped setting in `config.py` with no scheme/shape validation at all (unlike
+    `BUZON_FINANZAS_URL`/`BUZON_CUENTA_URL`) -- a malformed value is still never silent (measured:
+    `httpx.Client(base_url=...)` builds without error, but the first real request raises
+    `httpx.UnsupportedProtocol`, a `TransportError` subclass, which `R2Client`/`reenvio.py` already catch
+    and turn into a clean, logged per-pass stop), so this is a smaller, consistency-only gap, not a
+    silent one -- left open rather than bundled into this slice's own narrower fix.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught,
+and put work in every queue"). This dispatch pointed straight at the FRESH lens its own spec named --
+startup and configuration, walked setting by setting -- and the one real defect this entry fixes is
+exactly the one place that lens's own question ("fails silently on every pass?") had a genuine, literal
+answer: yes, for one blank environment-file line, until now.
