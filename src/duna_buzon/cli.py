@@ -585,7 +585,12 @@ def _agregar_historial(
     This never shows up as an auth failure (no credential is involved) or a
     quiet mailbox (the source keeps "seeing" the stuck item every pass, so
     `ultimo_visto_en` keeps moving and the silence alert never fires) --
-    `_entrada_rechazo_permanente` is the one place that reads it back."""
+    `_entrada_rechazo_permanente` is the one place that reads it back.
+
+    Also folds this pass's own counts into `total_diario.json`
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H), keyed by `finalizado_en`'s
+    own UTC date -- unconditionally, success or stop alike, the one place
+    every pass of every source already passes through."""
     registro_pasada = modulo_historial.RegistroPasada(
         finalizado_en=registro.formato_fecha_utc(finalizado_en),
         vistos=contadores.vistos,
@@ -603,6 +608,7 @@ def _agregar_historial(
         rechazo_permanente=rechazo_permanente,
     )
     modulo_historial.agregar_pasada(directorio, registro_pasada)
+    modulo_historial.acumular_total_diario(directorio, registro_pasada, fecha=finalizado_en.date().isoformat())
     if leyo_buzon:
         modulo_historial.guardar_ultimo_exito(
             directorio,
@@ -1361,6 +1367,25 @@ def comando_sincronizar(config: Config) -> int:
     return 1 if algun_fallo_no_alertado else 0
 
 
+def _imprimir_total_diario(id_fuente: str, directorio: str, ahora: datetime.datetime) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H -- this source's own running
+    total since UTC midnight, from `total_diario.json`, which survives
+    `historial.jsonl`'s own 20-pass (roughly 3-hour, at the timer's 10-minute
+    cadence) window. Printed only when the file's own `fecha` matches
+    TODAY's, by `ahora`'s own clock: a source stuck for days shows a stale
+    date there (correctly -- see `historial`'s own module docstring), and
+    repeating a day-old total labelled as "today" would mislead rather than
+    help, so this stays silent and lets the ALERTA/silence line above
+    explain why there is nothing to add up today."""
+    total = modulo_historial.cargar_total_diario(directorio)
+    if total is None or total.fecha != ahora.date().isoformat():
+        return
+    print(
+        f"fuente={id_fuente} hoy({total.fecha}) vistos={total.vistos} reenviados={total.reenviados} "
+        f"duplicados={total.duplicados} omitidos={total.omitidos} pasadas={total.pasadas}"
+    )
+
+
 def _imprimir_historial(id_fuente: str, directorio: str, limite: int) -> None:
     """A compact table of PREVIOUS passes -- the line just printed above
     this (from `estado.json`) already shows the latest one, so this drops
@@ -1429,6 +1454,8 @@ def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
         ruta_estado = Path(directorio) / NOMBRE_ARCHIVO_ESTADO
         if ruta_estado.is_file():
             print(f"fuente={fuente.id} {ruta_estado.read_text(encoding='utf-8').strip()}")
+
+        _imprimir_total_diario(fuente.id, directorio, _ahora())
 
         _imprimir_permisos_fuente(fuente, directorio)
 
