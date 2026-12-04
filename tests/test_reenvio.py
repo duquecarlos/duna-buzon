@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime
+import json
+import re
 from email.mime.application import MIMEApplication
 from email.mime.message import MIMEMessage
 from email.mime.multipart import MIMEMultipart
@@ -148,10 +150,18 @@ def test_extrae_los_adjuntos_del_mensaje_anidado_no_del_envoltorio() -> None:
     assert [a.nombre for a in origen.adjuntos] == ["recibo.pdf"]
 
 
-def _correo_reenviado_con_bloque_citado() -> bytes:
+def _correo_reenviado_con_bloque_citado(
+    *,
+    wrapper_message_id: str = "<wrapper-1@gmail.com>",
+    wrapper_fecha: str = "Tue, 01 Dec 2026 10:05:00 +0000",
+) -> bytes:
     """Tier 2: no separate MIME structure -- a manually forwarded message
     whose own body quotes the original's headers as plain text, Gmail's
-    "---------- Forwarded message ---------" shape."""
+    "---------- Forwarded message ---------" shape. `wrapper_message_id`/
+    `wrapper_fecha` are THIS SEND's own identity (the wrapper email the
+    person just composed and sent), never the original bank email's --
+    two different values here, everything else unchanged, is exactly what
+    forwarding the same original a second time produces."""
     cuerpo = (
         "Fijate esto\n\n"
         "---------- Forwarded message ---------\n"
@@ -164,7 +174,13 @@ def _correo_reenviado_con_bloque_citado() -> bytes:
     mensaje = MIMEMultipart()
     mensaje["From"] = "carlos@gmail.com"
     mensaje["Subject"] = "Fwd: Aviso de cargo"
-    mensaje["Date"] = "Tue, 01 Dec 2026 10:05:00 +0000"
+    mensaje["Date"] = wrapper_fecha
+    mensaje["Message-ID"] = wrapper_message_id
+    # `BUZON-REENVIO-REMITENTE-1`'s own gate (`extraer_remitente_reenvio`)
+    # reads this from the OUTER message only -- every test built on this
+    # fixture needs an identifiable forwarding mailbox to clear that gate,
+    # exactly like `_correo_reenvio_automatico`'s own `X-Forwarded-For`.
+    mensaje["X-Forwarded-For"] = "carlos@gmail.com"
     mensaje.attach(MIMEText(cuerpo, "plain"))
     adjunto = MIMEApplication(b"%PDF-1.4 contenido falso", _subtype="pdf")
     adjunto.add_header("Content-Disposition", "attachment", filename="recibo.pdf")
@@ -181,6 +197,80 @@ def test_extrae_el_remitente_del_bloque_citado_cuando_no_hay_rfc822() -> None:
 def test_bloque_citado_usa_los_adjuntos_del_mensaje_exterior() -> None:
     origen = extraer_origen(_correo_reenviado_con_bloque_citado(), clave_objeto="pendientes/x/1.eml")
     assert [a.nombre for a in origen.adjuntos] == ["recibo.pdf"]
+
+
+def test_bloque_citado_extrae_la_fecha_original_no_la_del_envoltorio() -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y -- the quoted block's own
+    `Date:` line (the ORIGINAL's own send time, 10:00) wins over the
+    wrapper's own `Date` header (when this forward was actually sent,
+    10:05 in this fixture)."""
+    origen = extraer_origen(_correo_reenviado_con_bloque_citado(), clave_objeto="pendientes/x/1.eml")
+    assert origen.recibido_en == datetime.datetime(2026, 12, 1, 10, 0, 0, tzinfo=datetime.UTC)
+
+
+def test_bloque_citado_no_usa_el_message_id_del_envoltorio_como_id_externo() -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y -- the wrapper's own
+    `Message-ID` is this ONE send's own identity, never the original
+    bank email's; using it as `id_externo` would give two separate
+    forwards of the same original two different values, defeating
+    Finanzas' own idempotency on that field entirely."""
+    origen = extraer_origen(_correo_reenviado_con_bloque_citado(), clave_objeto="pendientes/x/1.eml")
+    assert origen.id_externo != "<wrapper-1@gmail.com>"
+    assert origen.id_externo.startswith("sin-message-id:")
+
+
+def test_dos_reenvios_del_mismo_original_con_bloque_citado_producen_el_mismo_id_externo() -> None:
+    """The fix, proven directly against `extraer_origen`: two separate
+    sends (different wrapper `Message-ID`, different wrapper `Date` --
+    exactly what re-forwarding the same email a second time produces) of
+    the SAME quoted original now resolve to the SAME `id_externo`, so
+    Finanzas' own idempotency on that field can catch the repeat."""
+    primero = extraer_origen(
+        _correo_reenviado_con_bloque_citado(
+            wrapper_message_id="<wrapper-1@gmail.com>", wrapper_fecha="Tue, 01 Dec 2026 10:05:00 +0000"
+        ),
+        clave_objeto="pendientes/x/1.eml",
+    )
+    segundo = extraer_origen(
+        _correo_reenviado_con_bloque_citado(
+            wrapper_message_id="<wrapper-2@gmail.com>", wrapper_fecha="Tue, 01 Dec 2026 11:30:00 +0000"
+        ),
+        clave_objeto="pendientes/x/2.eml",
+    )
+    assert primero.id_externo == segundo.id_externo
+
+
+def test_dos_bloques_citados_con_fecha_original_distinta_no_comparten_id_externo() -> None:
+    """The negative check the fix must also earn: two REAL, distinct bank
+    emails (a different ORIGINAL `Date:` line inside the quoted block)
+    forwarded through the same quoted-block shape must never collide onto
+    the same `id_externo` -- a second genuine transaction must never be
+    silently treated as a duplicate of the first."""
+
+    def _con_fecha_original(fecha_original: str) -> bytes:
+        cuerpo = (
+            "Fijate esto\n\n"
+            "---------- Forwarded message ---------\n"
+            "From: Banco Ejemplo <alertas@banco-ejemplo.com>\n"
+            f"Date: {fecha_original}\n"
+            "Subject: Aviso de cargo\n"
+            "To: carlos@gmail.com\n\n"
+            "Se realizo un cargo de $100."
+        )
+        mensaje = MIMEMultipart()
+        mensaje["From"] = "carlos@gmail.com"
+        mensaje["Subject"] = "Fwd: Aviso de cargo"
+        mensaje["Date"] = "Tue, 01 Dec 2026 10:05:00 +0000"
+        mensaje.attach(MIMEText(cuerpo, "plain"))
+        return mensaje.as_bytes()
+
+    primero = extraer_origen(
+        _con_fecha_original("Tue, 1 Dec 2026 10:00:00 +0000"), clave_objeto="pendientes/x/1.eml"
+    )
+    segundo = extraer_origen(
+        _con_fecha_original("Wed, 2 Dec 2026 09:00:00 +0000"), clave_objeto="pendientes/x/2.eml"
+    )
+    assert primero.id_externo != segundo.id_externo
 
 
 def _correo_reenvio_automatico(remitente_reenvio: str = "carlos@gmail.com") -> bytes:
@@ -490,6 +580,57 @@ def test_un_mensaje_duplicado_tambien_se_mueve_a_procesados(tmp_path) -> None:
 
     assert resultado.contadores.duplicados == 1
     assert r2.movimientos == [(clave, f"procesados/{_TOKEN}/1.eml")]
+
+
+def test_dos_envios_del_mismo_reenvio_citado_dedupe_en_finanzas_no_doble_posteo(tmp_path) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y, end to end: two R2
+    objects standing in for two separate SENDS of the same original
+    (quoted-block tier -- not "forward as attachment") -- a real-world
+    "not sure the first one worked" repeat -- now resolve to the SAME
+    `id_externo`, so a real Finanzas' own idempotency (simulated here the
+    same way `tests/test_sincronizar.py`'s own `finanzas_real_simulada`
+    already does: 201 the first time an `id_externo` is seen, 200 every
+    time after) reports the second one `duplicated` instead of posting
+    the same charge twice."""
+    clave_1 = f"pendientes/{_TOKEN}/1.eml"
+    clave_2 = f"pendientes/{_TOKEN}/2.eml"
+    r2 = FakeR2(
+        {
+            clave_1: _correo_reenviado_con_bloque_citado(
+                wrapper_message_id="<wrapper-1@gmail.com>",
+                wrapper_fecha="Tue, 01 Dec 2026 10:05:00 +0000",
+            ),
+            clave_2: _correo_reenviado_con_bloque_citado(
+                wrapper_message_id="<wrapper-2@gmail.com>",
+                wrapper_fecha="Tue, 01 Dec 2026 11:30:00 +0000",
+            ),
+        }
+    )
+    almacenados: set[str] = set()
+
+    def finanzas_real_simulada(request: httpx.Request) -> httpx.Response:
+        coincidencia = re.search(
+            r'name="meta"\r\n\r\n(.*?)\r\n--', request.read().decode("utf-8"), re.DOTALL
+        )
+        assert coincidencia is not None
+        id_externo = json.loads(coincidencia.group(1))["id_externo"]
+        ya_estaba = id_externo in almacenados
+        almacenados.add(id_externo)
+        return httpx.Response(200 if ya_estaba else 201, json={"id": "e", "adjuntos_omitidos": 0})
+
+    finanzas = _finanzas(finanzas_real_simulada, tmp_path)
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.duplicados == 1
+    assert len(almacenados) == 1
 
 
 def test_finanzas_reporta_adjunto_omitido_en_reenvio_se_cuenta(tmp_path) -> None:
