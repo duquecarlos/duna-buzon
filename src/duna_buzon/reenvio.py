@@ -123,6 +123,30 @@ _CARPETA_PENDIENTES = "pendientes"
 _CARPETA_PROCESADOS = "procesados"
 _CARPETA_DESCARTADOS = "descartados"
 
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U -- the forwarded message's own
+# `Date` header is the ORIGINAL sender's unverified claim (`_parsear_fecha_
+# encabezado`'s own docstring: "the Date header always wins when present
+# and parseable"), never checked against anything before this slice. A
+# header that PARSES cleanly but is simply wrong -- a sender's clock stuck
+# in 1970, or set years into the future -- was sent straight to Finanzas as
+# `recibido_en`, unbounded. `_fecha_desde_clave` already gives a second,
+# TRUSTED timestamp for the same object: Cloudflare's own clock, at the
+# moment it actually received and stored this forward (`worker/src/
+# index.ts`'s own key format) -- a moment that must be AT OR AFTER the
+# original message's own `Date`, since the message had to exist before it
+# could be forwarded and stored. A `Date` header claiming to be later than
+# that, by more than ordinary clock skew, is provably wrong, not merely
+# implausible, so `extraer_origen` below discards it in favour of the
+# trusted key timestamp exactly as if it had failed to parse. Generous on
+# purpose -- real clock skew between a sender's server and Cloudflare's own
+# is minutes, not days -- so this only ever catches a date that is
+# categorically wrong, never a borderline one. A far-PAST header (no
+# equivalent physical constraint rules it out) and a header whose key does
+# not carry a trusted timestamp at all (`_fecha_desde_clave` returns `None`)
+# are both left exactly as they were before this slice -- named as open
+# follow-ups in this slice's own ledger entry, not guessed at here.
+MARGEN_RELOJ_FUTURO = datetime.timedelta(days=1)
+
 _REMITENTE_CONFIRMACION_GMAIL = "forwarding-noreply@google.com"
 
 # BUZON-REENVIO-VERIFICAR-1 -- Gmail's own forwarding-confirmation email
@@ -436,7 +460,15 @@ def extraer_origen(crudo: bytes, *, clave_objeto: str) -> OrigenExtraido:
 
     adjuntos, cuerpo_texto = _adjuntos_y_cuerpo(base)
     id_externo = message_id or clave_objeto
-    recibido_en = fecha or _fecha_desde_clave(clave_objeto) or datetime.datetime.now(datetime.UTC)
+    fecha_clave = _fecha_desde_clave(clave_objeto)
+    if fecha is not None and fecha_clave is not None and fecha > fecha_clave + MARGEN_RELOJ_FUTURO:
+        # The sender's own `Date` claims this message was received AFTER
+        # Cloudflare's trusted clock already saw it forwarded and stored --
+        # physically impossible, so the `Date` header is treated exactly
+        # like one that failed to parse (see this module's own
+        # `MARGEN_RELOJ_FUTURO` docstring).
+        fecha = None
+    recibido_en = fecha or fecha_clave or datetime.datetime.now(datetime.UTC)
 
     return OrigenExtraido(
         remitente=remitente,
