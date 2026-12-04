@@ -8082,3 +8082,150 @@ already issues, at no extra cost.
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
    own diff does not touch.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C -- `html_a_texto` forces a word-boundary space at block-level tags (2026-12-04)
+
+### Why
+
+Carlos, through the desk, asked for a FRESH lens on this repository: not another pass over the ranked
+follow-up list, but a census of what Buzon actually SENDS to Finanzas (`fuente`, `id_externo`,
+`remitente`, `asunto`, `recibido_en`, `cuerpo_texto` -- `finanzas.MetaEntrada`), field by field, against
+what a real bank email actually says -- Colombian number formats (`1.234.567,89`), COP with no decimal
+places, a message near midnight in America/Bogota vs UTC, an email reporting two movements, a reversal or
+refund, and a promotional email that reads like a movement.
+
+### Census, by field
+
+| Field | Built from | Checked against | Found |
+|---|---|---|---|
+| `id_externo` | the provider's own message id (`Message-ID`, Graph `id`, Gmail `id`, Zoho `messageId`, or the R2 object key) | n/a -- an opaque id, never a number | No mismatch |
+| `remitente` | `email.utils.parseaddr` on the `From` header, every provider alike | the bank's own address | No mismatch |
+| `asunto` | the subject header, RFC 2047-decoded, truncated (never skipped) to the wire's 998-character cap (`limites.truncar_asunto`) | the subject line | No mismatch |
+| `recibido_en` | provider-specific: IMAP's `_parsear_internaldate` keeps the server's own UTC offset verbatim (`cliente_imap.py:647`); Graph's `_parsear_fecha` parses `receivedDateTime`'s own trailing `Z` (`graph.py:328`); Gmail's and Zoho's own `_mensaje_resumen_desde_json`/`_mensaje_resumen_desde_fila` both call `datetime.fromtimestamp(ms / 1000, tz=datetime.UTC)` with the UTC zone passed EXPLICITLY (`gmail.py:292`, `zoho.py:246`); `reenvio._parsear_fecha_encabezado` parses the `Date` header and converts to UTC, or assumes UTC only when the header itself carries no zone at all | a message near midnight in America/Bogota vs UTC | No mismatch -- every path is already timezone-aware; a date near midnight is exactly where an aware offset matters, and every one is kept, never a naive local wall-clock read |
+| `cuerpo_texto` | the plain-text body, truncated; or `texto.html_a_texto` for an HTML body | the bank's own number format, COP's own zero decimals, two movements in one email, a reversal, a promo email | **Found and fixed below**: `html_a_texto` joined every HTML element's own text with NO separator at all |
+
+`reglas.py` was also read for a false-positive angle (a promo email matching the same sender a real
+movement would): by this repository's own design ("DATA, never code"), a message matches on sender
+address or attachment type ALONE, never on its content -- so a promo email from a bank's own notification
+address is SUPPOSED to be forwarded, exactly like a real movement from the same address; telling the two
+apart is a classification question about a message's own CONTENT, which only Finanzas' own parser ever
+reads. Not a defect in this repository's own matching logic.
+
+### What changed
+
+`texto.py`'s `_ExtractorDeTexto.handle_data` appended every HTML element's own text to one list, joined
+with `"".join(...)` and only THEN whitespace-collapsed -- so two elements with no LITERAL whitespace
+between them in the source HTML came out glued into one word. A real bank's own table-based layout
+routinely has none: `<tr><td>Monto</td><td>$150.000</td></tr><tr><td>Fecha</td><td>01/12/2026</td></tr>`
+came out as `Monto$150.000Fecha01/12/2026` -- a label, an amount and the next field fused into one token
+no parser, Finanzas' or anyone else's, can read correctly. Measured directly:
+
+    >>> html_a_texto('<table><tr><td>Monto</td><td>$150.000</td></tr>'
+    ...               '<tr><td>Fecha</td><td>01/12/2026</td></tr></table>')
+    'Monto$150.000Fecha01/12/2026'   # before this slice
+
+Every block-level tag (`p`, `div`, `tr`, `td`, `th`, `li`, `br`, `hr`, `table`/`thead`/`tbody`/`tfoot`,
+`ul`/`ol`, `h1`-`h6`, `section`, `article`, `header`, `footer`, `blockquote`, `pre`) now forces a
+word-boundary space on both its start and end tag, collapsed with every other run of whitespace exactly
+as before. An INLINE tag (`span`, `b`, `i`, `a`, `strong`, `em`, `font`, ...) still never does, on
+purpose: a currency symbol and its amount split across two inline tags (a template's own styling choice,
+e.g. `<span>$</span><span>150.000</span>`) must stay glued, exactly as a browser would render them --
+forcing a space there would be its own new mismatch, just a quieter one. `html_a_texto`'s own public
+signature, the 20,000-character cap, and every caller (`reenvio.py`, `sincronizar.py`, both unchanged)
+are untouched; only what gets extracted from an HTML body changes, and only to ADD a boundary that was
+missing, never to remove one that was already there.
+
+### Tests
+
+`tests/test_texto.py`, four new: `test_celdas_de_tabla_sin_espacio_en_la_fuente_quedan_separadas` (the
+exact table shape above, end to end); `test_divs_consecutivos_sin_espacio_quedan_separados` (the same gap
+in a `<div>`-based layout, Outlook's own common export shape); `test_etiquetas_en_linea_adyacentes_no_
+ganan_un_espacio` (the negative case -- `<span>$</span><span>150.000</span>` stays `$150.000`, proving the
+fix is narrowly block-level, not every tag); `test_br_separa_lineas_sin_espacio_en_la_fuente` (`<br>`, a
+void element, still forces its own separator). Every pre-existing test in this file -- simple tags,
+script/style stripping, whitespace collapsing, the 20,000-character truncation, the empty-string case --
+is unchanged and still green, since every one of them already had literal whitespace at each tag
+boundary in its own source HTML.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1117 tests collected in 3.55s
+
+Run once, on this same final tree:
+
+    uv run pytest -q
+    1106 passed, 11 skipped in 116.54s (0:01:56)
+
+1106 + 11 = 1117, matching the collected count exactly. Reconciled against this slice's own base (`main`
+at `c3888a1a3108b311ae8771174db120f4d7790437` = `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`'s own entry recorded
+1102 passed + 11 skipped = 1113 collected): 1117 - 1113 = 4 new collected and 1106 - 1102 = 4 new passed,
+matching the 4 new `def test_` functions exactly -- no drift, 0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `a3caeda40338ec10f76087eb940eba6b62d7f1d1` on `feat/buzon-siguiente-seguimiento-2026-12-04-c`,
+branched from `main` at `c3888a1a3108b311ae8771174db120f4d7790437` (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-04-c main` equalled `main`'s own HEAD exactly before the merge,
+so the branch carried no other change). Merged `--no-ff` into `main` as
+`b8f8d2ee32597501abc1f4c9df61ecd3885d6e36`; `git rev-parse HEAD^{tree}` on both the slice branch and the
+merge commit equal `c9baea5f142c4a80dc06ed5156e2082928a1ee7c` exactly (`git diff HEAD
+feat/buzon-siguiente-seguimiento-2026-12-04-c --stat` against the merge commit is empty) -- proven
+tree-identical, so the gate above carries forward without re-running it a second time for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: this
+diff touches a source module, its own tests, and README prose only. No cross-repo contract or DTO change
+-- `finanzas.py`/`limites.py` are untouched, `cuerpo_texto`'s own wire field keeps its exact name, type
+and 20,000-character cap; this slice changes which bytes a given HTML body is turned INTO before that
+same field is populated, never the field itself, the same category `BUZON-GMAIL-ADJUNTO-SIN-ID-1` already
+drew between "which of a message's own bytes are gathered" and "the wire shape they are gathered into".
+No customer-facing bytes -- `cuerpo_texto` is never printed, logged, or read directly by Carlos from this
+repository (invariant 2: logs say counts, never content); it is forwarded, over loopback, to Finanzas'
+own parser, which is the only thing that ever turns it into something a person reads, and this slice
+touches no field Finanzas' own schema defines. All three conditions clear, so this slice merges on green
+without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked for every queue kept moving and for THIS slice specifically to read the
+posted entry's own fields against the original bank email, fresh, rather than pick again from the ranked
+follow-up list. That census found `finanzas.MetaEntrada` carries no amount, currency, merchant or
+direction field at all -- this connector never parses financial content, it forwards text for Finanzas'
+own parser to read -- which is why almost every mismatch the spec asked to check for (Colombian number
+formats, COP's own zero decimals, two movements in one email, a reversal, a promo email) turned out to be
+Finanzas' own parser's responsibility, not this repository's. The one mismatch that DOES live here --
+`html_a_texto` gluing adjacent HTML elements with no separator -- was found by building the exact
+table-shaped case a bank's own HTML notification layout uses and running it through the real function,
+not by inspecting the code for a plausible-looking gap.
+
+### Open follow-ups, ranked
+
+1. **`FIN-API-BUZON-PARSER-CENSO-FORMATO-1`** (new, for `duna-finanzas-api`) -- this slice's own census
+   above found that Finanzas' own parser is the sole owner of every content-level mismatch the spec named:
+   the Colombian decimal-comma number format (`1.234.567,89` vs `1,234,567.89`), COP's own convention of
+   carrying no decimal places at all, one email reporting two separate movements, telling a reversal/
+   refund apart from a new charge, and a promotional email that uses the same wording and the same sender
+   a real movement would. None of these has a field, a code path, or a matching rule in `duna-buzon` that
+   could fix it -- `cuerpo_texto` is sent as the bank's own words, verbatim, and `reglas.py` matches on
+   sender/attachment only, by design. Highest-ranked because it is the one concrete, reproducible gap this
+   slice's own census surfaced with a clear owner and a clear reason it cannot be built here. Not built:
+   cross-repo, outside this repository's own `touches:`.
+2. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`,
+   unchanged): the Graph side still reports Junk Email's own running total, never a 7-day arrival count,
+   untouched by this slice.
+3. The Gmail and Zoho providers still have no `carpetas`-style operator diagnostic at all (named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged), outside this dispatch's own spec.
+4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   RULING for whoever owns `deploy/` next, untouched by this slice.
+5. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   design widening across two providers' own retry code, not attempted here.
+6. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): an
+   efficiency gain across all four providers, not a defect, untouched by this slice.
+7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
+   own diff does not touch.
