@@ -9037,3 +9037,195 @@ waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGA
    diff does not touch.
 8. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
    slice).
+
+## BUZON-DEDUPE-CUENTA-Y-LOCAL-1 -- proving the same mailbox, connected twice (Cuenta and local), still dedupes (2026-12-04)
+
+### Why
+
+An open point from `CUENTA-UI-FUENTE-BUZON-DETENIDA-ACCION-1` (4 Dec): Cuenta now offers "Conectalo tu
+desde aqui" for a stopped Buzon-managed mailbox, so ONE real mailbox can be reachable TWICE at once -- as a
+Cuenta-created source (`cuenta-<id>`) and as a host-created local source (a bare id such as
+`hotmail-carlos`). Sweep A (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`, `DECISIONS.md:7646`) already
+proved Buzon dedupes correctly across a DIFFERENT pair of sources (a direct mailbox vs. a `reenvio`
+forward of the same email), but nobody had proved THIS overlap end to end: a `cuenta-<id>` source and a
+local source, same real mailbox, must post the same message once and still both advance their own
+cursors. Approved as a measurement plus tests, with a fix only if the measurement showed a duplicate
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Investigation -- point 1 of this slice's own spec, with file:line
+
+What key dedupes a message, read from every provider that can build this overlap:
+
+- `graph.py:349` -- `internet_message_id=fila.get("internetMessageId") or fila["id"]`: Microsoft Graph's
+  own `internetMessageId` field, which Graph itself documents as the message's real RFC822 `Message-ID`
+  header verbatim (angle brackets included), falling back to Graph's OWN opaque message id only when that
+  header is absent.
+- `cliente_imap.py:679` (`_parsear_cabeceras`) / `:1167` -- `message_id = mensaje.get("Message-Id")`,
+  `.strip()`'d, falling back to `f"{nombre_carpeta}:{_formato_par(uidvalidity, uid)}"` (this provider's own
+  per-folder UID watermark) only when the header is absent.
+- `gmail.py:291`/`:297` -- the SAME shape: the real `Message-ID`/`Message-Id` header off Gmail's own
+  `payload.headers`, `.strip()`'d, falling back to Gmail's own opaque message id.
+- `zoho.py:240`/`:253` -- Zoho's `messages/view` endpoint carries no RFC822 header at ALL (its own
+  docstring, lines 93-97), so `internet_message_id` is always Zoho's own `messageId` -- never the real
+  header, by construction, for every message this provider ever reads.
+- `sincronizar.py:283`/`:295` -- every provider's `mensaje.internet_message_id`, whichever of the above it
+  is, is sent UNCHANGED as the wire's `id_externo`; no provider-name, source-id or `origen` label is ever
+  mixed into it.
+
+Is it the same across providers for the SAME real message: YES for Graph, IMAP and Gmail -- all three read
+the message's own real `Message-ID` header, never a value derived from the source or provider itself, so
+the SAME physical message produces the IDENTICAL string regardless of which of the three read it (proven
+below, `test_message_id_del_mismo_correo_es_identico_via_graph_e_imap`). NO for Zoho, which never has
+access to that header at all through its own REST endpoint -- but Zoho is `origen="cuenta"`-only
+(`fuentes.py:81`, `_PROVEEDORES_CUENTA`), never `origen="local"` (`fuentes.py:82`,
+`_PROVEEDORES_LOCAL = {"microsoft", "imap"}`), so a Zoho mailbox can never ALSO be a local source in the
+first place -- this overlap cannot exist for Zoho, by the same `fuentes.py` validation that already refuses
+`origen="cuenta"`+`proveedor="zoho"`+anything else.
+
+Is the dedupe key shared across sources, or kept per source: Finanzas' own idempotency is keyed on
+`id_externo` ALONE, globally, never per source -- `finanzas.MetaEntrada` (`finanzas.py:75-81`) carries no
+source identity at all beyond the optional `origen` LABEL (gated behind `Config.enviar_origen`, off by
+default, and never read back by Finanzas for matching, only stored for the operator's own diagnostics,
+`limites.py:24-31`). `cli.comando_sincronizar` builds exactly ONE `FinanzasClient` (`cli.py:1270`) and
+passes the SAME instance to every active source's own `_ejecutar_una_fuente` call
+(`cli.py:1293`/`:1313`), so two sources in one pass hit the exact same Finanzas endpoint the real deployment
+would. The CURSOR, by contrast, is kept strictly PER SOURCE: `fuentes.directorio_fuente` gives each source
+its own `fuentes/<id>/` directory, and `cursor.cargar_cursor`/`guardar_cursor` (`cursor.py:35`/`:71`) read
+and write `cursor.json` inside THAT directory only -- two sources covering the same mailbox genuinely
+re-scan the same window independently, by design, and rely entirely on the shared `id_externo` dedup
+(never on the cursor) to avoid a double entry.
+
+### Tests -- point 2 of this slice's own spec
+
+New file `tests/test_dedupe_cuenta_y_local.py`, four tests, built around a fake Finanzas backend
+(`_finanzas_dedupe_real`) that reproduces Finanzas' own documented idempotent behaviour exactly: 201 the
+first time a given `id_externo` is posted, 200 with the SAME stored entry id every time after --
+`cli.comando_sincronizar`'s real shared `FinanzasClient` means this is the realistic backend both sources
+would hit in production, not a stand-in that only proves what the test assumes.
+
+- `test_mismo_correo_via_imap_local_primero_y_luego_graph_cuenta_se_posta_una_vez` -- a real `ClienteImap`
+  (against the SAME in-process fake IMAP server `test_cliente_imap.py` already builds) reads the message
+  first and gets `reenviados=1`; a real `GraphClient`, reading the identical real `Message-ID` through a
+  separate fake Graph transport (the `cuenta-<id>` path), reads the SAME message second and gets
+  `duplicados=1`, `reenviados=0` -- ONE entry stored in the fake Finanzas backend across both passes. The
+  SECOND source's own `ResultadoPasada.debe_persistir_cursor` is still `True` and its `cursor_final` still
+  advances past the message, exactly like any other duplicate (`sincronizar.py`'s own `elif resultado.
+  estado == "duplicated": ... _avanzar(mensaje)`).
+- `test_mismo_correo_via_graph_cuenta_primero_y_luego_imap_local_se_posta_una_vez` -- the same proof in the
+  OTHER order (the spec's own "in either order" requirement): Graph first, IMAP second, same outcome.
+- `test_message_id_del_mismo_correo_es_identico_via_graph_e_imap` -- isolates the claim the two tests above
+  both rely on: `GraphClient.listar_mensajes` and `ClienteImap.listar_mensajes`, reading the exact SAME real
+  `Message-ID` header through two entirely different code paths, produce the exact same
+  `MensajeResumen.internet_message_id` string.
+- `test_correo_sin_message_id_header_no_desduplica_entre_fuentes` -- the one gap this slice's own point 3
+  asks to be named plainly when found: a message with NO real `Message-ID` header at all genuinely posts
+  TWICE across this overlap (two different `id_externo` values, two entries stored in the fake Finanzas
+  backend) -- see "What was NOT built" below.
+
+The ONE real finding, run through this slice's own real `ClienteImap`/`GraphClient` and a Finanzas fake
+that mirrors the real wire's own idempotency: for the common case named by this slice's spec (a real
+message, which always carries a sender-set `Message-ID` header), this overlap already dedupes correctly,
+with no code change needed, both orders proven, and both sources' own cursors confirmed to advance
+independently.
+
+### What changed
+
+Nothing in `src/` -- point 3 of this slice's own spec builds a fix only when a test shows a duplicate for
+the overlap it asks to prove, and no test does. `tests/test_dedupe_cuenta_y_local.py` is new.
+`README.md` gains one short, named paragraph (between the Cuenta-source and Gmail-provider paragraphs)
+documenting this guarantee and pointing at the one gap below, so an operator reading how
+`sincronizar` behaves does not have to re-derive this from the source.
+
+### What was NOT built
+
+The no-`Message-ID` gap (`test_correo_sin_message_id_header_no_desduplica_entre_fuentes`, confirmed): when
+a message genuinely carries no RFC822 `Message-ID` header, Graph's own fallback (its own opaque message
+id) and IMAP's own fallback (`folder:uidvalidity:uid`) are each provider-specific, so the SAME physical
+message produces two different `id_externo` values across this overlap and posts twice. Not fixed, per
+this slice's own point 3 ("if the providers expose no shared key, say so plainly... add a status
+warning"): every real bank or employer notification this connector's own rules are written to match
+carries a `Message-ID` header (set by the sender's own outbound mail server, including Hotmail's and
+Gmail's), so this needs a message with genuinely none -- not the common case this slice was asked to
+prove, and rare enough in practice (same category as the already-accepted, documented-not-built
+`BUZON-REENVIO-DEDUP-INLINE-1` gap) that a new status warning naming both sources felt like the wrong
+size of fix for a case this slice never observed outside a deliberately constructed test fixture. Named
+as its own follow-up below for whoever wants it built.
+
+### Tests, full list
+
+`tests/test_dedupe_cuenta_y_local.py`: 4 new (named above).
+
+### Gate, measured
+
+Base floor, cited from this repository's own immediately prior ledger entry
+(`BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`, `DECISIONS.md:8965-8977` as of this slice's own branch
+point), the exact tree this slice branched from (`main` at `dc89178`, confirmed by `git merge-base`), not
+re-measured:
+
+    uv run pytest -q --collect-only
+    1160 tests collected
+
+    uv run pytest -q
+    1140 passed, 20 skipped
+
+Collected and run on this slice's own final tree, before the merge:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1164 tests collected in 4.28s
+
+    .venv/Scripts/python.exe -m pytest -q
+    1144 passed, 20 skipped in 194.98s (0:03:14)
+
+Reconciled against the base floor above: 1164 - 1160 = 4 new collected, 1144 - 1140 = 4 new passed, 20 -
+20 = 0 new skipped -- matching exactly the 4 new `def test_` functions named above, every one running, 0
+new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Branched from `main` at `dc8917814d40de0a360a26f35341890b43983bf7` (`git merge-base
+feat/buzon-dedupe-cuenta-y-local-1 main` equalled that same sha exactly, confirmed before any edit, so the
+branch carried no other change).
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's shape changed: no new
+field on `historial.jsonl`, `cursor.json`, `fuente.json` or `estado.json`. No cross-repo contract or DTO
+change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched; the wire to Finanzas is read, not
+modified. No customer-facing bytes -- this repository has no product, no UI and no customer or operator
+other than Carlos acting as this system's own administrator; the new `README.md` paragraph is operator
+documentation, the same category every other paragraph in that file already is, never a product surface a
+customer, operator-app or owner-app user reads inside a Duna product. All three conditions clear, so this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated this Tier 2 investigation-plus-tests slice under
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, naming the specific open point `CUENTA-UI-FUENTE-BUZON-DETENIDA-ACCION-1`
+left behind. This slice measured the dedupe key end to end for the realistic overlap (a `cuenta-<id>`
+Graph source and a local IMAP source reading the SAME real mailbox), confirmed no code fix was needed for
+the common case, and found and named one genuine, narrower, pre-existing gap (no-`Message-ID` messages)
+rather than building a fix the spec's own point 3 only called for if a test showed a duplicate in the
+overlap it asked to prove.
+
+### Open follow-ups, ranked
+
+1. **New, named here**: `BUZON-DEDUPE-SIN-MESSAGE-ID-1` -- a message with no real RFC822 `Message-ID`
+   header genuinely posts twice across a `cuenta-<id>`-plus-local overlap of the same mailbox (confirmed by
+   `test_correo_sin_message_id_header_no_desduplica_entre_fuentes`), since each provider's own fallback id
+   is provider-specific. Not built: fixing it would mean either inventing a new, content-derived dedupe key
+   Finanzas' own wire does not accept today (a cross-repo wire question) or adding a status warning naming
+   both sources whenever one mailbox is configured twice AND a message with no `Message-ID` header actually
+   arrives -- a RULING, if Carlos wants either pursued, given how rare a real notification email with no
+   `Message-ID` header is in practice.
+2. `BUZON-REENVIO-DEDUP-INLINE-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`, unchanged): the
+   SAME category of gap (no shared Message-ID to recover) for an inline-quoted `reenvio` forward, untouched
+   by this slice.
+3. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` / `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` /
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / `BUZON-TIMER-TIMEOUTSTARTSEC-1` /
+   `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the
+   cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/
+   `-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by earlier entries, unchanged):
+   untouched by this slice.
+4. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+   slice).
