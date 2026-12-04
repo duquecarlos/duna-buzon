@@ -607,6 +607,124 @@ def test_entrar_sobre_fuente_imap_con_login_invalido_es_error(
     assert "imap login failed" in capsys.readouterr().err
 
 
+def _falso_entrar_que_guarda_credencial(cfg: Config, directorio_fuente: str, *, host: str, puerto: int, usuario: str) -> None:
+    """Stands in for the real network-reaching `credencial_imap.entrar` in
+    tests below: simulates a successful login by writing the same
+    encrypted credential the real one would have, so the post-login
+    carpetas check (`_verificar_carpetas_tras_entrar`) has something to
+    decrypt."""
+    cripto.escribir_archivo_sensible(
+        Path(directorio_fuente) / "credencial.bin",
+        cripto.cifrar(b"app-password", cfg.clave_cifrado),
+    )
+
+
+def test_entrar_sobre_fuente_imap_con_carpetas_sin_coincidencia_es_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W -- a typo'd (or stale)
+    `--carpeta` value writes and signs in cleanly today, then reads
+    nothing from this source, forever, every pass, with no signal until
+    the silence alert fires a day later. `entrar` now catches it right
+    here, at connect time."""
+    from duna_buzon.cliente_imap import ClienteImap
+
+    from .test_cliente_imap import _CarpetaFalsa, _ServidorImapFalso, _conectar_a
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(
+        tmp_path,
+        id="legal-duna",
+        proveedor="imap",
+        direccion="legal@duna.solutions",
+        host="imap.zoho.com",
+        port=993,
+        carpetas=("Lega",),  # typo -- the real folder is "Legal"
+    )
+    monkeypatch.setattr(credencial_imap, "entrar", _falso_entrar_que_guarda_credencial)
+
+    inbox = _CarpetaFalsa(nombre="INBOX", mensajes={})
+    legal = _CarpetaFalsa(nombre="Legal", mensajes={})
+    with _ServidorImapFalso(carpetas=[inbox, legal]) as servidor:
+        monkeypatch.setattr(
+            cli,
+            "ClienteImap",
+            lambda **kwargs: ClienteImap(**{**kwargs, "construir_conexion": _conectar_a(servidor)}),
+        )
+        assert cli.comando_entrar(config, "legal-duna") == 1
+
+    salida = capsys.readouterr().err
+    assert "matches no folder" in salida
+    assert "legal-duna" in salida
+    assert "fijar-carpetas" in salida
+    # The login itself was genuinely valid -- the credential stays stored.
+    assert (directorio / "credencial.bin").is_file()
+
+
+def test_entrar_sobre_fuente_imap_con_carpetas_que_coinciden_es_exitoso(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.cliente_imap import ClienteImap
+
+    from .test_cliente_imap import _CarpetaFalsa, _ServidorImapFalso, _conectar_a
+
+    config = _config(tmp_path)
+    _escribir_fuente(
+        tmp_path,
+        id="legal-duna",
+        proveedor="imap",
+        direccion="legal@duna.solutions",
+        host="imap.zoho.com",
+        port=993,
+        carpetas=("Legal",),
+    )
+    monkeypatch.setattr(credencial_imap, "entrar", _falso_entrar_que_guarda_credencial)
+
+    inbox = _CarpetaFalsa(nombre="INBOX", mensajes={})
+    legal = _CarpetaFalsa(nombre="Legal", mensajes={})
+    with _ServidorImapFalso(carpetas=[inbox, legal]) as servidor:
+        monkeypatch.setattr(
+            cli,
+            "ClienteImap",
+            lambda **kwargs: ClienteImap(**{**kwargs, "construir_conexion": _conectar_a(servidor)}),
+        )
+        assert cli.comando_entrar(config, "legal-duna") == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_entrar_sobre_fuente_imap_con_carpetas_y_chequeo_posterior_roto_sigue_exitoso(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A connection-level hiccup on this SECOND, best-effort connection --
+    right after the login that just succeeded -- never turns an otherwise
+    successful `entrar` into a failure: the carpetas check is a diagnostic,
+    not a requirement."""
+    from duna_buzon.cliente_imap import ClienteImapErrorTransitorio
+
+    config = _config(tmp_path)
+    _escribir_fuente(
+        tmp_path,
+        id="legal-duna",
+        proveedor="imap",
+        direccion="legal@duna.solutions",
+        host="imap.zoho.com",
+        port=993,
+        carpetas=("Legal",),
+    )
+    monkeypatch.setattr(credencial_imap, "entrar", _falso_entrar_que_guarda_credencial)
+
+    class _ClienteRoto:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def listar_carpetas_con_estado(self) -> list[tuple[str, tuple[str, ...], bool]]:
+            raise ClienteImapErrorTransitorio("conectar", detalle="ConnectionRefusedError")
+
+    monkeypatch.setattr(cli, "ClienteImap", _ClienteRoto)
+    assert cli.comando_entrar(config, "legal-duna") == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_sincronizar_sin_fuentes_activas_es_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

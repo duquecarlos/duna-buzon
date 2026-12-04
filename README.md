@@ -64,7 +64,11 @@ found one message shape whose `cuerpo_texto` was corrupted before it was ever se
 `<cuenta@banco.com>` or an account marker like `<1234-5678>` as a tag and silently drops it; `ejecutar_pasada`'s
 own main path now reads `MensajeCompleto.es_html` (already computed correctly by every provider, already used
 for the forwarded-message quoted-block reader) and sends a genuinely plain body as is, by
-BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S. See
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S. A walk of every way a mailbox gets connected found that
+`agregar-fuente imap --carpeta <nombre>` plus `entrar` never checked a configured `carpetas` value
+against the server's own folder list -- a typo signed in cleanly and then read nothing, forever, with no
+signal before the 24-hour silence alert; `entrar` now checks this itself, at connect time, by
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W. See
 `CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md`
 for the operator steps.
 
@@ -520,6 +524,27 @@ carpeta='Spam' banderas=\Junk leida=no mensajes=4 uidnext=19 ultimos_7_dias=1
 Changing `carpetas` on an existing source takes effect the next `sincronizar` pass: a folder's own stored cursor
 (`cursor_proveedor.json`) is kept exactly where it was while that folder stays included, and dropped the moment it
 is not -- never carried forward silently for a folder this source no longer reads.
+
+### A typo'd `--carpeta` now fails `entrar`, not the silence alert a day later (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W)
+
+`agregar-fuente imap --carpeta <nombre>` writes `carpetas` with no network call at all -- it never signs
+in -- and, before this slice, `entrar` only ever verified the LOGIN, never that any of those entries
+actually narrows to a real folder on the server. A typo (`"Lega"` for `"Legal"`), or a folder since renamed
+or deleted server-side, signed in cleanly and then read ZERO folders, every pass, forever: `vistos=0`, no
+error anywhere, and the only signal was the generic `ALERTA silencio` (`BUZON-ALERTA-SILENCIO-1`) after
+`BUZON_ALERTA_SILENCIO_HORAS` (default 24) hours -- a remedy that talks about the mailbox going quiet or
+`reglas.json`, never about `carpetas`.
+
+Now, right after a successful login, `entrar` also checks -- only when `fuente.carpetas` is set -- that at
+least one entry matches a folder the server's own `LIST` returns (the same check `carpetas <id>` already
+makes, reused). Zero matches prints one error naming the source, the configured `carpetas`, and the next
+two commands (`carpetas <id>` to see the real names, `fijar-carpetas <id> --carpeta <nombre>` to fix it),
+and `entrar` exits `1` for that source -- at connect time, immediately, rather than a day later. The login
+itself was still genuinely valid, so the credential is written and stored exactly as before this check
+runs; only the exit code and the stderr line change. The check is best-effort, never a second way `entrar`
+can fail on its own: a connection-level hiccup on this second, diagnostic connection is swallowed silently,
+and an already-successful login still reports success. `fuente.carpetas is None` (every source that reads
+every folder, the default) skips the check entirely -- today's behaviour, unchanged.
 
 ### Telling apart no mail from mail we are not seeing (BUZON-CARPETAS-CONTEO-1)
 
@@ -1449,6 +1474,14 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     Zoho's confirmed-unsafe order) rather than guessing. Confirming it with a live account could let
     Gmail regain `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`'s own incremental-checkpoint benefit, or
     simply confirm the conservative cap is the right permanent answer.
+23. `BUZON-IMAP-CARPETAS-SIN-COINCIDENCIA-AL-ENTRAR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W`).
+    **Closed 2026-12-04, see "A typo'd `--carpeta` now fails `entrar`, not the silence alert a day later"
+    above:** `entrar` now refuses a configured `carpetas` that matches nothing on the server, at connect
+    time, instead of the 24-hour silence alert being the first and only signal.
+24. **New, named here**: `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` -- whether Cuenta Duna's own OAuth round
+    trip (Gmail, Microsoft, and the `reenvio` address it provisions) catches a declined consent or an
+    already-connected mailbox at ITS OWN connect time is cross-repo, outside this repository's own
+    `touches:`: this repository never sees that flow at all, only the sources it later lists as connected.
 
 ### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
 

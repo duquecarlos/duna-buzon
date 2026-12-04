@@ -13247,3 +13247,155 @@ written once, never wired into the one place that reaches the journal on every p
 15. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
     slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
     OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W -- a typo'd `--carpeta` now fails `entrar`, not the silence alert a day later (2026-12-04)
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch carried no TAKE FIRST item and pointed straight at a fresh lens of its own: ADDING A NEW SOURCE --
+walk every way a mailbox is connected (Graph OAuth consent, Gmail OAuth, Zoho, IMAP with an app password,
+the `reenvio` address) as the operator would, and ask whether each step's failure (a wrong password,
+consent declined, a wrong host, 2FA without an app password, an already-connected mailbox) is caught AT
+CONNECT TIME with a plain next step, rather than surfacing hours later as a stopped source.
+
+### The walk, and what each connect flow already does
+
+- **Microsoft device-code sign-in (`auth.entrar`, `cli.comando_entrar`'s own `microsoft` branch).** A
+  declined consent (`FlujoRechazadoError`) and an expired code (`FlujoExpiradoError`) are both caught at
+  `entrar` itself and printed as a plain one-line error -- `BUZON-ENTRAR-ESPERA-1` already built this. No
+  local command exists today to CREATE a new Microsoft source at all (`comando_agregar_fuente` refuses
+  every provider but `imap`); the one Microsoft source this repository has is migrated once, automatically,
+  from before multi-source existed (`fuentes.migrar_fuente_unica_si_necesario`) -- there is no "add a new
+  Hotmail mailbox" flow to walk here, only "re-sign-in an existing one", already covered.
+- **Gmail OAuth, Microsoft via Cuenta Duna, and the `reenvio` address.** All three are `origen="cuenta"`:
+  Cuenta Duna owns that OAuth round trip end to end (`CUENTA-API-FUENTES-CONECTADAS-1`) and this repository
+  never sees the consent screen, the wrong-password retry, or the "mailbox already connected" guard --
+  `comando_entrar` already refuses to even try (`"managed by Cuenta Duna (connect it there, not with
+  entrar)"`). Whatever that connect flow catches or misses is `duna-cuenta-api`'s own census, outside this
+  repository's own `touches:` -- named as a follow-up below, not guessed at here.
+- **IMAP with an app password (`agregar-fuente imap` + `entrar`), the ONE connect flow this repository
+  actually implements -- Zoho (`legal@duna.solutions`) included, since Zoho is just another IMAP host.** A
+  wrong password and "2FA on, no app password generated yet" are the SAME server answer
+  (`imaplib.IMAP4.error` on `LOGIN`) and were already caught at connect time, before this slice
+  (`credencial_imap.VerificacionLoginError`, `comando_entrar`'s own `"imap login failed"` line) -- the
+  password is verified by a REAL login before it is ever written to disk. A wrong host (a typo, or a
+  server that simply is not there) is the same: `OSError` from `IMAP4_SSL`'s own connect, already caught
+  the same way. No defect found in either.
+- **A duplicate connect -- the same real mailbox configured twice.** `comando_agregar_fuente` only refuses
+  a repeated source `id`, never a repeated `direccion`, so the same mailbox CAN be added under two ids.
+  Already measured safe, not guessed: `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`'s own test proves the SAME message
+  arriving through two independent sources (sharing one `FinanzasClient`) is forwarded once and the second
+  comes back `200 duplicated`, never a second stored entry -- this is the Cuenta-plus-local overlap Cuenta's
+  own "connect it here instead" button can create by design, not a new finding. No defect found.
+- **The real gap: a `--carpeta` value that matches nothing on the server.** `agregar-fuente imap --carpeta
+  <nombre>` writes `fuente.json` with NO network call at all (by design -- it never signs in), and `entrar`
+  only ever verified the LOGIN, never that the configured `carpetas` narrows to anything that actually
+  exists on the server. A typo (`"Lega"` for `"Legal"`), or a folder since renamed or deleted server-side,
+  writes cleanly and signs in cleanly -- and then this source reads ZERO folders, every pass, forever, with
+  `vistos=0` and no error anywhere. The ONLY existing signal is `BUZON-ALERTA-SILENCIO-1`'s own 24-hour
+  `ALERTA silencio`, which fires with a generic remedy ("check the mailbox is still receiving mail, check
+  `reglas.json`") that never mentions `carpetas` at all -- exactly the "surfacing hours later as a stopped
+  source" shape this slice's own lens asked about, confirmed real by reading `credencial_imap.entrar` and
+  `comando_agregar_fuente` side by side: neither one ever calls `LIST`.
+
+### What this slice built
+
+`cli.comando_entrar`'s own `imap` branch, right after a successful login, now also checks -- when
+`fuente.carpetas` is set -- that at least one of its entries actually matches a folder the server's `LIST`
+returns, reusing the SAME `ClienteImap.listar_carpetas_con_estado()` the `carpetas <id>` operator command
+already calls (`_verificar_carpetas_tras_entrar`, new). Zero matches prints one plain error naming the
+source, the configured `carpetas`, and the two next commands (`carpetas <id>` to see the real names,
+`fijar-carpetas <id> --carpeta <nombre>` to fix it), and `entrar` now returns `1` for THIS source -- at
+connect time, not a day later. The login itself was genuinely valid, so the credential is still written and
+stored exactly as before this check runs; only the exit code and the stderr line change. The check is
+best-effort, never a second way for `entrar` to fail: a connection-level hiccup on this second, diagnostic
+connection (`ClienteImapError`) or a credential this test double never actually wrote
+(`SinCredencialError`/`ClaveInvalidaError`) is swallowed silently and `entrar` still reports its own,
+already-successful, login as success -- this is a diagnostic on top of a real success, never a new
+requirement a transient blip could trip. `fuente.carpetas is None` (every source before this slice, and
+every source that reads every folder) skips the check entirely -- today's behaviour, byte for byte.
+
+### Tests, measured
+
+3 new `def test_` in `tests/test_cli.py`, beside the existing `entrar`-over-imap tests:
+
+1. `test_entrar_sobre_fuente_imap_con_carpetas_sin_coincidencia_es_error` -- a source configured with
+   `carpetas=("Lega",)` against a real fake IMAP server (`_ServidorImapFalso`) exposing `INBOX` and
+   `Legal` only: `comando_entrar` returns `1`, the stderr line names the source and `fijar-carpetas`, and
+   the credential file is still on disk -- proven failing before this slice's own fix (no such check
+   existed; `entrar` returned `0` unconditionally once login succeeded).
+2. `test_entrar_sobre_fuente_imap_con_carpetas_que_coinciden_es_exitoso` -- the same server, `carpetas=
+   ("Legal",)`: `entrar` returns `0`, nothing on stderr -- the ordinary case this slice must not touch.
+3. `test_entrar_sobre_fuente_imap_con_carpetas_y_chequeo_posterior_roto_sigue_exitoso` -- the diagnostic
+   connection itself raises `ClienteImapErrorTransitorio`: `entrar` still returns `0`, nothing on stderr --
+   a secondary check's own failure never masks a login that already succeeded.
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1349 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1327 passed, 22 skipped in 178.04s (0:02:58)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-V`'s own measured 1346
+collected / 1324 passed / 22 skipped, this slice's own branch point, `ffc09b9`): 1349 - 1346 = 3 new
+collected, 1327 - 1324 = 3 new passed, 22 - 22 = 0 new skipped -- matching the 3 new test items exactly, 0
+new failures, nothing pre-existing broke. No shell redirection and no leftover artifact: both runs' own
+output was read directly from the tool result, nothing written to disk for either.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+(`fuente.json`, `credencial.bin` and every other on-disk file keep their existing shape; this fix only adds
+a read-only `LIST` call and a new, local return path in `comando_entrar`). No cross-repo contract or DTO
+change -- the wire to Finanzas and the pull from Cuenta Duna are both entirely untouched; this fix never
+reaches either. No customer-facing bytes -- this repository has no product or UI, and Carlos is this
+system's own administrator running this CLI by hand, the same precedent every earlier slice here has used.
+All three conditions clear, so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch carried no TAKE FIRST item and pointed straight at the FRESH
+lens its own spec named -- adding a new source, walked end to end -- and the real defect this entry fixes
+is exactly that walk's own last step: the one connect flow this repository actually implements had a
+silent, typo-shaped gap between "signs in cleanly" and "ever sees a single message".
+
+### Open follow-ups, ranked
+
+1. `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (**new, named here**): whether Cuenta Duna's own OAuth round trip
+   (Gmail, Microsoft, and the `reenvio` address it provisions) catches a declined consent, a wrong IMAP-
+   style credential (n/a there), or an already-connected mailbox at ITS OWN connect time -- cross-repo,
+   outside this repository's own `touches:`, and this repository never sees that flow at all.
+2. A message a provider isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, on every
+   future pass forever, with no threshold or escalation (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+   2026-12-04-T`, unchanged).
+3. `total_diario.json`/`_imprimir_total_diario`'s own "hoy(<fecha>)" label, keyed by UTC midnight while
+   Carlos's own business runs on America/Bogota (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`,
+   unchanged): a product-wording ruling, not this slice's to make alone.
+4. A far-PAST `Date` header on a `reenvio` object is still trusted without bound (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`, unchanged): needs a business threshold this slice has no
+   standing to pick.
+5. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated
+   `ALERTA`/`alertas --json` entry (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged).
+6. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+7. `zoho.py` never sets `MensajeCompleto.es_html` at all (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+   2026-12-04-S`, unchanged): needs its own documentation-confirmed answer, never guessed.
+8. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread -- and, after this slice,
+   neither has this entrar-time check either, since neither is a local, password-based connect flow.
+9. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow.
+10. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question.
+11. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+    tier, unchanged).
+12. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+13. A 50 MB body is never capped before being fetched and fed through `html.parser` (named by
+    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`, unchanged): a bandwidth/memory cost, never measured.
+14. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged, cross-repo).
+15. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
+    slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
+    OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo siblings.
