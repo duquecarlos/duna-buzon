@@ -7787,3 +7787,143 @@ every automated alert this connector has, surfaced here by reusing the contract'
    several prior slices have now hit.
 8. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
    worker cannot run -- explicitly excluded by this dispatch's own spec, not attempted.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B -- a first sync of thousands of messages no longer holds every one in memory (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: keep every queue moving, let nothing get caught, put work in
+every queue (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec asked for a FRESH census, not of
+Finanzas idempotency this time (`-A`'s own census, above) but of this connector's own pass under LOAD and
+over TIME against the 10-minute timer: a first sync of a mailbox with thousands of messages, a 20 MB
+attachment, a pass that runs longer than 10 minutes and overlaps the next one, a Graph or Zoho 429 with
+`Retry-After`, memory growth over a long pass, and the journal's own size over a month.
+`BUZON-REENVIO-REMITENTE-VERIFICAR-1` and every cross-repo follow-up were explicitly excluded, same as `-A`.
+
+### Census -- every named path, and what the person would see
+
+| Path | Measured | What the person would see |
+|---|---|---|
+| **A first sync of thousands of messages / memory growth over a long pass -- the real finding** | `sincronizar.ejecutar_pasada` itself is a plain generator loop, one message at a time, so it holds nothing across messages. But `GmailClient`'s own `_mensaje_completo_crudo` cache (`gmail.py:322`, read by `listar_mensajes`, `listar_adjuntos_metadata` AND `obtener_mensaje_completo` alike, to avoid re-fetching the same message's `format=full` body three times) was a plain `dict`, never evicted until the whole source's own pass ended -- every message's FULL parsed body, including any attachment Gmail embedded directly in that same fetch (`BUZON-GMAIL-ADJUNTO-SIN-ID-1`), stayed resident for the rest of the pass. `ClienteImap`'s own equivalent cache (`cliente_imap.py:754`, `_cache_hojas`) was already a single `(uid, hojas) | None` slot, not a dict -- confirming this class of growth was already known and deliberately avoided there, just never closed for Gmail | A first sync of a Gmail mailbox with thousands of messages held every one of them -- bodies and embedded attachments alike -- in memory AT ONCE, for as long as the whole pass took, growing without bound as the pass went on. On a host sized for a lightweight timer job (`duna-buzon.service`, `Type=oneshot`, no memory limit set in `deploy/systemd/`), a big enough first sync risked the OOM killer taking the process mid-pass -- which, because the cursor is never persisted until `ejecutar_pasada` returns normally, would silently repeat the exact same over-large scan on every future 10-minute pass, forever, never getting further, with nothing in `estado`/`alertas` naming memory as the reason |
+| A 20 MB attachment | `adjuntos.py`'s own `LIMITE_TAMANO_ARCHIVO_BYTES` (10 MB) already discards anything over it before it is ever packed into the Finanzas request (`empacar`, `adjuntos.py:101`) -- the message itself, and its other attachments, are still forwarded. No provider checks `AdjuntoMetadata.tamano` before fetching an attachment's own bytes, though, so a 20 MB one is still fully DOWNLOADED over the network before this check discards it -- wasted bandwidth, not a correctness defect (bounded to one message's own turn by the fix above, never accumulating) | The receipt still arrives, without its one oversized attachment (`adjuntos_descartados` already reflects this); nothing lost beyond that one file. The wasted download is real but not visible to Carlos at all -- named as follow-up 1 below, hygiene rather than a defect |
+| A pass that runs longer than 10 minutes and overlaps the next one (cursor races? double posts? a lock?) | `duna-buzon.service` is `Type=oneshot` with no `RemainAfterExit=`, triggered by `duna-buzon.timer`'s `OnCalendar=*:0/10` (`deploy/systemd/`) -- systemd does not start a SECOND instance of a unit still active, so the timer itself cannot produce two concurrent passes of the SAME source. Every write this connector makes (`cursor.json`, `cursor_proveedor.json`, `historial.jsonl`, `estado.json`, `alerta.json`, `visto.json`, `carpetas_actual.json`/`_base.json`, `ultimo_exito.json`, `cuenta_estado.json`) is already atomic (temp file + `os.replace`), and Finanzas is idempotent on `id_externo` -- `cursor.py`'s own docstring already names the 10-minute `SOLAPE` re-scan as the deliberate, accepted cost of this design, not a gap. The ONE thing this reasoning does not cover: `duna-buzon.service` carries no explicit `TimeoutStartSec=`, so systemd's own DEFAULT start-up timeout (90 s, unless `/etc/systemd/system.conf` on `duna-prod-1` raises it) would kill a `Type=oneshot` pass genuinely slower than that, independent of any lock question -- `deploy/` is outside this slice's own `touches:` | If ever hit, a pass killed by systemd's own default timeout would look, from `estado`, exactly like a crash with no `motivo` recorded at all (the process never got to write one) -- confusing, though never a double-post or a lost message, since the cursor only advances on a clean return. Outside this repository's own files to fix; named as follow-up 2 below for whoever owns `deploy/systemd/` next (a RULING if Carlos wants the timeout raised to safely exceed 10 minutes, rather than accepting the kill as the intended backstop against a genuinely stuck pass) |
+| A Graph or Zoho 429 with `Retry-After` | Graph already retries IN-PASS, honouring `Retry-After` (`graph.py`'s `_CODIGOS_REINTENTABLES`/`_espera_retry_after`, `BUZON-GRAPH-TIMEOUT-1`/`BUZON-GRAPH-502-1`). Zoho and Gmail have NEITHER: `ZohoMailClient._get`/`GmailClient._get` only catch `httpx.TransportError`; ANY other non-200/401 status (429 included) becomes `ZohoErrorTransitorio`/`GmailErrorTransitorio` immediately, which stops the WHOLE pass for that source (`sincronizar.ejecutar_pasada`'s own `ProveedorErrorTransitorio` handling, cursor never persisted) | A Zoho or Gmail source throttled with a 429 simply waits for the next scheduled pass (up to 10 minutes later) instead of retrying within the same one Graph would -- slower, never a lost or duplicated entry (same cursor safety as above). A design widening, not a defect fix; named as follow-up 3 below |
+| The journal's own size over a month | This connector's own on-disk state never grows unbounded: `historial.jsonl` is capped at `historial.CAPACIDAD` (20) entries per source, rewritten trimmed on every pass; `estado.json`/`alerta.json`/`visto.json`/`ultimo_exito.json`/`cuenta_estado.json` are each a single fixed-shape object, overwritten whole every time. "The journal" this repository's own README already means by that word (`estado`'s line 20, `README.md`) is journald's own per-pass log line -- journald's own rotation (`SystemMaxUse` etc.) manages that, entirely outside this connector and its `deploy/` files | No defect found; nothing in this repository accumulates with time |
+
+### What changed
+
+`gmail.py`'s own `listar_mensajes` now evicts a message's cache entry (`self._cache.pop(id_mensaje, None)`)
+on every path through its per-message loop: right after `yield`ing it (the generator is only ever asked
+for the NEXT message once `sincronizar.ejecutar_pasada`'s own per-message loop has finished every use of
+the one just yielded -- the rule check, `listar_adjuntos_metadata`, `obtener_mensaje_completo`, the
+Finanzas POST -- so this never re-fetches within a message's own turn), on the day-granularity `after:`
+fallback's own earlier-than-`desde` skip, and on a message whose RESUMEN parse itself failed (the fetch
+succeeded and was cached, but `_mensaje_resumen_desde_json` raised afterward -- the one path that cached an
+entry no other branch was already evicting). The cache's own type is unchanged (`dict[str, tuple[dict,
+list[_ParteGmail]]]`); only `__init__`'s own comment documents the new bound. No change to `listar_adjuntos_
+metadata`/`obtener_mensaje_completo`'s own signatures, to any public counter, or to `sincronizar.py`,
+`cli.py`, or any other provider.
+
+### Tests
+
+`tests/test_gmail.py`: renamed `test_el_mensaje_completo_se_cachea_y_no_se_vuelve_a_pedir` to
+`test_el_mensaje_completo_se_cachea_durante_el_turno_de_un_mensaje`, changed to read ONE message off the
+generator (`next(iter(...))`, never draining the whole listing first) before calling `listar_adjuntos_
+metadata`/`obtener_mensaje_completo` -- the actual interleaving `sincronizar.ejecutar_pasada` uses, under
+which the cache still serves all three calls with a single fetch; the old draining-first order no longer
+represents any real caller and its own single-fetch assertion would have become a false failure under the
+new eviction, for a reason that has nothing to do with the cache working. One new test, `test_cache_de_
+mensaje_se_libera_tras_cada_mensaje_del_pase`: 50 messages (standing in for "thousands"), interleaved the
+same real way, asserting the cache never holds more than 1 entry at any point during the pass -- fails
+(`max() == 50`) without this slice's own fix, passes (`max() == 1`) with it.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1102 tests collected in 3.74s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1091 passed, 11 skipped in 154.48s (0:02:34)
+
+1091 + 11 = 1102, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`b13e547c48fe6e51b8877d24b17c33b7fd16ba09` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`'s own entry recorded
+1090 passed + 11 skipped = 1101 collected): 1102 - 1101 = 1 new collected and 1091 - 1090 = 1 new passed,
+matching the one net-new `def test_` function exactly (one renamed test carried its assertion forward, one
+genuinely new) -- no drift, 0 new skips, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `b6ef7a04831ed9ce60b4dd85f7e2b7c21afaf9e3` on `feat/buzon-siguiente-seguimiento-2026-12-04-b`,
+branched from `main` at `b13e547c48fe6e51b8877d24b17c33b7fd16ba09` (confirmed: `git merge-base feat/buzon-
+siguiente-seguimiento-2026-12-04-b main` equalled `main`'s own HEAD exactly before the merge, so the branch
+carried no other change). Merged `--no-ff` into `main` as `63f36f0ec0c0713f188fbef94e9a4791845af83e`;
+`git rev-parse HEAD^{tree}` on both the slice branch and the merge commit equal
+`a205f94e9ccca3553efb232c38cf42d9944b5bca` exactly -- proven tree-identical, so the gate above carries
+forward without re-running it a second time for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the only on-disk shape touched
+(`GmailClient._cache`'s own lifetime) is private, in-process state, never persisted. No cross-repo contract
+or DTO change -- `gmail.py`'s own public surface (`listar_mensajes`, `listar_adjuntos_metadata`,
+`obtener_mensaje_completo`, every counter) kept its exact signature and return shape; Finanzas' own wire is
+untouched. No customer-facing bytes -- this repository has no product, no UI, and no customer or operator
+other than Carlos acting as this system's own administrator; this slice changes only when an in-memory cache
+entry is freed, never anything `estado`/`alertas`/the Cuenta heartbeat print. All three conditions clear, so
+this slice merges on green without waiting for approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, asking for a fresh
+census of this connector's own pass under load and over time against the 10-minute timer, rather than
+another one-off patch. This slice built that census (tabled above), confirmed four of the five named
+scenarios either already behave safely by existing design (same-pass overlap, Finanzas idempotency) or
+cost only hygiene/efficiency rather than correctness (a 20 MB attachment's wasted download, Zoho/Gmail's
+missing in-pass 429 retry, journald's own rotation), and found and fixed the real defect: `GmailClient`'s
+own per-message cache held every message of a first sync in memory for the whole pass, unlike
+`ClienteImap`'s already-bounded equivalent, with a real risk of the OOM killer taking a long first-sync pass
+and silently repeating it forever.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` -- `deploy/systemd/duna-buzon.service` sets no `TimeoutStartSec=`, so a
+   `Type=oneshot` pass genuinely slower than systemd's own default start-up timeout (90 s, unless raised in
+   `/etc/systemd/system.conf` on `duna-prod-1`, not checked this slice) would be killed mid-pass by systemd
+   itself -- independent of, and never covered by, this slice's own cursor/memory reasoning. Not built:
+   `deploy/` is outside this slice's own `touches:`. A RULING for whoever owns that file next: raise the
+   timeout to safely exceed the 10-minute schedule, or leave the kill as a deliberate backstop against a
+   genuinely stuck pass -- this census did not settle which Carlos would prefer.
+2. `BUZON-ZOHO-GMAIL-429-RETRY-1` -- Graph retries a 429/5xx IN-PASS, honouring `Retry-After`
+   (`BUZON-GRAPH-TIMEOUT-1`/`BUZON-GRAPH-502-1`); Zoho and Gmail have no such retry at all, stopping the
+   whole pass on the first one and relying on the next scheduled pass (up to 10 minutes later) instead. Not
+   built: never loses or duplicates anything (same cursor-safety already proven for the whole class), so
+   this is a design widening for consistency/latency, not a defect fix, and touches two more providers'
+   worth of retry/backoff code this slice's own census did not need to justify.
+3. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` -- no provider checks `AdjuntoMetadata.tamano` against `adjuntos.
+   LIMITE_TAMANO_ARCHIVO_BYTES` before fetching an attachment's own bytes, so an attachment already known
+   (from its own metadata) to be over the 10 MB cap is still fully downloaded before `empacar` discards it.
+   Not built: wasted bandwidth, never a dropped or duplicated entry (the message itself, and any other
+   attachment, is still forwarded); a cross-cutting change across all four providers for an efficiency gain,
+   not the real defect this slice's own census was built to find.
+4. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` for their OWN known stop reasons -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2,
+   re-verified this slice and still judged a design note, not a defect.
+5. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not
+   re-read -- outside this worker's own filesystem access again this slice; untouched by this slice's own
+   diff either way.
+6. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): cross-repo, outside this
+   repository's own `touches:`.
+7. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): a separate repository's own
+   work, untouched by this slice.
+8. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): a cross-repo contract
+   question.
+9. `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1` (`worker/src/token.test.ts`,
+   unchanged): still never run -- this session's own grant list carries no `npm`/`node`, the same gap
+   several prior slices have now hit.
+10. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
+    worker cannot run -- explicitly excluded by this dispatch's own spec, not attempted.
