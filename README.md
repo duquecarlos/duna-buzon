@@ -1130,7 +1130,7 @@ on disk.
 | Surface censused | Found |
 |---|---|
 | Two passes overlapping | `duna-buzon.service` is `Type=oneshot`, started only by its own timer -- systemd does not start a second instance of a unit still active, so the timer itself cannot produce two concurrent passes of the same source (already named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census). No mismatch. |
-| A pass longer than `TimeoutStartSec` | Still the known, unbuilt `BUZON-TIMER-TIMEOUTSTARTSEC-1` -- a RULING for whoever owns `deploy/` next (how long is long enough for a mailbox this size). Unchanged by this slice. |
+| A pass longer than `TimeoutStartSec` | Built by `BUZON-PASE-LARGO-RECUPERACION-1`, see that section below. |
 | A full disk / an unwritable state directory -- does it fail loudly, or corrupt a state file? | `cursor.json`/`cursor_proveedor.json`/`historial.jsonl`/`ultimo_exito.json`/`total_diario.json`/`fuente.json` already write via a temp file plus `os.replace`, so a write that cannot complete leaves the PREVIOUS file in place. But `cache.bin`/`credencial.bin` (`auth.py`/`credencial_imap.py`), `alerta.json`/`visto.json`/`primera_pasada.json`/`carpetas_actual.json`/`carpetas_base.json` (`alerta.py`), and `estado.json` (`cli.py`) -- every one of them written through `cripto.escribir_archivo_sensible` -- were the one remaining truncate-in-place writer: `O_TRUNC`, write, done. A kill mid-write there left the file truncated. **Found and fixed below.** |
 | Clock skew | `_ahora()` (`cli.py`) is the one clock every pass reads, for `total_diario.json`'s own UTC calendar date and the auth/silence alert thresholds -- a skewed host clock could misfile a day's totals or misjudge a threshold, but nothing on this host corrects a clock from software; outside what a code change here can fix. |
 | Log volume and rotation | The systemd journal owns rotation; this connector's own one-line-per-pass summary (invariant 2) is already as small as a useful log line can be. No code-level lever here. |
@@ -1210,12 +1210,56 @@ each grants exactly `ReadOnlyPaths=$DATOS_DIR` or `ReadWritePaths=$DATOS_DIR` an
 with the wrapper's own `rollback-script` (it restores the entry script, where this hardening lives, from
 its `.prev` copy); see `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy check.
 
+### A long recovery pass: `TimeoutStartSec` and operator progress (BUZON-PASE-LARGO-RECUPERACION-1)
+
+Two follow-ups named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N`, both about the SAME situation --
+a long recovery pass after the mailbox was stopped or fell behind -- closed together.
+
+**`BUZON-TIMER-TIMEOUTSTARTSEC-1`.** `deploy/systemd/duna-buzon.service` set no `TimeoutStartSec=` at
+all, so a `oneshot` pass recovering a genuine backlog inherited systemd's own short, unrelated,
+system-wide start timeout. Now `TimeoutStartSec=14400` (4 hours, 24x the timer's own 10-minute
+`OnCalendar=*:0/10`), chosen against the one thing that actually bounds a single message's own worst
+case: every network call this connector makes already carries an explicit, bounded timeout
+(`temporizadores.TIMEOUT_HTTPX`, a 60-second read ceiling) and `GraphClient`'s own retry ladder caps at
+2 retries with a 30-second-capped backoff (`graph.py`'s `_REINTENTOS_MAXIMOS`/`_ESPERA_MAXIMA_SEGUNDOS`)
+-- so one message either succeeds, is skipped and counted, or the whole pass stops on a reported
+transient error, all within a few minutes, never unbounded. 14400s leaves roughly three orders of
+magnitude of margin over that per-message worst case even across a multi-thousand-message backlog,
+while staying a bounded number, not `infinity`: a pass that is genuinely wedged (a bug, not backlog
+size) for longer than 4 hours is still killed and reported failed by systemd, the same safety net
+`BUZON-SYSTEMD-ENDURECIMIENTO-1`'s own hardening already relies on. Never risks two passes overlapping:
+a `Type=oneshot` unit's own timer-triggered start while it is still active is already a no-op, not a
+second instance (this README's own "Two passes overlapping" census, `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-B`) -- re-confirmed unchanged by this slice, and kept that way by never adding a `Restart=`
+directive. `tests/test_systemd_endurecimiento.py` gains `test_timeout_start_sec_permite_una_pasada_de_
+recuperacion` (asserts the value is at least an hour) and `test_no_restart_sigue_ausente_junto_al_
+nuevo_timeout` (the two must never be paired).
+
+**`BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1`.** A long recovery pass printed nothing at all until it
+finished or stopped (`cli.py` only ever printed its ONE summary line after `ejecutar_pasada` returned),
+so an operator reading `registros` while one was still running had no way to tell "working through a
+big backlog" from "hung". `sincronizar.ejecutar_pasada` gains an optional `progreso` callback (`None`
+by every caller before this slice and every test that does not pass it -- today's behaviour exactly),
+called from the SAME per-message checkpoint point `punto_de_control` already uses (`_avanzar`, sweep
+F/`fa41fbf`), whichever of two thresholds the pass crosses FIRST since the last call: every
+`PROGRESO_CADA_N_MENSAJES` (200) messages, or every `PROGRESO_CADA_M_SEGUNDOS` (60) seconds -- both
+well inside the timer's own 10-minute interval. `cli.py`'s `_ejecutar_una_fuente` wires it to one print,
+`fuente=<id> progreso vistos=<n> reenviados=<n> duplicados=<n>` -- counts and the source label only,
+same discipline invariant 2 already holds everywhere else in this connector; never a sender, subject,
+body or address. An ordinary short pass (most of them) never prints one at all -- byte-identical
+stdout to before this slice. Scoped to `ejecutar_pasada` only (Graph/Gmail/IMAP/Zoho, the ordinary
+sources), matching the checkpoint mechanism it piggybacks on -- the `reenvio` source has no datetime
+cursor or per-message checkpoint of its own either (see `reenvio.py`'s own module docstring), so it is
+untouched here, left as `BUZON-REENVIO-PROGRESO-OPERADOR-1` below if Carlos wants the same visibility
+there. `tests/test_sincronizar.py` gains 4 tests proving: no call on a short pass, a call at the
+message-count threshold with real `(vistos, reenviados, duplicados)`, a call at the time threshold
+(an injectable `reloj`, defaulting to `time.monotonic`, so a test never really sleeps 60 seconds), and
+that a marker planted in every message's own sender and subject never reaches anything the callback
+prints. `tests/test_cli.py` gains one test proving `_ejecutar_una_fuente` actually wires `progreso`
+into `ejecutar_pasada` and prints exactly the counts-only line above.
+
 ### Open follow-ups, ranked
 
-1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
-   `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=`, so a `oneshot` pass recovering a
-   genuinely large backlog can still be killed by systemd itself mid-pass -- still a RULING for whoever
-   owns `deploy/` next.
 5. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
    `status` (`comando_estado`) never folds the unread-backlog count `carpetas`/`carpetas-graph` already
    know how to compute into its own output; an operator has to think to run a second, separate command to
@@ -1240,9 +1284,6 @@ its `.prev` copy); see `runbooks/systemd-endurecimiento.md` for the desk's own a
 11. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
     FUENTES-ORDINARIAS-1`'s own fix either: its own tests were never part of that slice's `touches:` scope,
     which named Graph/IMAP/Gmail only.
-12. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
-    unchanged): a long recovery pass still prints nothing at all until it finishes (or stops) -- an
-    operator still has no live "catching up: N of M" visibility into one still running.
 13. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
     `cliente_imap.py`'s own BODYSTRUCTURE parsing has no RFC 2231 filename-continuation decoding -- a
     cosmetic, name-only gap.
@@ -1278,6 +1319,13 @@ its `.prev` copy); see `runbooks/systemd-endurecimiento.md` for the desk's own a
     body ceiling) into one count; an operator cannot tell which happened without reading the attachment's
     own bytes by hand. A reporting-shape RULING (whether this is worth separate counters, or a different
     field) for whoever next touches `adjuntos.py`, not a mechanical reuse of this slice's own fix.
+20. **New, named here**: `BUZON-REENVIO-PROGRESO-OPERADOR-1` -- `BUZON-PASE-LARGO-RECUPERACION-1`'s own
+    progress line is wired only into `sincronizar.ejecutar_pasada` (Graph/Gmail/IMAP/Zoho), matching the
+    per-message checkpoint mechanism it piggybacks on; the `reenvio` source (`reenvio.ejecutar_pasada_
+    reenvio`, objects pulled from R2's own `pendientes/<token>/`) has no datetime cursor or per-message
+    checkpoint of its own either, so a long `reenvio` backlog still prints nothing until it finishes. Left
+    open rather than built here: it would need its own threshold logic over objects, not messages, which
+    this slice's own `touches:` did not scope for.
 
 ## Gate
 

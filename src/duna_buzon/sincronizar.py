@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import datetime
 import email.message
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -77,6 +78,23 @@ from duna_buzon.proveedor import Proveedor
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
 from duna_buzon.texto import html_a_texto, html_a_texto_con_saltos
+
+
+# BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1 -- closed by
+# BUZON-PASE-LARGO-RECUPERACION-1. Before this, a long recovery pass
+# printed nothing at all until it finished or stopped (`cli.py` prints the
+# ONE summary line only after `ejecutar_pasada` returns) -- an operator
+# reading `registros` while one was still running had no way to tell a
+# pass working through a big backlog from one that had hung. A progress
+# call fires whichever threshold the running pass crosses FIRST since the
+# last one (or since the pass started): every this many messages, or every
+# this many seconds -- so an ordinary, short pass never fires one at all
+# (byte-identical stdout to before this slice, the same "only shown when it
+# found something" discipline every other optional counter in this
+# connector already follows), while a slow one still gives the operator a
+# pulse well inside `duna-buzon.timer`'s own 10-minute `OnCalendar=*:0/10`.
+PROGRESO_CADA_N_MENSAJES = 200
+PROGRESO_CADA_M_SEGUNDOS = 60.0
 
 
 def _motivo_finanzas(resultado: ResultadoEnvio) -> str:
@@ -321,11 +339,38 @@ def ejecutar_pasada(
     # that does not pass it) means today's behaviour exactly: nothing
     # persisted until this function returns.
     punto_de_control: Callable[[datetime.datetime, str | None], None] | None = None,
+    # BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1 -- see this module's own
+    # `PROGRESO_CADA_N_MENSAJES`/`PROGRESO_CADA_M_SEGUNDOS`. `None` (every
+    # caller before this slice, and every test that does not pass it) means
+    # today's behaviour exactly: no progress line, ever.
+    progreso: Callable[[Contadores], None] | None = None,
+    # Injectable only so a test can pin elapsed time without really
+    # sleeping -- every real caller leaves this at `time.monotonic`, never
+    # wall-clock `datetime.datetime.now`, since this only ever measures an
+    # INTERVAL within one process's own run, never a calendar moment.
+    reloj: Callable[[], float] = time.monotonic,
 ) -> ResultadoPasada:
     contadores = Contadores()
     cursor_final = cursor_inicial
     cursor_proveedor_final = cursor_proveedor_inicial
     desde_con_solape = cursor_inicial - SOLAPE
+
+    vistos_en_ultimo_progreso = 0
+    momento_ultimo_progreso = reloj()
+
+    def _tal_vez_progreso() -> None:
+        nonlocal vistos_en_ultimo_progreso, momento_ultimo_progreso
+        if progreso is None:
+            return
+        ahora = reloj()
+        if (
+            contadores.vistos - vistos_en_ultimo_progreso < PROGRESO_CADA_N_MENSAJES
+            and ahora - momento_ultimo_progreso < PROGRESO_CADA_M_SEGUNDOS
+        ):
+            return
+        progreso(contadores)
+        vistos_en_ultimo_progreso = contadores.vistos
+        momento_ultimo_progreso = ahora
 
     def _avanzar(mensaje: MensajeResumen) -> None:
         nonlocal cursor_final, cursor_proveedor_final
@@ -342,6 +387,7 @@ def ejecutar_pasada(
                 else cursor_final
             )
             punto_de_control(cursor_seguro, cursor_proveedor_final)
+        _tal_vez_progreso()
 
     try:
         for mensaje in proveedor.listar_mensajes(desde_con_solape):

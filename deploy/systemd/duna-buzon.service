@@ -14,6 +14,35 @@ EnvironmentFile=/srv/duna/env/buzon.env
 EnvironmentFile=/srv/duna/env/buzon-conector.env
 ExecStart=/srv/duna/repos/duna-buzon/.venv/bin/python -m duna_buzon sincronizar
 
+# BUZON-TIMER-TIMEOUTSTARTSEC-1 -- closed by BUZON-PASE-LARGO-RECUPERACION-1.
+# Before this, this unit set NO TimeoutStartSec= at all, so a `oneshot` pass
+# recovering a genuinely large backlog (the mailbox stopped or fell behind
+# for days) inherited systemd's own short, unrelated, system-wide default
+# start timeout -- the one real-world failure the README's own census named
+# ("A pass longer than TimeoutStartSec") and left as a RULING. 14400 (4
+# hours, 24x `duna-buzon.timer`'s own 10-minute `OnCalendar=*:0/10`) is
+# chosen against the one thing that actually bounds how long a pass can
+# take: every network call this connector makes already carries its own
+# explicit, bounded timeout (`temporizadores.TIMEOUT_HTTPX`, 60s read
+# ceiling) and `GraphClient`'s own retry ladder caps at 2 retries with a
+# 30s-capped backoff (`graph.py`'s `_REINTENTOS_MAXIMOS`/
+# `_ESPERA_MAXIMA_SEGUNDOS`) -- so ONE message's worst case, before this
+# pass gives up on it and stops with a reported transient error rather than
+# hang, is on the order of a few minutes, never unbounded. 14400s gives
+# roughly three orders of magnitude of margin over that per-message worst
+# case even across a multi-thousand-message backlog, while still being a
+# bounded number, not `infinity`: a pass that is genuinely wedged (a bug,
+# not backlog size) for longer than 4 hours is still killed and reported
+# failed by systemd, the same safety net `BUZON-SYSTEMD-ENDURECIMIENTO-1`'s
+# own hardening already relies on elsewhere in this same [Service] section.
+# Safe against two passes ever overlapping for the SAME reason the timer
+# was already known to be safe before this change: a `Type=oneshot` unit's
+# own timer-triggered start while it is still active is a no-op, not a
+# second instance (README.md's own "Two passes overlapping" census,
+# `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`) -- confirmed unchanged by this
+# slice, and kept that way by never adding a `Restart=` directive below.
+TimeoutStartSec=14400
+
 # BUZON-SYSTEMD-ENDURECIMIENTO-1 -- defense in depth, not a reaction to any
 # found exploit: every write and every mutable read this connector makes is
 # already confined to $BUZON_DATOS (/srv/duna/data/buzon) by its own code
