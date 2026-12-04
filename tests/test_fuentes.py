@@ -453,6 +453,19 @@ def test_archivo_de_fuente_es_modo_0600(tmp_path: Path, no_es_windows: None) -> 
     assert cripto.modo_octal(ruta) == 0o600
 
 
+def test_guardar_fuente_asegura_el_directorio_de_la_fuente_en_0700(
+    tmp_path: Path, no_es_windows: None
+) -> None:
+    """A source written only through `guardar_fuente` -- every
+    `origen="cuenta"` source, which never calls `entrar` and so never gets
+    a `credencial.bin` write to fix the directory after the fact -- must
+    not be left at the OS default mode for as long as it exists
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D)."""
+    guardar_fuente(str(tmp_path), _fuente(id="cuenta-abc123", origen="cuenta"))
+    directorio = tmp_path / "fuentes" / "cuenta-abc123"
+    assert cripto.modo_octal(directorio) == 0o700
+
+
 def test_cargar_fuente_inexistente(tmp_path: Path) -> None:
     with pytest.raises(FuenteInvalidaError):
         cargar_fuente(str(tmp_path), "no-existe")
