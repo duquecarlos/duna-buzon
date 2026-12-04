@@ -7760,14 +7760,14 @@ every automated alert this connector has, surfaced here by reusing the contract'
 
 ### Open follow-ups, ranked
 
-1. An inline-quoted `reenvio` forward (no nested `message/rfc822` MIME part) has no original Message-ID to
-   recover, so its `id_externo` cannot match a copy of the SAME email that also reaches a directly-
-   connected mailbox -- a genuine double-entry risk in Finanzas if Carlos (or a mail rule) ever forwards a
-   message that is ALSO separately OAuth-connected. Not built: fixing it would mean either inventing a new,
-   content-derived dedupe key Finanzas' own wire does not accept today (a cross-repo wire question, outside
-   this slice's own scope) or accepting the risk as an operator-setup concern specific to `reenvio`'s own
-   design (it exists precisely for senders that do NOT also reach a connected mailbox) -- a RULING, if
-   Carlos wants a dedupe-key change pursued, not a parse-site fix.
+1. `BUZON-REENVIO-DEDUP-INLINE-1` -- an inline-quoted `reenvio` forward (no nested `message/rfc822` MIME
+   part) has no original Message-ID to recover, so its `id_externo` cannot match a copy of the SAME email
+   that also reaches a directly-connected mailbox -- a genuine double-entry risk in Finanzas if Carlos (or
+   a mail rule) ever forwards a message that is ALSO separately OAuth-connected. Not built: fixing it would
+   mean either inventing a new, content-derived dedupe key Finanzas' own wire does not accept today (a
+   cross-repo wire question, outside this slice's own scope) or accepting the risk as an operator-setup
+   concern specific to `reenvio`'s own design (it exists precisely for senders that do NOT also reach a
+   connected mailbox) -- a RULING, if Carlos wants a dedupe-key change pursued, not a parse-site fix.
 2. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
    `leyo_buzon` for their OWN known stop reasons -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2,
    re-verified this slice and still judged a design note, not a defect.
