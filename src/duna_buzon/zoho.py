@@ -122,6 +122,19 @@ retriable response anyway. `self.reintentos_usados` counts retries the same
 way `GraphClient`'s/`GmailClient`'s own counter already does, read by
 `cli.py` through the same `getattr(..., 0)` fallback -- no `cli.py` change
 needed.
+
+BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1: `obtener_mensaje_completo` had the
+identical inline-attachment-always-dropped gap `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-G` already closed for `graph.py`/`gmail.py`/`cliente_imap.py`,
+left open here because Zoho was outside that slice's own fresh lens and
+`touches:` test scope -- a bank that marks a real PDF/XML/ZIP statement
+`isInline` had it silently dropped, uncounted, even though that same name is
+exactly what made `reglas.coincide` match the message in the first place.
+Now an inline attachment is skipped UNLESS its own name looks PDF/XML/ZIP-
+shaped (`reglas.nombre_parece_adjunto_financiero`), in which case it is
+fetched and counted separately (`MensajeCompleto.adjuntos_en_linea_
+incluidos`, already read generically by `sincronizar.ejecutar_pasada` for
+every provider) instead of folded into a silent drop.
 """
 
 from __future__ import annotations
@@ -147,6 +160,7 @@ from duna_buzon.graph import (
     _espera_retry_after,
 )
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
+from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
 _PREFIJO_SERVIDOR_CUENTAS = "accounts.zoho."
 _PREFIJO_HOST_CORREO = "mail.zoho."
@@ -460,8 +474,21 @@ class ZohoMailClient:
         cuerpo_html = (cuerpo.get("data") or {}).get("content") or ""
 
         adjuntos: list[AdjuntoDescargado] = []
+        en_linea_incluidos = 0
         for metadato in metadatos_adjuntos:
-            if metadato.es_en_linea or not metadato.id:
+            # An INLINE attachment (Zoho's own `isInline`) is almost always a
+            # decorative image referenced from the HTML body -- but UNLESS its
+            # own name looks PDF/XML/ZIP-shaped (`reglas.nombre_parece_
+            # adjunto_financiero`), in which case it is fetched and counted
+            # separately (`adjuntos_en_linea_incluidos`) instead of silently
+            # dropped: that same name is exactly what made `reglas.coincide`
+            # match this message in the first place -- the identical gap
+            # `graph.py`/`gmail.py`/`cliente_imap.py` already closed
+            # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G), left open here until
+            # now (BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1).
+            if metadato.es_en_linea and not nombre_parece_adjunto_financiero(metadato.nombre):
+                continue
+            if not metadato.id:
                 continue
             respuesta_adjunto = self._get(
                 f"/api/accounts/{account_id}/folders/{carpeta_id}/messages/{id_mensaje}"
@@ -475,5 +502,11 @@ class ZohoMailClient:
                     nombre=metadato.nombre or "adjunto", contenido=respuesta_adjunto.content
                 )
             )
+            if metadato.es_en_linea:
+                en_linea_incluidos += 1
 
-        return MensajeCompleto(cuerpo_html=cuerpo_html, adjuntos=tuple(adjuntos))
+        return MensajeCompleto(
+            cuerpo_html=cuerpo_html,
+            adjuntos=tuple(adjuntos),
+            adjuntos_en_linea_incluidos=en_linea_incluidos,
+        )
