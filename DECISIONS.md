@@ -9867,3 +9867,208 @@ reused-shape running total and twelve new tests, and named the smaller gap (fold
     touch.
 12. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
     slice).
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I -- a content-derived fallback identity closes the no-`Message-ID` dedupe gap (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This slice's own spec named its TAKE-FIRST item directly:
+`BUZON-DEDUPE-SIN-MESSAGE-ID-1` (first found and named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, re-weighed and
+set aside by three later slices in a row -- `-F`, `-G`, `-H` -- each under its own fresh lens) -- a message
+with NO real RFC822 `Message-ID` header genuinely posts TWICE when the same mailbox is read through two
+sources (a `cuenta-<id>` Graph source and a local IMAP source, the overlap `BUZON-DEDUPE-CUENTA-Y-
+LOCAL-1` proved end to end), because each provider's own fallback is its own row id/UID, never shared with
+a different provider reading the same mailbox. The spec asked for a specific shape: derive the fallback
+identity from what every reader sees identically (From, Date, Subject, attachment names and sizes), never
+the source name, and prove it with the existing overlap tests extended to header-less fixtures.
+
+### Investigation, with file:line
+
+Confirmed the gap still existed exactly as described, unchanged since `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`:
+`graph.py`'s own `_mensaje_resumen_desde_json` (pre-slice) fell back to `fila["id"]` (Graph's own message
+id) whenever `internetMessageId` was absent; `gmail.py`'s own `_mensaje_resumen_desde_json` fell back to
+`mensaje_json["id"]` (Gmail's own message id); `cliente_imap.py`'s own per-message `yield` fell back to
+`f"{nombre_carpeta}:{_formato_par(uidvalidity, uid)}"` (IMAP's own folder-qualified UID) -- three different
+provider-specific strings for what can be the exact same physical message, proven by
+`tests/test_dedupe_cuenta_y_local.py::test_correo_sin_message_id_header_no_desduplica_entre_fuentes`
+(pre-slice) asserting `posteados[0] != posteados[1]` and `len(vistos) == 2`.
+
+Where attachment metadata (names, sizes) is actually available at the point each provider would need it
+for a content hash: `MensajeResumen.tiene_adjuntos` (every provider) is a bare bool, never names/sizes: the
+full `AdjuntoMetadata` list is fetched separately, by `sincronizar.ejecutar_pasada`'s own main loop
+(`sincronizar.py:308-309`, pre-slice: `proveedor.listar_adjuntos_metadata(mensaje.id)`, called ONLY when
+`mensaje.tiene_adjuntos`), BEFORE the match check and BEFORE `id_externo` is used for anything (the
+413/422 cap, then `MetaEntrada`). Computing a names-and-sizes-aware fallback hash per provider at
+`listar_mensajes` time would mean EACH provider's own generator making an extra network round trip for
+every header-less message, duplicating the metadata fetch `sincronizar.py` already makes moments later --
+so the fix is centralised there instead: each provider only has to say WHETHER its own row had a real
+header, and `sincronizar.py` computes the hash once, reusing the SAME `metadatos_adjuntos` it already
+fetched.
+
+Only Graph, Gmail and IMAP were changed. `zoho.py`'s own module docstring (confirmed again, lines 92-97)
+already states that Zoho's `messages/view` endpoint never returns a real RFC822 `Message-ID` for ANY
+message, not only the rare header-less one on the other three providers -- giving Zoho the same flag would
+replace every Zoho message's `id_externo` with the content hash, a materially wider change than this
+slice's own narrow fix, with no known real overlap (a second source reading the same Zoho mailbox) to
+justify it today. Named as its own follow-up (`BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`) below rather than
+folded in here.
+
+**FRESH lens, as the spec's own point 4 asked, time allowing**: does a pass that hits a provider's rate
+limit or quota back off, keep the cursor and say so in status, or fail the pass and retry hot? Re-confirmed
+`BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, re-weighed unchanged
+by four slices since): `graph.py`'s own `_get` retries a 429/5xx in-pass, up to twice, honouring the
+response's own `Retry-After`; `gmail.py`'s own `_get`/`_exigir_ok` (`gmail.py:359-364`) has NO such retry
+at all -- any non-200/401 status, 429 included, raises `GmailErrorTransitorio` on the FIRST attempt, ending
+the whole pass for that source; `cliente_imap.py`/`zoho.py` have the same shape, one failure and the pass
+stops. Not "retry hot" in the dangerous sense -- `cli.py` makes no immediate re-attempt either, so the
+connector waits out the next scheduled 10-minute timer run, a de facto backoff, and the cursor is
+unaffected (deferred, never lost) -- but it means Gmail/IMAP/Zoho lose a whole pass's worth of progress on
+a single transient 429/5xx where Graph's own in-pass retry might have ridden it out. Weighed against this
+slice's own TAKE-FIRST item and did not outrank it: widening Graph's own retry shape to three more
+providers' own error-handling code is a bigger, riskier change than this slice's remaining budget, and
+every slice that has looked at it since `-B` reached the same conclusion -- re-ranked, not rebuilt.
+
+### What changed
+
+`src/duna_buzon/identidad.py` (new) -- `identidad_de_contenido(*, remitente, recibido_en, asunto,
+adjuntos)`: a SHA-256 hex digest, prefixed `sin-message-id:` (`PREFIJO`) so a content-derived id is
+visibly distinct from a real `Message-ID` (always `<...@...>`), over the From address and Subject
+(stripped, case-folded), `recibido_en` normalised to UTC ISO-8601, and the attachment `(name, size)` pairs
+sorted and case-folded so attachment ORDER and incidental case never change the hash.
+
+`src/duna_buzon/graph.py` -- `MensajeResumen` gains `es_identidad_de_contenido: bool = False` (default
+keeps every existing caller/test byte-for-byte unaffected, the same pattern `-F`'s own `punto_de_control`
+used). `_mensaje_resumen_desde_json` sets it to `not message_id_real` where `message_id_real =
+fila.get("internetMessageId")`.
+
+`src/duna_buzon/gmail.py` -- `_mensaje_resumen_desde_json` sets the same flag from whether the real
+`Message-ID`/`Message-Id` header was present.
+
+`src/duna_buzon/cliente_imap.py` -- the per-message `yield` sets the same flag from whether `message_id`
+(parsed off `BODY.PEEK[HEADER.FIELDS (... MESSAGE-ID)]`) was present.
+
+`src/duna_buzon/sincronizar.py` -- `ejecutar_pasada`'s main loop, right after `metadatos_adjuntos`/
+`nombres_adjuntos` are already known (`sincronizar.py:308-310`), computes one local `id_externo`: the
+message's own `internet_message_id` unchanged when `es_identidad_de_contenido` is `False` (the ordinary
+case, byte-for-byte as before this slice), or `identidad.identidad_de_contenido`'s hash -- fed the SAME
+`metadatos_adjuntos` already fetched -- when it is `True`. The two places that used to read `mensaje.
+internet_message_id` directly (the 413/422 cap, `MetaEntrada.id_externo`) now read this local `id_externo`
+instead; every other use of `mensaje.internet_message_id` (the `clave_objeto` passed to `reenvio.
+extraer_origen`, whose own `OrigenExtraido.id_externo` is never posted) is untouched.
+
+`README.md` -- the Cuenta-sources section gains a paragraph on the fix (what the hash is built from and
+why attachments are folded in, and why Zoho is out of scope), and the final ranked follow-up list is
+rewritten: drops `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (fixed), names `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`, and
+re-confirms `BUZON-ZOHO-GMAIL-429-RETRY-1` under this slice's own FRESH lens.
+
+### Tests, full list
+
+`tests/test_identidad.py` (new), 10 tests against `identidad_de_contenido` directly: same-input
+determinism, the `sin-message-id:` prefix, a changed remitente/fecha/asunto/adjunto each produce a
+different value, attachment ORDER does not matter, upper/lower case in remitente/asunto/attachment name
+does not matter, a naive (no-tzinfo) `recibido_en` is treated as UTC, and an equivalent moment in a
+different UTC offset produces the same value.
+
+`tests/test_dedupe_cuenta_y_local.py` -- the pre-slice `test_correo_sin_message_id_header_no_desduplica_
+entre_fuentes` (which asserted the BUG: two different `id_externo` values, two Finanzas entries) is
+replaced by three tests proving the FIX:
+- `test_correo_sin_message_id_header_ahora_desduplica_entre_fuentes_por_contenido` -- the same header-less
+  overlap (Graph without `internetMessageId`, IMAP without a `Message-Id` header), no attachment: now
+  posts ONCE, the second source's own cursor still advances on the duplicate, and the shared `id_externo`
+  carries the `sin-message-id:` prefix.
+- `test_correo_sin_message_id_con_mismo_adjunto_tambien_desduplica` -- the same overlap, now with a real,
+  identical attachment (same name and bytes) on both sides: still dedupes.
+- `test_correo_sin_message_id_con_adjunto_distinto_no_desduplica` -- the negative check the spec's own
+  "attachment names and sizes" ingredient exists to earn: two header-less messages sharing From/date/
+  Subject but carrying a DIFFERENT attachment are NOT wrongly folded together -- two real posts.
+
+### Gate, measured
+
+Base floor, this repository's own immediately prior ledger entry (`BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-H`, `DECISIONS.md:9784-9807`), the exact tree this slice branched from (`main` at
+`9f6b80f6d84583791aa4908b3626bc8112c1967b`, confirmed by `git rev-parse`), not re-measured:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1195 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1174 passed, 21 skipped
+
+Collected and run on this slice's own final tree (branch tip, before the merge):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1207 tests collected in 3.92s
+
+    .venv/Scripts/python.exe -m pytest -q
+    1186 passed, 21 skipped in 143.25s (0:02:23)
+
+Reconciled against the base floor above: 1207 - 1195 = 12 new collected, 1186 - 1174 = 12 new passed, 21 -
+21 = 0 new skipped -- matching exactly the 12 new tests named above (10 in `test_identidad.py` + a net +2
+in `test_dedupe_cuenta_y_local.py`, one removed and three added), 0 new failures, nothing pre-existing
+broke.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-i` tip `95f261ca3fd5a9f9c71674d16c2c9bb7e464107c`, tree
+`59b1819efc936ccbc18ac9d4a3c06d0a9f053c97`. Merge commit `db2b1f8e2f88e728ab9faf129aa94043fb34bfa6`, tree
+`59b1819efc936ccbc18ac9d4a3c06d0a9f053c97` -- identical, and `git diff --stat` between the branch tip and
+`HEAD` (excluding this ledger entry itself) printed nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own SHAPE changed:
+`id_externo` is a value this connector already computed and posted for every message; this slice only
+changes WHICH string it computes for the rare message with no real `Message-ID` header, never the wire
+field itself (`finanzas.py`/`limites.py` untouched). No cross-repo contract or DTO change -- same reason.
+No customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; the new `README.md` paragraphs are operator
+documentation, the same category every other paragraph in this repository already is. All three
+conditions clear, so this slice merges on green without waiting for further approval, inside the standing
+deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+slice's own spec named its TAKE-FIRST item directly -- `BUZON-DEDUPE-SIN-MESSAGE-ID-1`, set aside by three
+prior slices in a row under three different fresh lenses -- and gave it a specific shape (a content-derived
+hash of From/Date/Subject/attachments, never the source name); this slice built exactly that, extended the
+existing overlap tests to prove it (including a negative case proving the attachment ingredient is not
+decoration), and re-confirmed under a FRESH lens (provider rate-limit backoff) that the next-ranked item
+remains a wider, riskier change than this slice's own budget, re-ranking rather than rebuilding it.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): the
+   systemd `TimeoutStartSec=` RULING for whoever owns `deploy/` next.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (named by `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`,
+   unchanged): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source.
+3. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
+   folding the unread-backlog count into `status` automatically, a cadence/opt-in design question.
+4. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, re-confirmed this
+   slice under its own FRESH lens -- see Investigation above): Gmail/IMAP/Zoho have no in-pass 429/5xx
+   retry-with-backoff the way Graph does.
+5. **New, named here**: `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` -- Zoho's own `messages/view` never returns a
+   real `Message-ID` for ANY message, so it was deliberately left out of this slice's own fix; giving it
+   the same content-hash fallback would replace every Zoho message's `id_externo`, a wider change with no
+   known real overlap to justify it today -- a RULING if Carlos wants it anyway.
+6. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+   unchanged): Zoho's own inline-attachment-always-dropped gap.
+7. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged): a cosmetic name-only gap and a cross-repo
+   storage-sanitisation question, respectively.
+8. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   cross-repo, outside this repository's own `touches:`.
+9. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+10. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
+    untouched by this slice.
+11. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+    unchanged): no live "catching up: N of M" signal for a long-running pass.
+12. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` /
+    `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (all named by earlier entries, unchanged): cross-repo,
+    untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps this slice's own diff does not
+    touch.
+13. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+    slice).
