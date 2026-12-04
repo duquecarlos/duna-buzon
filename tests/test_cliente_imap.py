@@ -25,6 +25,7 @@ from duna_buzon.cliente_imap import (
     ClienteImapConexionError,
     ClienteImapErrorTransitorio,
     DiagnosticoCarpeta,
+    DiagnosticoCarpetaNoLeida,
 )
 from duna_buzon.graph import AdjuntoMetadata
 from duna_buzon.proveedor_errores import ProveedorErrorTransitorio
@@ -175,6 +176,7 @@ class _ServidorImapFalso:
         delimitador: str = "/",
         carpetas_examine_falla: frozenset[str] = frozenset(),
         uids_fetch_falla: frozenset[int] = frozenset(),
+        busqueda_since_falla_en: frozenset[str] = frozenset(),
     ) -> None:
         self._delimitador = delimitador
         # BUZON-IMAP-MENSAJE-AISLADO-1: a named folder whose `EXAMINE`
@@ -184,6 +186,12 @@ class _ServidorImapFalso:
         # one in the same pass.
         self._carpetas_examine_falla = carpetas_examine_falla
         self._uids_fetch_falla = uids_fetch_falla
+        # BUZON-CARPETAS-CONTEO-NO-LEIDAS-1: a named folder whose `UID
+        # SEARCH SINCE` always answers NO (the server itself refusing that
+        # specific SEARCH, never a connection failure) -- proving the
+        # 7-day Junk/Spam count says so rather than guessing when it
+        # cannot be measured.
+        self._busqueda_since_falla_en = busqueda_since_falla_en
         if carpetas is None:
             carpetas = [
                 _CarpetaFalsa(
@@ -287,6 +295,12 @@ class _ServidorImapFalso:
         sub, _, resto2 = resto.partition(" ")
         sub = sub.upper()
         if sub == "SEARCH":
+            carpeta_actual = (
+                self._carpeta_seleccionada.nombre if self._carpeta_seleccionada is not None else None
+            )
+            if resto2.strip().upper().startswith("SINCE") and carpeta_actual in self._busqueda_since_falla_en:
+                enviar_texto(f"{tag} NO [SERVERFAILURE] cannot search this mailbox")
+                return
             uids = self._buscar(resto2)
             enviar_texto("* SEARCH " + " ".join(str(u) for u in uids))
             enviar_texto(f"{tag} OK UID SEARCH completed")
@@ -980,6 +994,105 @@ def test_diagnosticar_carpeta_al_dia_no_emite_busqueda() -> None:
 
     assert diagnostico.nuevos == 0
     assert not any("UID SEARCH" in c for c in servidor.comandos)
+
+
+# ---------------------------------------------------------------------------
+# `diagnosticar_carpeta_no_leida` (BUZON-CARPETAS-CONTEO-NO-LEIDAS-1): the
+# `carpetas` operator command's own report for a folder this source does
+# NOT read -- never used by `listar_mensajes`, never advances any cursor.
+# ---------------------------------------------------------------------------
+
+
+def test_diagnosticar_carpeta_no_leida_reporta_mensajes_y_uidnext() -> None:
+    trash = _CarpetaFalsa(
+        nombre="Trash",
+        banderas=("\\Trash",),
+        mensajes={1: _mensaje_simple(1), 2: _mensaje_simple(2)},
+        uidvalidity=1000,
+        uidnext=3,
+    )
+    with _ServidorImapFalso(carpetas=[trash]) as servidor:
+        cliente = _cliente(servidor)
+        diagnostico = cliente.diagnosticar_carpeta_no_leida("Trash", ("\\Trash",), desde_7_dias=_DESDE)
+        cliente.cerrar()
+
+    assert diagnostico == DiagnosticoCarpetaNoLeida(
+        mensajes=2, uidnext=3, es_spam=False, ultimos_7_dias=None, ultimos_7_dias_error=None
+    )
+    # Not Junk/Spam -- the 7-day count is never even asked for.
+    assert not any("UID SEARCH" in c for c in servidor.comandos)
+
+
+def test_diagnosticar_carpeta_no_leida_cuenta_llegados_en_spam_por_bandera() -> None:
+    spam = _CarpetaFalsa(
+        nombre="Spam",
+        banderas=("\\Junk",),
+        mensajes={
+            1: _mensaje_simple(1, internaldate="01-Feb-2026 10:00:00 +0000"),  # older than 7 days
+            2: _mensaje_simple(2, internaldate="09-Mar-2026 10:00:00 +0000"),  # within 7 days
+            3: _mensaje_simple(3, internaldate="10-Mar-2026 09:00:00 +0000"),  # within 7 days
+        },
+    )
+    desde_7_dias = datetime.datetime(2026, 3, 3, tzinfo=datetime.UTC)
+    with _ServidorImapFalso(carpetas=[spam]) as servidor:
+        cliente = _cliente(servidor)
+        diagnostico = cliente.diagnosticar_carpeta_no_leida(
+            "Spam", ("\\Junk",), desde_7_dias=desde_7_dias
+        )
+        cliente.cerrar()
+
+    assert diagnostico.es_spam is True
+    assert diagnostico.ultimos_7_dias == 2
+    assert diagnostico.ultimos_7_dias_error is None
+    assert any("UID SEARCH SINCE" in c for c in servidor.comandos)
+
+
+def test_diagnosticar_carpeta_no_leida_detecta_spam_por_nombre_sin_bandera() -> None:
+    carpeta = _CarpetaFalsa(nombre="Junk Email", mensajes={})
+    with _ServidorImapFalso(carpetas=[carpeta]) as servidor:
+        cliente = _cliente(servidor)
+        diagnostico = cliente.diagnosticar_carpeta_no_leida("Junk Email", (), desde_7_dias=_DESDE)
+        cliente.cerrar()
+
+    assert diagnostico.es_spam is True
+    assert diagnostico.ultimos_7_dias == 0
+
+
+def test_diagnosticar_carpeta_no_leida_otro_special_use_nunca_es_spam_por_nombre() -> None:
+    # A folder named "Spam" but flagged with a DIFFERENT known SPECIAL-USE
+    # attribute -- the server already answered the question, so the name
+    # fallback is never consulted.
+    carpeta = _CarpetaFalsa(nombre="Spam", banderas=("\\Archive",), mensajes={})
+    with _ServidorImapFalso(carpetas=[carpeta]) as servidor:
+        cliente = _cliente(servidor)
+        diagnostico = cliente.diagnosticar_carpeta_no_leida("Spam", ("\\Archive",), desde_7_dias=_DESDE)
+        cliente.cerrar()
+
+    assert diagnostico.es_spam is False
+    assert diagnostico.ultimos_7_dias is None
+
+
+def test_diagnosticar_carpeta_no_leida_examine_fallido_propaga_error() -> None:
+    trash = _CarpetaFalsa(nombre="Trash", banderas=("\\Trash",), mensajes={})
+    with _ServidorImapFalso(carpetas=[trash], carpetas_examine_falla=frozenset({"Trash"})) as servidor:
+        cliente = _cliente(servidor)
+        with pytest.raises(ClienteImapErrorTransitorio):
+            cliente.diagnosticar_carpeta_no_leida("Trash", ("\\Trash",), desde_7_dias=_DESDE)
+        cliente.cerrar()
+
+
+def test_diagnosticar_carpeta_no_leida_busqueda_since_fallida_no_adivina() -> None:
+    spam = _CarpetaFalsa(nombre="Spam", banderas=("\\Junk",), mensajes={1: _mensaje_simple(1)})
+    with _ServidorImapFalso(carpetas=[spam], busqueda_since_falla_en=frozenset({"Spam"})) as servidor:
+        cliente = _cliente(servidor)
+        diagnostico = cliente.diagnosticar_carpeta_no_leida("Spam", ("\\Junk",), desde_7_dias=_DESDE)
+        cliente.cerrar()
+
+    # MESSAGES/UIDNEXT are still good -- only the 7-day count itself failed.
+    assert diagnostico.mensajes == 1
+    assert diagnostico.es_spam is True
+    assert diagnostico.ultimos_7_dias is None
+    assert diagnostico.ultimos_7_dias_error is not None
 
 
 def test_dos_carpetas_mismo_uid_no_colisionan_en_internet_message_id() -> None:

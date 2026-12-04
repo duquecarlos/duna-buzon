@@ -1435,7 +1435,84 @@ def test_comando_carpetas_con_marca_imprime_conteos(
     )
 
 
-def test_comando_carpetas_excluida_no_imprime_conteos(
+def test_comando_carpetas_excluida_tambien_imprime_mensajes_y_uidnext(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- an excluded folder is NOT read by
+    # a live pass, but this diagnostic command EXAMINEs it anyway (same
+    # read-only EXAMINE) to report MESSAGES/UIDNEXT, so an operator can tell
+    # a genuinely empty folder apart from one with mail piling up unseen.
+    from duna_buzon.cliente_imap import ClienteImap
+
+    from .test_cliente_imap import _CarpetaFalsa, _ServidorImapFalso, _conectar_a
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(
+        tmp_path, id="legal-duna", proveedor="imap", direccion="legal@duna.solutions"
+    )
+    cripto.escribir_archivo_sensible(
+        directorio / "credencial.bin", cripto.cifrar(b"app-password", config.clave_cifrado)
+    )
+
+    trash = _CarpetaFalsa(
+        nombre="Trash", banderas=("\\Trash",), mensajes={}, uidvalidity=1000, uidnext=1
+    )
+    with _ServidorImapFalso(carpetas=[trash]) as servidor:
+        monkeypatch.setattr(
+            cli,
+            "ClienteImap",
+            lambda **kwargs: ClienteImap(**{**kwargs, "construir_conexion": _conectar_a(servidor)}),
+        )
+        assert cli.comando_carpetas(config, "legal-duna") == 0
+
+    salida = capsys.readouterr().out
+    assert salida.strip() == "carpeta='Trash' banderas=\\Trash leida=no mensajes=0 uidnext=1"
+    # Read-only EXAMINE, never SELECT, even for an excluded folder.
+    assert any('"Trash"' in c for c in servidor.comandos if "EXAMINE" in c)
+    # Not Junk/Spam -- no 7-day count asked for at all.
+    assert not any("UID SEARCH" in c for c in servidor.comandos)
+
+
+def test_comando_carpetas_spam_no_leida_imprime_llegados_7_dias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.cliente_imap import ClienteImap
+
+    from .test_cliente_imap import _CarpetaFalsa, _ServidorImapFalso, _conectar_a, _mensaje_simple
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(
+        tmp_path, id="legal-duna", proveedor="imap", direccion="legal@duna.solutions"
+    )
+    cripto.escribir_archivo_sensible(
+        directorio / "credencial.bin", cripto.cifrar(b"app-password", config.clave_cifrado)
+    )
+
+    monkeypatch.setattr(cli, "_ahora", lambda: datetime.datetime(2026, 3, 10, tzinfo=datetime.UTC))
+
+    spam = _CarpetaFalsa(
+        nombre="Spam",
+        banderas=("\\Junk",),
+        mensajes={
+            1: _mensaje_simple(1, internaldate="01-Feb-2026 10:00:00 +0000"),  # older than 7 days
+            2: _mensaje_simple(2, internaldate="09-Mar-2026 10:00:00 +0000"),  # within 7 days
+        },
+    )
+    with _ServidorImapFalso(carpetas=[spam]) as servidor:
+        monkeypatch.setattr(
+            cli,
+            "ClienteImap",
+            lambda **kwargs: ClienteImap(**{**kwargs, "construir_conexion": _conectar_a(servidor)}),
+        )
+        assert cli.comando_carpetas(config, "legal-duna") == 0
+
+    salida = capsys.readouterr().out
+    assert (
+        "carpeta='Spam' banderas=\\Junk leida=no mensajes=2 uidnext=3 ultimos_7_dias=1" in salida
+    )
+
+
+def test_comando_carpetas_examine_fallido_en_no_leida_imprime_error_y_continua(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from duna_buzon.cliente_imap import ClienteImap
@@ -1450,8 +1527,11 @@ def test_comando_carpetas_excluida_no_imprime_conteos(
         directorio / "credencial.bin", cripto.cifrar(b"app-password", config.clave_cifrado)
     )
 
+    inbox = _CarpetaFalsa(nombre="INBOX", mensajes={})
     trash = _CarpetaFalsa(nombre="Trash", banderas=("\\Trash",), mensajes={})
-    with _ServidorImapFalso(carpetas=[trash]) as servidor:
+    with _ServidorImapFalso(
+        carpetas=[inbox, trash], carpetas_examine_falla=frozenset({"Trash"})
+    ) as servidor:
         monkeypatch.setattr(
             cli,
             "ClienteImap",
@@ -1460,9 +1540,9 @@ def test_comando_carpetas_excluida_no_imprime_conteos(
         assert cli.comando_carpetas(config, "legal-duna") == 0
 
     salida = capsys.readouterr().out
-    assert salida.strip() == "carpeta='Trash' banderas=\\Trash leida=no"
-    # Never EXAMINEd -- it is excluded, so this must never issue EXAMINE for it.
-    assert not any('"Trash"' in c for c in servidor.comandos if "EXAMINE" in c)
+    assert "carpeta='Trash' banderas=\\Trash leida=no error=imap" in salida
+    # One broken folder never stops the rest of the listing.
+    assert "carpeta='INBOX' banderas=- leida=si mensajes=0" in salida
 
 
 def test_comando_carpetas_id_desconocido_es_error(
@@ -1531,6 +1611,44 @@ def test_comando_carpetas_graph_lista_nombre_id_y_bien_conocida(
     salida = capsys.readouterr().out
     assert "carpeta='Archivo' bien_conocida=- id=BBB" in salida
     assert "carpeta='Bandeja de entrada' bien_conocida=inbox id=AAA" in salida
+
+
+def test_comando_carpetas_graph_junk_email_imprime_total_junk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.graph import GraphClient
+
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path, id="hotmail-carlos", proveedor="microsoft")
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        assert request.method == "GET"
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {"displayName": "Bandeja de entrada", "id": "AAA"},
+                        {"displayName": "Correo no deseado", "id": "CCC"},
+                    ]
+                },
+            )
+        if segmentos[-1] == "inbox":
+            return httpx.Response(200, json={"id": "AAA"})
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC", "totalItemCount": 37})
+        return httpx.Response(404, json={"error": "not found"})
+
+    monkeypatch.setattr(
+        cli, "GraphClient", lambda token: GraphClient(token, transport=httpx.MockTransport(handler))
+    )
+    assert cli.comando_carpetas_graph(config, "hotmail-carlos") == 0
+
+    lineas = capsys.readouterr().out.strip().splitlines()
+    assert "carpeta='Bandeja de entrada' bien_conocida=inbox id=AAA" in lineas
+    assert "carpeta='Correo no deseado' bien_conocida=junkemail id=CCC total_junk=37" in lineas
 
 
 def test_comando_carpetas_graph_id_desconocido_es_error(

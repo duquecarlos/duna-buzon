@@ -1530,11 +1530,23 @@ def comando_carpetas(config: Config, id_fuente: str) -> int:
     none is stored yet), and how many messages carry a UID past it
     (`nuevos`) -- the line that tells apart "no mail arrived" (`nuevos=0`)
     from "mail is there and a pass is not seeing it" (`nuevos` > 0 while
-    `sincronizar` keeps reporting `vistos=0`). One folder's own broken
-    EXAMINE or SEARCH is reported on its own line and never stops the rest
-    of this report (same isolation `listar_mensajes` already gives a live
-    pass, BUZON-IMAP-MENSAJE-AISLADO-1) -- only a connection-level failure
-    still stops the whole command."""
+    `sincronizar` keeps reporting `vistos=0`).
+
+    For every folder THIS source would NOT read, also prints MESSAGES and
+    UIDNEXT (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, `cliente_imap.
+    diagnosticar_carpeta_no_leida`, the same read-only EXAMINE, never
+    UIDVALIDITY or a watermark, which this source has none of for a folder
+    it has never synced) -- so an operator can tell "nothing arrived
+    anywhere" apart from "mail is piling up somewhere this source was never
+    going to look". A Junk/Spam folder among them also gets its own count
+    of messages that arrived in the last 7 days (`ultimos_7_dias`, one more
+    read-only `UID SEARCH SINCE`), or `ultimos_7_dias=desconocido` with the
+    server's own reason whenever that SEARCH itself fails -- never guessed.
+
+    One folder's own broken EXAMINE or SEARCH is reported on its own line
+    and never stops the rest of this report (same isolation `listar_mensajes`
+    already gives a live pass, BUZON-IMAP-MENSAJE-AISLADO-1) -- only a
+    connection-level failure still stops the whole command."""
     _migrar_si_necesario(config)
     todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
     try:
@@ -1564,6 +1576,7 @@ def comando_carpetas(config: Config, id_fuente: str) -> int:
         carpetas=fuente.carpetas,
         cursor_proveedor_inicial=cursor_proveedor_inicial,
     )
+    desde_7_dias = _ahora() - datetime.timedelta(days=7)
     try:
         try:
             listado = cliente.listar_carpetas_con_estado()
@@ -1590,6 +1603,26 @@ def comando_carpetas(config: Config, id_fuente: str) -> int:
                         f" mensajes={diagnostico.mensajes} uidnext={diagnostico.uidnext} "
                         f"uidvalidity={diagnostico.uidvalidity} marca={marca_txt} nuevos={nuevos_txt}"
                     )
+            else:
+                try:
+                    diagnostico_no_leida = cliente.diagnosticar_carpeta_no_leida(
+                        nombre, banderas, desde_7_dias=desde_7_dias
+                    )
+                except ClienteImapErrorTransitorio as exc:
+                    linea += f" error=imap {exc}"
+                else:
+                    linea += (
+                        f" mensajes={diagnostico_no_leida.mensajes} "
+                        f"uidnext={diagnostico_no_leida.uidnext}"
+                    )
+                    if diagnostico_no_leida.es_spam:
+                        if diagnostico_no_leida.ultimos_7_dias is not None:
+                            linea += f" ultimos_7_dias={diagnostico_no_leida.ultimos_7_dias}"
+                        else:
+                            linea += (
+                                " ultimos_7_dias=desconocido"
+                                f" error=imap {diagnostico_no_leida.ultimos_7_dias_error}"
+                            )
             print(linea)
     finally:
         cliente.cerrar()
@@ -1602,7 +1635,11 @@ def comando_carpetas_graph(config: Config, id_fuente: str) -> int:
     token and prints every top-level mail folder Graph's own
     `/me/mailFolders` returns: display name, id, and well-known name
     where one applies, so the operator can choose a `carpetas` entry for
-    `fijar-carpetas` without guessing. Never prints message content."""
+    `fijar-carpetas` without guessing. The Junk Email row also prints its
+    own `totalItemCount` as `total_junk` (`BUZON-CARPETAS-CONTEO-NO-
+    LEIDAS-1`, `graph.GraphClient.listar_carpetas`'s own twin of the IMAP
+    report's Junk/Spam 7-day count) -- read-only, on a GET this command
+    already issues, never an extra call. Never prints message content."""
     _migrar_si_necesario(config)
     todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
     try:
@@ -1633,7 +1670,10 @@ def comando_carpetas_graph(config: Config, id_fuente: str) -> int:
 
     for carpeta in listado:
         bien_conocida = carpeta.bien_conocida or "-"
-        print(f"carpeta={carpeta.nombre!r} bien_conocida={bien_conocida} id={carpeta.id}")
+        linea = f"carpeta={carpeta.nombre!r} bien_conocida={bien_conocida} id={carpeta.id}"
+        if carpeta.total_junk is not None:
+            linea += f" total_junk={carpeta.total_junk}"
+        print(linea)
     return 0
 
 
