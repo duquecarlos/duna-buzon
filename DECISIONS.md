@@ -13072,3 +13072,178 @@ census) had not yet reached.
 14. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
     slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
     OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-V -- an expired credential now names its own remedy from the first failed pass, not only after 24 hours (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`), asked that every queue keep moving. This
+dispatch carried no TAKE FIRST item and pointed straight at a FRESH lens: what the journal itself says
+over a simulated day of passes, across every source kind, for four shapes -- normal mail, a transient
+failure, an expired credential, and a hostile message. Three questions, each checked against the code
+and then proven with a test that captures the real log output, never reasoned about alone:
+
+- **Does the journal stay quiet when all is well?** Yes, confirmed. `sincronizar.ejecutar_pasada`'s own
+  progress callback (`_tal_vez_progreso`) is throttled to once per `PROGRESO_CADA_N_MENSAJES` (200) or
+  `PROGRESO_CADA_M_SEGUNDOS` (60s), and is never called at all unless at least one message advances the
+  cursor -- an empty mailbox produces no progress line and no per-message line, only the one summary line
+  every pass already ends with (`cli._ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio`). A message a
+  provider isolates as unparseable (`omitidos_por_error_proveedor`, `BUZON-IMAP-MENSAJE-AISLADO-1` and its
+  Gmail/Graph twins) folds into that SAME one line as a count, never a line of its own. No defect found;
+  proven, not reasoned, by `test_pasada_normal_es_una_sola_linea_silenciosa_sin_flujo_por_mensaje` and
+  `test_pasada_con_mensaje_hostil_aislado_sigue_siendo_una_sola_linea_silenciosa` (new, this slice).
+- **Is a secret ever in either stream?** No new leak found. Every provider's own error base class
+  (`GraphError`, `GmailError`, `ZohoError`, `ClienteImapError`, `R2Error`) already carries only a step
+  name, an HTTP status, or an exception's CLASS name -- never its message, confirmed by reading every one
+  of the five `__init__`/`motivo` properties, not guessed from a shared docstring. `cli._fallo_
+  inesperado_fuente` (the per-source catch-all for anything none of those already turned into a clean
+  stop) already does the same: `type(exc).__name__` only, its own docstring naming exactly why ("never
+  its message, which could carry an address or any other piece of this pass's own data"). `auth.
+  obtener_token`/`credencial_imap.obtener_credencial` raise fixed, hand-written strings with no
+  interpolated data at all. No defect found.
+- **Does a real problem get exactly one clear line naming the source, the cause, AND the next step? The
+  real defect, found here.** A source whose credential was simply never signed in at all
+  (`SinCuentaError`/`SinCredencialError`, caught BEFORE a provider is even built) already names the next
+  step in its own hand-written message: `"no account is signed in: run entrar"` /
+  `"no app password is stored: run entrar"`. But the far more realistic case -- a credential that WAS
+  signed in and then died (an app password rotated at the bank, an OAuth grant revoked) -- is discovered
+  only MID-PASS, when the real LOGIN/token call itself fails
+  (`ClienteImapAutenticacionError`/`GraphAutenticacionError`/`GmailAutenticacionError`/
+  `ZohoAutenticacionError`, all `ProveedorAutenticacionError`). **Confirmed, not guessed**: before this
+  slice, `cli.comando_sincronizar`'s own per-source stderr line for that stop was built from `motivo`
+  alone -- `"fuente=zoho-legal parada: imap login detalle=error"` -- with NOTHING telling the operator
+  what to do about it. The next step DID already exist, verbatim, in `_remedio_credencial` -- built for
+  `estado`/`alertas --json` (`BUZON-ALERTA-AUTH-1`, `BUZON-REMEDIO-COMANDO-HOST-1`) -- but that function is
+  only ever called from THOSE two commands, never from the pass itself. An operator who reads only the
+  live journal (`journalctl -u duna-buzon.service`, exactly how `deploy/host/README.md`'s own redacted
+  verb reads it) saw a bare cause code, with no remedy at all, for up to a full `BUZON_ALERTA_AUTH_HORAS`
+  (24h) before `alerta=si` even joined the line -- and `alerta=si` itself names THAT a problem exists,
+  never what to do about it. This is the most valuable real defect this census found: the one place this
+  repository's own "source, cause, next step" discipline -- already built, already correct, already used
+  twice elsewhere -- was never wired into the ONE place that actually reaches the journal on every single
+  pass.
+
+### What this slice built
+
+`cli.comando_sincronizar`'s own per-source stderr line now appends `remedio=<texto>` -- the exact same
+text `_remedio_credencial` already builds for `estado`/`alertas --json`, reused verbatim rather than
+written a second time, so the three can never drift apart (the same discipline
+`BUZON-REMEDIO-COMANDO-HOST-1` already established for those two) -- the moment ANY pass stops on
+authentication (`fue_fallo_auth`), from the very FIRST such pass, never gated on the 24h alert threshold.
+`alerta=si` still only joins the line once that threshold passes, unchanged -- it is the escalation signal,
+not the remedy, and this slice does not conflate the two. `_remedio_credencial(fuente)` is total over
+every source `fue_fallo_auth` can ever be `True` for: `origen == "cuenta"` (Google/Zoho/a local-credential-
+free source) returns "reconecte en Cuenta Duna"; `origen == "local"` is always `microsoft` or `imap`
+(`fuentes._PROVEEDORES_LOCAL`), both already handled. `reenvio` sources never set `fue_fallo_auth` at all
+(`_ejecutar_una_fuente_reenvio`'s own 3rd return value is always `False` -- "no credential that can die"),
+so this change never touches that source kind. Nothing else changes: `estado.json`/`historial.jsonl`
+still persist `linea`/`motivo` exactly as before -- the remedy is a LIVE stderr addition only, never
+written to disk, so no on-disk shape changed.
+
+### Tests, measured
+
+5 new `def test_` (`git diff main...feat/buzon-siguiente-seguimiento-2026-12-04-v -- tests/ | grep -c
+"^+def test_"`), in a new file, `tests/test_dia_simulado_registro.py`, each running a full simulated pass
+through `cli.comando_sincronizar` (the real entry point every cron/systemd pass calls) and reading only
+`capsys` (exactly what an operator reading the journal sees):
+
+1. `test_pasada_normal_es_una_sola_linea_silenciosa_sin_flujo_por_mensaje` -- several messages, one clean
+   pass: exactly one stdout line, nothing on stderr.
+2. `test_pasada_con_fallo_transitorio_es_una_sola_linea_con_causa` -- a transient Finanzas 503: exactly
+   one stderr line naming the source and the cause, no remedy (nothing to reconnect).
+3. `test_pasada_con_credencial_expirada_nombra_causa_y_siguiente_paso_desde_el_primer_fallo` -- the fix
+   itself: a mid-pass `imap login detalle=error` stop, on its FIRST occurrence (no `alerta.json` marker
+   set beforehand). Confirmed FAILING before this slice's own fix (the line carried no `remedio=` at all).
+   With the fix: one line, `imap login detalle=error`, `remedio=...duna-deploy-buzon entrar zoho-legal`,
+   and -- proven, not assumed -- no `alerta=si` yet, since the threshold has not passed.
+4. `test_pasada_con_mensaje_hostil_aislado_sigue_siendo_una_sola_linea_silenciosa` -- a provider reporting
+   `omitidos_por_error_proveedor=1` alongside otherwise-normal mail: still exactly one stdout line, the
+   count folded into it, nothing on stderr -- an isolated message is not a pass-stopping "real problem".
+5. `test_un_dia_de_pasadas_nunca_filtra_el_token_la_contrasena_ni_una_direccion_ajena` -- all four shapes
+   back to back on the same source, a unique marker standing in for the app password/Finanzas
+   token/a real address planted in every input this test controls: the marker never appears in either
+   stream across all four passes, four stdout lines (never more, even though two passes saw several
+   messages), and exactly two stderr lines, one per stopped pass.
+
+Collected and run on the final tree:
+
+    uv run pytest -q --collect-only
+    1346 tests collected
+
+    uv run pytest -q
+    1324 passed, 22 skipped in 251.82s (0:04:11)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`'s own measured 1341
+collected / 1319 passed / 22 skipped, this slice's own branch point, `1201e23`): 1346 - 1341 = 5 new
+collected, 1324 - 1319 = 5 new passed, 22 - 22 = 0 new skipped -- matching the 5 new test items exactly, 0
+new failures, nothing pre-existing broke. Three existing tests whose own exact-string stderr assertions
+predated this change (`test_sincronizar_detenida_imprime_el_motivo_en_stderr_y_en_estado`'s own auth case,
+`test_parada_de_auth_en_el_journal_lleva_alerta_si_tras_el_umbral`,
+`test_parada_de_auth_sin_pasar_el_umbral_no_lleva_alerta_si`) were updated to expect the new `remedio=`
+text, never loosened or deleted. No shell redirection and no leftover artifact: both runs' own output was
+read directly from the tool result, nothing written to disk for either.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+(`estado.json`/`historial.jsonl` still carry only `linea`/`motivo`, exactly as before; the new `remedio=`
+text is a LIVE stderr addition that is never persisted). No cross-repo contract or DTO change -- the wire
+this connector sends to Finanzas and the one Cuenta Duna reads are both entirely untouched; this fix only
+changes text printed to the LOCAL journal. No customer-facing bytes -- this repository has no product or
+UI, and Carlos is this system's own administrator (every earlier slice's own precedent, e.g.
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`/`-U`); the text itself is not new either, only reused verbatim
+from where `estado`/`alertas --json` already print it today. All three conditions clear, so this slice
+merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch carried no TAKE FIRST item and pointed straight at the FRESH
+lens named in its own spec -- what the journal itself says over a simulated day -- and the real defect
+this entry fixes is exactly that question answered against the code: a remedy this repository had already
+written once, never wired into the one place that reaches the journal on every pass.
+
+### Open follow-ups, ranked
+
+1. **New, named by this slice's own census:** a message a provider isolates
+   (`omitidos_por_error_proveedor`) is retried, and re-skipped, on every future pass forever
+   (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`'s own finding) -- but unlike an auth stop, it has no
+   threshold or escalation at all: an operator reading the journal sees the same bare count folded into an
+   otherwise-successful pass line, pass after pass, with no `alertas --json` entry and no way to tell "one
+   odd message, already handled" apart from "the SAME message, stuck, forever" without comparing counts
+   across passes by hand. Close cousin of item 4 below (the same gap for a stuck transient Finanzas
+   failure); worth one shared design pass, not a plain reuse of `BUZON-ALERTA-AUTH-1`'s own shape, since
+   neither condition has a credential to re-auth.
+2. `total_diario.json`/`_imprimir_total_diario`'s own "hoy(<fecha>)" label, keyed by UTC midnight while
+   Carlos's own business runs on America/Bogota (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`,
+   unchanged): a product-wording ruling, not this slice's to make alone.
+3. A far-PAST `Date` header on a `reenvio` object is still trusted without bound (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U`, unchanged): needs a business threshold this slice has no
+   standing to pick.
+4. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated
+   `ALERTA`/`alertas --json` entry (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged): worth
+   a genuine design pass, not a plain reuse.
+5. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+6. `zoho.py` never sets `MensajeCompleto.es_html` at all (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+   2026-12-04-S`, unchanged): needs its own documentation-confirmed answer, never guessed.
+7. `FinanzasClient.reintentos_usados` is not surfaced in `estado`/`historial.jsonl` (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged, small): an observability nicety.
+8. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread.
+9. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow, not attempted here.
+10. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question, not a plain reuse.
+11. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+    tier, unchanged): judged bigger than this slice's own budget by an earlier entry; unchanged here too.
+12. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+13. A 50 MB body is never capped before being fetched and fed through `html.parser` (named by
+    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`, unchanged): a bandwidth/memory cost, never actually
+    measured end to end.
+14. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged, cross-repo): whether Finanzas sanitizes
+    a hostile attachment filename before using it on its own storage.
+15. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
+    slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
+    OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo siblings.
