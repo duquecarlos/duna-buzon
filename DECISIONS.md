@@ -8358,3 +8358,140 @@ Duna rather than signing in to each one directly.
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
    diff does not touch.
+
+## BUZON-PERMISOS-EXISTENTES-1 -- repair a directory or file already left loose, not only the write path (2026-12-04)
+
+### Why
+
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D` (the entry directly above) fixed `guardar_fuente` so it secures a
+source's own `fuentes/<id>/` directory BEFORE writing into it from here on -- but that fix only guards the
+WRITE path. Every source directory that already existed on the live host before that fix landed stays at
+whatever loose mode it was created with for as long as that source exists, which may be never written again
+through `guardar_fuente` at all (an `origen="local"` source's directory, for instance, is otherwise only ever
+touched by `entrar`'s own `credencial.bin` write, which already secures it -- but a `cuenta`-sourced one that
+stops getting refreshed, or a file written by something outside this program's own writers, has no such second
+chance). This slice closes that gap for whatever is ALREADY on disk, idempotently, with no hand step.
+
+### What changed
+
+`cripto.reparar_permisos_datos` (`src/duna_buzon/cripto.py`) sweeps the data directory (itself included,
+recursively) and tightens every existing directory to `_MODO_DIRECTORIO` (0700) and every file to
+`_MODO_ARCHIVO` (0600) -- the same two constants every other write path in this module already uses. It is
+idempotent (`os.stat` is read before any `os.chmod`, so an already-correct path is never touched and a second
+sweep over an already-repaired tree changes nothing), never follows a symlink out of the tree (a symlinked
+directory is dropped from `os.walk`'s own `dirnames` before the loop can reach it -- which also stops
+`os.walk(followlinks=False)` from ever descending into it -- and a symlinked file is skipped outright), and
+never calls `os.chown` -- only a mode, never an owner. A failure (`OSError`, from either the `stat` or the
+`chmod`) on one path is caught and counted in the result's own `fallos`, never raised -- one stuck path must
+never block repairing every other one. A no-op with all-zero counts on Windows (the same `_asegurar_permisos_
+soportados` seam every other mode assertion in this module already uses) and when the data directory does not
+exist yet at all.
+
+Wired into `cli.comando_sincronizar` (every pass, right after `_migrar_si_necesario`) and `cli.comando_estado`
+-- not because `estado` itself needed it, but because `deploy/host/duna-deploy-buzon`'s own health check
+(`_chequear_salud`) already runs `python -m duna_buzon estado` as `duna` on every `deploy`, so hooking the
+repair into THAT python command gets "repaired on every deploy too" for free, with no change to the entry
+script at all, per the spec's own parenthetical ("and in `deploy`, if the wrapper already runs a Buzon step as
+the service user"). `_reparar_permisos_si_necesario` prints one count-only line (`permisos: directorios=<n>
+archivos=<m>`) ONLY when something was actually tightened (invariant 2: counts, never a path, never content),
+and a separate stderr line (`permisos: fallos=<n>`) only when at least one chmod attempt failed.
+
+### Tests
+
+`tests/test_cripto.py`, four new, all skipped on Windows via the existing `no_es_windows` fixture (chmod and
+symlinks are meaningless/unsupported there in the way this suite tests them), matching the spec's own test
+list exactly: a loose 0755/0644 tree is tightened to 0700/0600 with the exact counts expected
+(`test_reparar_permisos_datos_endurece_un_arbol_suelto`); a second pass over the same tree changes and counts
+nothing (`test_reparar_permisos_datos_segunda_pasada_no_cambia_nada`); a symlink pointing outside the data
+directory is never followed, and its target's own loose mode is left exactly as it was
+(`test_reparar_permisos_datos_no_sigue_un_enlace_simbolico_hacia_afuera`); and a chmod failure on one file
+(monkeypatched) is counted but does not stop the sweep from still fixing the other file
+(`test_reparar_permisos_datos_una_falla_de_chmod_no_detiene_la_pasada`).
+
+`tests/test_cli.py`, four new, running on every platform (they monkeypatch `cripto.reparar_permisos_datos`
+itself rather than depending on real chmod behaviour): `comando_sincronizar` calls the repair and prints its
+line even when the pass goes on to fail for an unrelated reason (no active sources configured); nothing is
+printed when the repair tightened nothing; a nonzero `fallos` is reported on stderr; and `comando_estado`
+calls the repair and prints its line too, closing the `deploy`-health-check path named above.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1126 tests collected in 3.67s
+
+Run once, on this same final tree, before the merge:
+
+    uv run pytest -q
+    1110 passed, 16 skipped in 111.85s (0:01:51)
+
+1110 + 16 = 1126, matching the collected count exactly. Reconciled against this slice's own base (`main` at
+`0458666b1592d5206809daa9bf1a0f573bdc9505` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D`'s own ledger-entry
+commit, which recorded 1106 passed + 12 skipped = 1118 collected): 1126 - 1118 = 8 new collected and 16 - 12 =
+4 new skips, matching the 8 new `def test_` functions exactly (4 of them -- every `test_cripto.py` addition --
+skipped on this Windows runner, same as every other POSIX-only permission-mode test; the 4 `test_cli.py`
+additions run for real here since they monkeypatch rather than touch a real filesystem mode) -- 0 new
+failures, nothing pre-existing broke.
+
+Run a second time, AFTER the merge, on the merge commit's own tree (proven tree-identical to the slice branch
+below, so this is a genuine re-measurement on the actual final tree, not a re-citation of the number above):
+
+    uv run pytest -q
+    1110 passed, 16 skipped in 147.15s (0:02:27)
+
+Identical to the pre-merge run.
+
+### Tree identity
+
+Slice commit `6cfbbba15e2462e27440c90c3558a71f5a7cdc8a` on `feat/buzon-permisos-existentes-1`, branched from
+`main` at `0458666b1592d5206809daa9bf1a0f573bdc9505` (confirmed: `git merge-base feat/buzon-permisos-existentes-1
+main` equalled `main`'s own HEAD exactly before the merge, so the branch carried no other change). Merged
+`--no-ff` into `main` as `26fbd90c110c68d668ad1a8f9c486983d64053f1`; `git rev-parse HEAD^{tree}` on both the
+slice branch and the merge commit equal `80058cd1543483424df110b37b985fa8c054d080` exactly (`git diff HEAD
+feat/buzon-permisos-existentes-1 --stat` against the merge commit is empty) -- proven tree-identical.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: every existing
+file's own fields and format are untouched; only directory/file MODES change, under a brand-new, purely
+additive function. No cross-repo contract or DTO change -- `finanzas.py`/`limites.py`/`cuenta.py` are
+untouched, and this slice touches no wire this repository sends or receives. No customer-facing bytes -- same
+basis the entry directly above this one already established: this repository has no product, no UI, and no
+customer or operator other than Carlos acting as this system's own administrator; the two new count-only
+console lines this slice adds (`permisos: directorios=... archivos=...` / `permisos: fallos=...`) are exactly
+the "operator-facing text" this slice's own spec approval named and approved in advance (`approved: yes`,
+approval-reason `ORCH-CARLOS-DELEGATES-TIER-1-1`: "Operator-facing text approved here"), read only by Carlos in
+his own terminal or journal, never by a customer or through a UI. All three conditions clear, so this slice
+merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Sweep `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D` found and fixed the write-path half of this gap (a NEW write
+secures its own directory first) one entry earlier; its own "Open follow-ups" implicitly left the EXISTING,
+already-loose directories and files on the live host unaddressed. This slice is that follow-through: the same
+privacy-hardening lens, this time aimed at repairing what already exists on disk rather than guarding what gets
+written next, dispatched directly under Main's standing Tier-1 delegation (`ORCH-CARLOS-DELEGATES-TIER-1-1`)
+rather than through another fresh census.
+
+### Open follow-ups, ranked
+
+1. **`FIN-API-BUZON-PARSER-CENSO-FORMATO-1`** (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   Finanzas' own parser is the sole owner of the Colombian number-format/COP/multi-movement/reversal/promo-email
+   census that entry ran. Not built: cross-repo, outside this repository's own `touches:`.
+2. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged):
+   the Graph side still reports Junk Email's own running total, never a 7-day arrival count, untouched by this
+   slice.
+3. The Gmail and Zoho providers still have no `carpetas`-style operator diagnostic at all (named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged), outside this dispatch's own spec.
+4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a RULING
+   for whoever owns `deploy/` next, untouched by this slice.
+5. `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a design
+   widening across two providers' own retry code, not attempted here.
+6. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): an
+   efficiency gain across all four providers, not a defect, untouched by this slice.
+7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
+   diff does not touch.
