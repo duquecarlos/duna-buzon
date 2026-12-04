@@ -12353,3 +12353,180 @@ point 1-2 ("List the open follow-ups ... choose ONE by value") led to this one.
    narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-
    SANEAMIENTO-CENSO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
    cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R -- the Finanzas POST retries a transient failure in-pass, the way Graph's own LIST call already does (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`), asked that every queue keep moving. This
+dispatch carried no TAKE FIRST item (both earlier ones already shipped) and pointed straight at a FRESH
+lens: with the Finanzas intake endpoint answering 500, 503, timing out, or refusing with 4xx for one
+message, what does each source do -- hold the checkpoint, retry with backoff, avoid hammering, park only
+the bad message rather than the whole mailbox, tell the operator in status -- and is anything lost or
+duplicated when Finanzas comes back?
+
+Read against the code (`finanzas.py`, `sincronizar.py`, `cli.py`), not guessed:
+
+- **Hold the checkpoint** -- already correct. `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`/
+  `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1` already checkpoint every message this pass FINISHED, live, so a
+  transient stop loses at most the work since the last one, proven by
+  `test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_de_finanzas` (pre-existing,
+  untouched).
+- **Nothing lost or duplicated on recovery** -- already correct, by construction: Finanzas' own dedup on
+  `id_externo` (already relied on for the cuenta/local overlap, README "Re-forwarding mail already sent")
+  answers a resend that it already stored with `200 duplicated`, never a second entry; the cursor never
+  advances past an unfinished message, so nothing is skipped either.
+- **Tell the operator in status** -- partial. `historial.jsonl`'s own `errors` field and the pass's
+  non-zero exit code both already carry the stop reason (`finanzas enviar http=503`, etc.) -- but, unlike
+  an auth failure or a permanent rejection, a transient stop never gets a dedicated `ALERTA` line or an
+  `alertas --json` entry, so it never reaches the Cuenta heartbeat or the desk relay Main already reads at
+  session start. Named below as an open follow-up, not fixed here -- it needs a genuine design pass (a
+  threshold the way the auth/silence alerts already have), not a plain reuse, and widens `touches:` into
+  `alerta.py`.
+- **Retry with backoff / avoid hammering the WHOLE mailbox over one bad message -- the real defect.**
+  `graph.py`'s own `_get` already retries a transport failure or a 429/500/502/503/504 TWICE, in-pass, with
+  backoff (`BUZON-GRAPH-TIMEOUT-1`/`BUZON-GRAPH-502-1`) before giving up -- `gmail.py`, `zoho.py` and
+  `cliente_imap.py` all gained the identical shape later (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`,
+  `BUZON-IMAP-REINTENTO-TRANSITORIO-1`). `finanzas.py`'s own POST never did: a SINGLE transient reply --
+  one dropped packet, one slow GC pause on Finanzas, not a real outage -- stopped the whole pass
+  immediately, confirmed by `test_5xx_es_retry` et al. making exactly one request. Every message still
+  queued behind the one that hit the blip waited a full `duna-buzon.timer` cycle (10 minutes) for nothing,
+  even though the very next attempt would, in the ordinary case, have succeeded. This is the most valuable
+  real defect this census found: it is a straightforward, already-proven-safe fix (the same shape this
+  codebase already trusts for four other clients), fully inside `src/duna_buzon/finanzas.py` and its own
+  tests, no schema, no customer bytes, no cross-repo wire change.
+
+### What this slice built
+
+`finanzas.FinanzasClient.enviar_entrada` now retries the exact class that falls through to
+`estado="retry"` -- a transport failure, 408, 429, or any 5xx -- up to `_REINTENTOS_MAXIMOS` (2) times,
+in-pass, before returning that `estado` and letting `sincronizar.py` stop the pass exactly as it always
+has. Same backoff shape Graph already uses: `_ESPERAS_BASE_SEGUNDOS` (1s, then 4s), the response's own
+`Retry-After` honoured when present and capped at `_ESPERA_MAXIMA_SEGUNDOS` (30s) otherwise. A new
+`dormir: Callable[[float], None] = time.sleep` constructor parameter (mirroring `GraphClient`'s own) lets
+every test inject a no-op instead of actually sleeping. 401, 413, 422 and every other permanent rejection
+(400/403/404/405/...) are classified on the FIRST attempt only, unchanged -- `_es_transitorio` is the one
+predicate both the retry loop and the final classification read, so they can never drift apart.
+
+Safe to resend byte for byte: `archivos` (`adjuntos.ArchivoMultipart`) is already plain `bytes`, never a
+stream a first attempt could exhaust, so the retried POST carries the identical attachment, proven by
+`test_los_adjuntos_sobreviven_intactos_a_un_reintento`. A retry that lands on an entry Finanzas actually
+stored the first time (the response was lost, not the request) reports `duplicated`, never `forwarded`
+twice, proven by `test_un_reintento_que_finanzas_ya_proceso_vuelve_duplicated_nunca_dos_entradas`.
+
+`FinanzasClient.reintentos_usados` counts every retry this client has performed, for a test to prove a
+retry actually happened -- not currently surfaced in `estado`/`historial.jsonl` (both read a SOURCE's own
+`reintentos` via `getattr(proveedor, ...)`, while one `FinanzasClient` is shared across every active
+source for the whole `sincronizar` pass; folding this count into that per-source field would misattribute
+it to whichever source happened to run last). Named below as a small, separate follow-up.
+
+Every test helper across this repository that builds a real `FinanzasClient` against a handler that could
+return a transient status now defaults `dormir` to a no-op (`tests/test_finanzas.py`,
+`tests/test_sincronizar.py`, `tests/test_reenvio.py`, `tests/test_sincronizar_remitente_original.py`,
+`tests/test_sincronizar_remitente_original_adjunto_rfc822.py`) -- without it, every one of those tests
+would now actually sleep through the real backoff on every run. One pre-existing test,
+`test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada`, had its
+own mock Finanzas 503 the "older" message only ONCE -- which this slice's own fix now recovers from
+in-pass, so the pass no longer stops transiently at all, and the test's own premise (a genuinely stopped
+pass, restarted) no longer held. Adjusted to 503 for exactly `1 + _REINTENTOS_MAXIMOS` (3) calls in a row --
+genuinely exhausting the new retry budget, never a single blip the client would now already absorb --
+leaving every one of its own original assertions, and the restart it proves, unchanged.
+
+`README.md`'s intro paragraph and the `sincronizar` command's own description gain one paragraph each,
+describing the new retry (mirroring how `BUZON-GRAPH-TIMEOUT-1`/`BUZON-GRAPH-502-1` are already described
+there) and naming the still-open alert-visibility gap.
+
+### Tests, measured
+
+6 new `def test_` (`git diff -- tests/ | grep -c "^+def test_"`), one parametrized over 7 status codes --
+12 new collected test items in all, every one in `tests/test_finanzas.py`:
+
+1. `test_5xx_que_se_recupera_en_el_segundo_intento_no_detiene_la_pasada` -- a 503 then a 201: `forwarded`,
+   exactly 2 requests, one `1.0`s sleep recorded, `reintentos_usados == 1`.
+2. `test_un_timeout_que_se_recupera_en_el_tercer_intento_no_detiene_la_pasada` -- two `ReadTimeout`s then a
+   201: `forwarded`, exactly 3 requests, sleeps `[1.0, 4.0]`.
+3. `test_los_adjuntos_sobreviven_intactos_a_un_reintento` -- a 503 then a 201, WITH a real attachment: the
+   successful request's own body still carries the filename and bytes, proving nothing was consumed on the
+   first attempt.
+4. `test_un_reintento_que_finanzas_ya_proceso_vuelve_duplicated_nunca_dos_entradas` -- attempt 1 times out
+   (the request may have reached Finanzas; the response did not), attempt 2 gets `200 duplicada=true`:
+   `estado == "duplicated"`, never `forwarded` -- the lost-response case never double-counts.
+5. `test_retry_after_se_respeta_y_se_limita` -- two 503s carrying `Retry-After: 2` then `Retry-After: 9999`,
+   then a 201: sleeps `[2.0, 30.0]` -- honoured, then capped.
+6. `test_una_respuesta_permanente_nunca_se_reintenta` (parametrized `401, 413, 422, 400, 403, 404, 405`) --
+   exactly 1 request each, `reintentos_usados == 0`: nothing in the permanent-rejection class is ever
+   resent.
+
+Existing tests tightened, not just kept green: `test_5xx_es_retry` (now parametrized assert `intentos == 3`
+and `reintentos_usados == 2`), `test_408_429_son_retry` (`intentos == 3`), and
+`test_error_de_conexion_es_retry` (`intentos == 3`) -- each now proves the retry budget was actually spent
+before the final classification held, not only that the classification itself survived.
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1335 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1313 passed, 22 skipped in 230.96s (0:03:50)
+
+Reconciled against the prior floor (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`'s own measured 1323
+collected / 1301 passed / 22 skipped, this slice's own branch point): 1335 - 1323 = 12 new collected,
+1313 - 1301 = 12 new passed, 22 - 22 = 0 new skipped -- matching the 12 new test items exactly, 0 new
+failures, nothing pre-existing broke. No shell redirection and no leftover artifact: this run's own output
+was read directly from the tool result, nothing written to disk for it.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+(`cursor.json`/`estado.json`/`historial.jsonl`/every other persisted file is untouched; the new
+`FinanzasClient.reintentos_usados` is an in-memory attribute, never serialized). No cross-repo contract or
+DTO change -- the wire this connector sends to Finanzas is byte-for-byte unchanged (same `meta` JSON, same
+multipart shape, same headers); this fix only changes WHEN and how many times this client's own HTTP
+request is attempted before Finanzas' reply is classified, never what is sent or how a reply is read.
+Finanzas' own `id_externo` dedup, which already made a resend safe, is read here, never altered. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; `README.md`'s changes are documentation of the same
+internal client. All three conditions clear, so this slice merges on green without waiting for further
+approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch carried no TAKE FIRST item and pointed straight at the FRESH lens
+named in its own spec: "FINANZAS DOWN OR SLOW ... Does it hold the checkpoint, retry with backoff, avoid
+hammering, park only the bad message rather than the whole mailbox, and tell the operator in status?" --
+the census above answered each clause against the code and this entry's own fix is the one clause that was
+genuinely open and fixable within this slice's own bounds (no new outward channel, no live-data mutation,
+no cross-repo wire change).
+
+### Open follow-ups, ranked
+
+1. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+2. **New, named by this slice's own census:** a source stuck hitting the SAME transient-class Finanzas
+   failure on every pass (a message-specific 5xx Finanzas keeps returning, or an outage longer than this
+   client's own in-pass retry budget) has no dedicated `ALERTA`/`alertas --json` entry the way an auth
+   failure or a permanent rejection already do -- visible only in `historial.jsonl`'s own `errors` field
+   and the service's own non-zero exit code, never in the Cuenta heartbeat or the desk relay Main already
+   reads at session start. Worth a genuine design pass (a threshold, the way the auth/silence alerts
+   already have one), not a plain reuse -- deliberately not attempted here, since it widens `touches:` into
+   `alerta.py` beyond this slice's own narrow fix.
+3. **New, named by this slice's own census, small:** `FinanzasClient.reintentos_usados` is not surfaced in
+   `estado`/`historial.jsonl` the way a mail provider's own `reintentos_usados` already is -- an operator
+   reading `estado` cannot currently tell how many in-pass Finanzas retries a given pass actually spent.
+   Lower value than item 2: this is an observability nicety, not a visibility gap for a condition that
+   otherwise goes unreported.
+4. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread.
+5. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow, not attempted here.
+6. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question, not a plain reuse.
+7. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+   tier, unchanged): judged bigger than this slice's own budget by an earlier entry; unchanged here too.
+8. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+9. Every cross-repo follow-up this repository already carried stays open, unchanged by this slice's own
+   narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-NOMBRE-
+   SANEAMIENTO-CENSO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
+   cross-repo siblings.
