@@ -89,8 +89,9 @@ import email.header
 import email.message
 import email.utils
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Callable, Final
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
 from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO, CuentaClient, CuentaPullError
@@ -98,7 +99,7 @@ from duna_buzon.finanzas import FinanzasClient, MetaEntrada, ResultadoEnvio
 from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
 from duna_buzon.r2 import ObjetoR2, R2Client, R2Error
 from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
-from duna_buzon.sincronizar import Contadores
+from duna_buzon.sincronizar import PROGRESO_CADA_M_SEGUNDOS, PROGRESO_CADA_N_MENSAJES, Contadores
 from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto
 
 # A single pass drains at most this many objects from `pendientes/<token>/`
@@ -529,6 +530,19 @@ def ejecutar_pasada_reenvio(
     reglas: Reglas,
     token: str,
     etiqueta_origen: str | None = None,
+    # BUZON-REENVIO-PROGRESO-OPERADOR-1 -- the exact same mechanism
+    # `sincronizar.ejecutar_pasada` already gives every other source
+    # (`PROGRESO_CADA_N_MENSAJES`/`PROGRESO_CADA_M_SEGUNDOS`, imported from
+    # there rather than copied, so the two thresholds can never drift
+    # apart): whichever threshold this pass crosses first since the last
+    # call, counts only (invariant 2), never an object key or its content.
+    # `None` (every caller before this slice, and every test that does not
+    # pass it) means today's behaviour exactly: no progress line, ever.
+    progreso: Callable[[Contadores], None] | None = None,
+    # Injectable only so a test can pin elapsed time without really
+    # sleeping -- same reasoning as `sincronizar.ejecutar_pasada`'s own
+    # `reloj` parameter.
+    reloj: Callable[[], float] = time.monotonic,
 ) -> ResultadoPasadaReenvio:
     if token == TOKEN_PRUEBA_RESERVADO:
         # Never even lists `pendientes/`, let alone calls Finanzas --
@@ -537,6 +551,23 @@ def ejecutar_pasada_reenvio(
 
     contadores = Contadores()
     confirmaciones_gmail = 0
+
+    vistos_en_ultimo_progreso = 0
+    momento_ultimo_progreso = reloj()
+
+    def _tal_vez_progreso() -> None:
+        nonlocal vistos_en_ultimo_progreso, momento_ultimo_progreso
+        if progreso is None:
+            return
+        ahora = reloj()
+        if (
+            contadores.vistos - vistos_en_ultimo_progreso < PROGRESO_CADA_N_MENSAJES
+            and ahora - momento_ultimo_progreso < PROGRESO_CADA_M_SEGUNDOS
+        ):
+            return
+        progreso(contadores)
+        vistos_en_ultimo_progreso = contadores.vistos
+        momento_ultimo_progreso = ahora
 
     try:
         objetos: list[ObjetoR2] = cliente_r2.listar_objetos(f"{_CARPETA_PENDIENTES}/{token}/")
@@ -567,9 +598,11 @@ def ejecutar_pasada_reenvio(
                         # Left in `pendientes/`: the code was never
                         # delivered, so this object is retried next pass
                         # rather than discarded with it lost.
+                        _tal_vez_progreso()
                         continue
                 confirmaciones_gmail += 1
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
+                _tal_vez_progreso()
                 continue
 
             origen = extraer_origen(crudo, clave_objeto=objeto.clave)
@@ -583,6 +616,7 @@ def ejecutar_pasada_reenvio(
                 if parece_financiero_sin_coincidir(candidato):
                     contadores.omitidos_por_reglas_con_adjunto_financiero += 1
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
+                _tal_vez_progreso()
                 continue
 
             # BUZON-REENVIO-REMITENTE-1 -- the surface this slice fixes: a
@@ -595,6 +629,7 @@ def ejecutar_pasada_reenvio(
             remitente_reenvio = extraer_remitente_reenvio(crudo)
             if not remitente_reenvio:
                 contadores.omitidos_por_confirmar += 1
+                _tal_vez_progreso()
                 continue
 
             if cliente_cuenta is None:
@@ -617,11 +652,13 @@ def ejecutar_pasada_reenvio(
 
             if estado_remitente != ESTADO_REMITENTE_CONFIRMADO:
                 contadores.omitidos_por_confirmar += 1
+                _tal_vez_progreso()
                 continue
 
             if excede_limites_no_truncables(id_externo=origen.id_externo, remitente=origen.remitente):
                 contadores.omitidos_por_413_422 += 1
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_PROCESADOS))
+                _tal_vez_progreso()
                 continue
 
             meta = MetaEntrada(
@@ -669,6 +706,10 @@ def ejecutar_pasada_reenvio(
                     detenida_por_error_transitorio=True,
                     motivo=_motivo_finanzas(resultado),
                 )
+            # forwarded/duplicated/rejected above -- the pass continues,
+            # so this object counts as finished for progress purposes too,
+            # exactly like every `continue` above already does.
+            _tal_vez_progreso()
         except R2Error as exc:
             return ResultadoPasadaReenvio(
                 contadores=contadores,
@@ -707,6 +748,7 @@ def ejecutar_pasada_reenvio(
                     detenida_por_error_transitorio=True,
                     motivo=str(exc),
                 )
+            _tal_vez_progreso()
             continue
 
     return ResultadoPasadaReenvio(contadores=contadores, confirmaciones_gmail=confirmaciones_gmail)

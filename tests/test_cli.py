@@ -2417,7 +2417,9 @@ def test_pull_dispatcha_una_fuente_reenvio_a_ejecutar_pasada_reenvio(
 
     tokens_vistos: list[str] = []
 
-    def falso_ejecutar_pasada_reenvio(*, cliente_r2, cliente_finanzas, cliente_cuenta, reglas, token, etiqueta_origen=None):
+    def falso_ejecutar_pasada_reenvio(
+        *, cliente_r2, cliente_finanzas, cliente_cuenta, reglas, token, etiqueta_origen=None, progreso=None, reloj=None
+    ):
         tokens_vistos.append(token)
         return ResultadoPasadaReenvio(contadores=Contadores(vistos=5, reenviados=5))
 
@@ -2432,6 +2434,44 @@ def test_pull_dispatcha_una_fuente_reenvio_a_ejecutar_pasada_reenvio(
     salida = capsys.readouterr()
     assert "fuente=cuenta-tok123 vistos=5" in salida.out
     assert tokens_vistos == ["tok123"]
+
+
+def test_reenvio_pasa_un_progreso_que_imprime_solo_conteos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-REENVIO-PROGRESO-OPERADOR-1 -- `_ejecutar_una_fuente_reenvio`
+    wires its own `progreso` kwarg into `ejecutar_pasada_reenvio`, the same
+    way `_ejecutar_una_fuente` already wires it into `ejecutar_pasada` (see
+    `test_sincronizar_pasa_un_progreso_que_imprime_solo_conteos` above).
+    The FAKE `ejecutar_pasada_reenvio` here calls it directly with a
+    `Contadores` carrying real numbers, standing in for a long `reenvio`
+    backlog -- this proves the printed line names the source and only
+    counts, never an object key or its content."""
+    from duna_buzon.reenvio import ResultadoPasadaReenvio
+    from duna_buzon.sincronizar import Contadores
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_reglas_vacias_en(tmp_path / "fuentes" / "cuenta-tok123")
+
+    fuente_reenvio = FuenteCuenta(
+        id="tok123",
+        proveedor="reenvio",
+        direccion="tok123@entrada.duna.solutions",
+    )
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_reenvio]))
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+
+    def falso_ejecutar_pasada_reenvio(
+        *, cliente_r2, cliente_finanzas, cliente_cuenta, reglas, token, etiqueta_origen=None, progreso=None, reloj=None
+    ):
+        progreso(Contadores(vistos=250, reenviados=240, duplicados=5))
+        return ResultadoPasadaReenvio(contadores=Contadores(vistos=250, reenviados=240, duplicados=5))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada_reenvio", falso_ejecutar_pasada_reenvio)
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert "fuente=cuenta-tok123 progreso vistos=250 reenviados=240 duplicados=5" in salida.out
 
 
 def test_fuente_zoho_sin_servidor_cuentas_se_marca_inactiva_y_no_se_ejecuta(

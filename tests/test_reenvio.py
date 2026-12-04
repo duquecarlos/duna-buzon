@@ -653,6 +653,131 @@ def test_solo_lista_el_prefijo_del_propio_token(tmp_path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# BUZON-REENVIO-PROGRESO-OPERADOR-1 -- the SAME mechanism `sincronizar.
+# ejecutar_pasada` already gives every other source, wired into this
+# source's own loop: whichever threshold (message count, elapsed seconds)
+# this pass crosses first since the last call, counts only, never on an
+# ordinary short pass.
+# ---------------------------------------------------------------------------
+
+
+def test_progreso_no_se_llama_en_una_pasada_de_reenvio_corta(tmp_path) -> None:
+    r2 = FakeR2({f"pendientes/{_TOKEN}/{i}.eml": _correo_reenvio_automatico() for i in range(5)})
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+    llamadas: list[int] = []
+
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        progreso=lambda c: llamadas.append(c.vistos),
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.vistos == 5
+    assert llamadas == []
+
+
+def test_progreso_de_reenvio_se_llama_al_cruzar_el_umbral_de_mensajes(tmp_path) -> None:
+    """`LIMITE_OBJETOS_POR_PASADA` (200) is itself the message-count
+    threshold (`PROGRESO_CADA_N_MENSAJES`), so a full pass crosses it
+    exactly once, on the very last object -- still proof the SAME
+    threshold this source now shares with every other one actually fires,
+    with real counts (seen/forwarded/duplicates) in the callback's own
+    argument."""
+    r2 = FakeR2({f"pendientes/{_TOKEN}/{i}.eml": _correo_reenvio_automatico() for i in range(200)})
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+    llamadas: list[tuple[int, int, int]] = []
+
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        progreso=lambda c: llamadas.append((c.vistos, c.reenviados, c.duplicados)),
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.vistos == 200
+    assert resultado.contadores.reenviados == 200
+    assert llamadas == [(200, 200, 0)]
+
+
+def test_progreso_de_reenvio_se_llama_al_cruzar_el_umbral_de_tiempo(tmp_path) -> None:
+    """Far under the message-count threshold (10 objects, not 200) --
+    only a fake clock that advances 35 simulated seconds per check can
+    cross the 60-second threshold, proving the SECOND half of "whichever
+    comes first" independently of the first test's message-count path."""
+    r2 = FakeR2({f"pendientes/{_TOKEN}/{i}.eml": _correo_reenvio_automatico() for i in range(10)})
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+    llamadas: list[int] = []
+    reloj_estado = {"segundos": 0.0}
+
+    def reloj_falso() -> float:
+        reloj_estado["segundos"] += 35.0
+        return reloj_estado["segundos"]
+
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        progreso=lambda c: llamadas.append(c.vistos),
+        reloj=reloj_falso,
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.vistos == 10
+    assert llamadas == [2, 4, 6, 8, 10]
+
+
+def test_progreso_de_reenvio_nunca_incluye_contenido(tmp_path, capsys) -> None:
+    """The callback's own argument is a `Contadores` dataclass -- counts
+    only, structurally incapable of carrying a sender, subject, body or
+    object key -- but this proves it end to end anyway: every object here
+    carries a unique marker in its forwarded-from sender, and the marker
+    never reaches anything printed from inside the progress callback."""
+    marcador = "MARCADOR-PROGRESO-REENVIO-7c1f3a"
+    r2 = FakeR2(
+        {
+            f"pendientes/{_TOKEN}/{i}.eml": _correo_reenvio_automatico(f"{marcador}@gmail.com")
+            for i in range(205)
+        }
+    )
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+
+    def _progreso(contadores) -> None:  # type: ignore[no-untyped-def]
+        print(f"progreso vistos={contadores.vistos}")
+
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        progreso=_progreso,
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.vistos == 200  # capped at LIMITE_OBJETOS_POR_PASADA
+    salida = capsys.readouterr()
+    assert "progreso vistos=200" in salida.out
+    assert marcador not in salida.out
+
+
+# ---------------------------------------------------------------------------
 # The "who may post" gate (BUZON-REENVIO-REMITENTE-1) --
 # `/servicio/fuentes/{sub}/reenvio/remitente`
 # ---------------------------------------------------------------------------
