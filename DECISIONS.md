@@ -10790,3 +10790,197 @@ candidate for the reason the Deviations section above measures.
 10. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (unchanged, named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`):
     a RULING if Carlos wants Zoho's own `id_externo` on the content-hash fallback too.
 11. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-M -- the nested `message/rfc822` forward-as-attachment shape (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov (relayed verbatim by `ORCH-CARLOS-DELEGATES-TIER-1-1`): "please keep
+everything moving ... don't let anyone to get caught, and put work in every queue." This slice's own spec
+named the item to BUILD, explicitly, not as a candidate to weigh against others: `BUZON-REMITENTE-
+ORIGINAL-ADJUNTO-RFC822-1`, the nested `message/rfc822` "forward as attachment" shape on an ordinary
+source (Graph/Gmail/IMAP) -- the gap `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` and `BUZON-ZOHO-
+ADJUNTO-EN-LINEA-FINANCIERO-1` each named and explicitly declined, twice in a row, for the identical
+reason: it needs a different provider-specific peek per reader, with no live sample or fixture to build
+against. This spec's own body said to build it anyway, with SYNTHETIC fixtures per reader's own documented
+wire shape, rather than guessing from nothing.
+
+### Investigation -- the other ranked follow-ups, re-verified against the code
+
+Every item on `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-L`'s own ranked list (this file, immediately above)
+was re-read against the CODE: `BUZON-TIMER-TIMEOUTSTARTSEC-1` is still a RULING, unchanged;
+`BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1` is explicitly off-limits to this dispatch ("host unit work just
+landed; let it settle"); every cross-repo/untested-toolchain/needs-a-live-forward item (7-10 of that list)
+is unchanged, re-verified. None of them was BUILDABLE under this dispatch's own NOT-ALLOWED list (no new
+outward-facing channel, no live-data mutation, no cross-repo wire change) in any case -- this slice's own
+spec named the one item to build directly, and nothing read here outranked it.
+
+Per reader, what `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own prior two declines already named, read
+in full this time:
+
+- **IMAP** (`cliente_imap.py`): `_particionar_bodystructure` already treats a `MESSAGE`/`RFC822`
+  BODYSTRUCTURE leaf as an ordinary attachment leaf -- it only ever SKIPPED PAST that type's own
+  ENVELOPE/BODYSTRUCTURE/LINES extension fields (`idx += 3`), never refused to parse a message carrying
+  one. `BODY.PEEK[<n>]` on that leaf's own part number already returns that part's COMPLETE content, which
+  for a `MESSAGE/RFC822` part is, by MIME's own definition (RFC 2046 S5.2.1), the entire encapsulated
+  RFC822 message -- headers, body and its own real attachment together, in ONE fetch. No new wire call at
+  all, only a new reader for bytes this client could already request.
+- **Gmail** (`gmail.py`): a `message/rfc822` leaf in `format=full`'s own leaf list is just another leaf
+  with `mimeType == "message/rfc822"` -- the SAME generic per-leaf fetch every other attachment already
+  uses (`body.data` already embedded, BUZON-GMAIL-ADJUNTO-SIN-ID-1, or `attachments.get`) gives back its
+  bytes, which are, again by MIME's own definition, the complete nested message.
+- **Microsoft Graph** (`graph.py`): the one genuinely UNCONFIRMED case. `@odata.type` alone cannot tell a
+  message `itemAttachment` apart from an event or contact one -- `contentType` (the base `attachment`
+  resource's own documented MIME-type field) is the cheap, metadata-only signal, needing `$select` widened.
+  A `fileAttachment` (the original saved as a raw `.eml` FILE, then attached) already has `contentBytes` --
+  the same raw-message case as the other two readers, confirmed by this repository's own existing
+  `obtener_mensaje_completo` code path. An `itemAttachment` (Outlook's own "Forward as Attachment" command
+  specifically) has NO `contentBytes` at all; Graph's own documented way to read it is `$expand=microsoft.
+  graph.itemAttachment/item`, nested once more (`$expand=attachments`) for the attached message's own
+  attachments -- read from Graph's own published attachment documentation, never exercised against a real
+  mailbox in this slice (no live Microsoft account available), the SAME constraint `BUZON-REENVIO-
+  REMITENTE-1`'s own `Return-Path` guess named for a different endpoint. Named as its own follow-up below
+  to verify, not treated as a known defect: the safe-failure design this slice builds (next section) bounds
+  a wrong guess here to "this attachment is not recognised as a nested message," never a stop.
+
+### What changed
+
+Each reader's `AdjuntoMetadata` (shared, defined once in `graph.py`) gained `es_mensaje_anidado: bool =
+False`: Graph sets it from the widened `$select` (now `name,size,isInline,contentType`) whenever
+`contentType == "message/rfc822"`; Gmail sets it from the leaf's own `mimeType`; IMAP sets it from the
+BODYSTRUCTURE leaf's own `tipo`/`subtipo`. Every existing call site keeps working unchanged (a new field
+with a default never breaks an existing construction, including Zoho's own `AdjuntoMetadata` rows, which
+this slice's own `touches:` never asked to widen).
+
+Each reader also gained a new, OPTIONAL method, `obtener_adjunto_crudo(id_mensaje, metadato) -> bytes |
+None`, reached only via `getattr(proveedor, "obtener_adjunto_crudo", None)` -- so the dedicated `reenvio`
+source and Zoho, which implement neither this method nor this census, are structurally untouched, and the
+`Proveedor` Protocol itself is never widened. IMAP's and Gmail's implementations fetch and return the one
+leaf's raw bytes directly (IMAP: `BODY.PEEK[<n>]`, reusing `BUZON-IMAP-BODYSTRUCTURE-CACHE-1`'s own cache,
+no second BODYSTRUCTURE round trip; Gmail: the leaf already in hand from `_mensaje_completo_crudo`'s own
+cache, or one `attachments.get` call). Graph's implementation branches on `tipo_odata`: a `fileAttachment`
+fetches `contentBytes` the same way `obtener_mensaje_completo` already does for any other file attachment;
+an `itemAttachment` issues the `$expand` GET and turns the returned structured JSON into a SYNTHETIC raw
+RFC822 message (`graph._mensaje_item_a_rfc822`, a plain `email.message.EmailMessage` with `From`/`Subject`/
+body set and each child `fileAttachment` added via `add_attachment`) -- so every reader, Graph included,
+ultimately hands the SAME shape of raw bytes to the SAME, already-proven stdlib extractor, `reenvio.
+extraer_origen` (the dedicated `reenvio` source's own tier-1 extractor for this exact MIME shape), reused
+completely UNCHANGED rather than writing a second parser for it. `obtener_adjunto_crudo` never raises on
+its own provider-specific failure: a 401 still propagates (`GraphAutenticacionError`/
+`GmailAutenticacionError`, a dead token stops every other call this pass would make too, not just this
+one), but any other failure -- a transient HTTP error, an unexpected response shape, Graph's own
+UNCONFIRMED `itemAttachment` expand returning something this method did not anticipate -- returns `None`
+instead, so the caller treats it exactly like "no such shape here."
+
+`sincronizar._candidato_por_mensaje_anidado` is the new caller, mirroring `_candidato_por_remitente_
+original`'s own shape: gated purely on `metadatos_adjuntos` (already fetched whenever `mensaje.
+tiene_adjuntos`) carrying any row with `es_mensaje_anidado`, never a subject-prefix guess -- a message with
+no such attachment never calls `obtener_adjunto_crudo` at all, costing nothing beyond today's `omitidos_
+por_reglas` skip. `ejecutar_pasada`'s own per-message loop tries this tier FIRST, before the quoted-block
+tier `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` already built (mirroring `reenvio.py`'s own tier
+order, 1 before 2) -- a message matched this way never also runs the quoted-block check. A match replaces
+BOTH the sender/subject AND the attachments/body used to build the Finanzas entry with the NESTED message's
+own (`origen.adjuntos`/`origen.cuerpo_texto` from `reenvio.extraer_origen`) -- `obtener_mensaje_completo` is
+never called on the outer message for a match found this way, since the real statement lives one level
+down, never on the outer wrapper (which `adjuntos.sniff_tipo_contenido` would not even recognise as a file
+in the first place -- before this slice, a matched outer message carrying only this one attachment would
+have had it silently counted as `adjuntos_descartados`, dropped, while posting an entry with NO attachment
+at all). A nested sender that is not a bank is skipped exactly like `omitidos_por_reglas`, never posted; the
+`id_externo` Finanzas dedupes on stays tied to the OUTER message's own identity, unchanged, matching
+`_candidato_por_remitente_original`'s own precedent of never touching it either. Counted in the new
+`Contadores.coincididos_por_mensaje_anidado` -- a subset of `reenviados`, mutually exclusive with
+`coincididos_por_remitente_original` per message, shown by `registro.linea_resumen` only when nonzero.
+
+`README.md` gains a new section (after the quoted-block fix's own section, which now points here instead
+of naming this as an open gap) with the per-reader census table above and the fix, and the ranked
+follow-up list drops the now-closed item (leaving its number's gap, matching this repository's own recent
+convention) and gains two new ones below.
+
+### Tests, measured
+
+22 new `def test_`, counted directly by diff: 6 in `tests/test_graph.py` (`es_mensaje_anidado` detection;
+`obtener_adjunto_crudo` for both the `fileAttachment` and `itemAttachment` shape, including the synthetic
+message it builds; a missing-`from` `itemAttachment` returning `None`; a transient HTTP failure returning
+`None` rather than raising; a 401 still propagating), 5 in `tests/test_gmail.py` (the same shape: detection,
+bytes already embedded with no extra call, bytes fetched via `attachments.get`, a transient failure
+returning `None`, a 401 propagating), 3 in `tests/test_cliente_imap.py` (detection; the cached-BODYSTRUCTURE
+reuse proven by asserting no second `BODYSTRUCTURE` command is sent; a failed FETCH returning `None`), and
+8 in the new `tests/test_sincronizar_remitente_original_adjunto_rfc822.py` -- one section per reader (Graph
+getting TWO: the `fileAttachment` and `itemAttachment` shape separately), each proving the match posts the
+INNER bank sender/subject and the INNER real attachment (never the outer raw `.eml` blob, asserted by name
+on the actual multipart body Finanzas received), plus the identical shape where the inner sender is not a
+bank, skipped, never posted, and one explicit regression proving a message with no nested attachment at
+all never reaches `obtener_adjunto_crudo`. One existing Graph test (`test_listar_adjuntos_metadata_no_
+trae_contenido`) had its own pinned `$select` string extended to include `contentType`, the one necessary
+wire-shape change this slice makes to an existing call.
+
+### Gate, measured
+
+    uv run pytest -q --collect-only
+    1256 tests collected
+
+    uv run pytest -q
+    1235 passed, 21 skipped in 188.69s
+
+1256 is this slice's own final tree's own collection count; 1235 + 21 = 1256, matching. 1256 is exactly the
+prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-L`'s own measured 1234) plus the 22 new tests this
+slice adds (6 + 5 + 3 + 8 = 22, counted directly from each file's diff). 21 skipped, unchanged -- the same
+pre-existing Windows file-mode skips, unrelated to this slice's own diff.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-m` tip `871131cc4ff26b37e7113f2d6af60fa9a0166931`, tree
+`5772cfbf9fc9ddd7b906a440ad1c728de8b425f5`. Merge commit `2e1f6842e83675b7830bddc95e070a85854dcf9a`, tree
+`5772cfbf9fc9ddd7b906a440ad1c728de8b425f5` -- the exact same tree sha, proving the merge introduced no
+further change; the gate above was run once, on the branch tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the diff touches no persisted shape at all.
+No cross-repo contract or DTO change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched
+(`git diff main --stat` against the branch lists only `README.md` and five `src/duna_buzon/` modules plus
+their own tests); the wire to Finanzas is neither read nor modified, only WHICH bytes this connector
+decides to send for one specific message shape, already shaped exactly as before. No customer-facing bytes
+-- this repository has no product, no UI and no customer or operator other than Carlos acting as this
+system's own administrator; the `README.md` section touched is operator documentation, the same category
+every other paragraph in that file already is. All three conditions clear, so this slice merges on green
+without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+This slice's own spec (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-M`) named `BUZON-REMITENTE-ORIGINAL-ADJUNTO-
+RFC822-1` to build directly, not as a candidate -- itself named by `BUZON-REMITENTE-ORIGINAL-FUENTES-
+ORDINARIAS-1`'s own Deviations section and reaffirmed by `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1`'s own
+Investigation, under the standing instruction to keep every queue moving
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (unchanged): still a RULING for whoever owns `deploy/` next.
+2. `BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1` (unchanged, named by `BUZON-SYSTEMD-ENDURECIMIENTO-1`): explicitly
+   off limits to this dispatch too ("host unit work just landed; let it settle").
+3. **New, named here**: `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` -- `graph.obtener_adjunto_crudo`'s
+   `itemAttachment` path is built from Graph's own documented pattern, UNCONFIRMED against a real mailbox.
+   A follow-up to VERIFY (ideally against a real forward-as-attachment Outlook message), not a known
+   defect -- this slice's own safe-failure design bounds a wrong guess to "not recognised," never a stop.
+4. **New, named here**: `BUZON-GMAIL-RFC822-SIN-FILENAME-1` -- `gmail.listar_adjuntos_metadata` filters out
+   any leaf with no `filename` at all; a `message/rfc822` leaf Gmail's API happens to return with none
+   would never reach this slice's own gate. Not built here: no evidence found that Gmail ever omits a
+   filename for an attached `.eml` specifically, so narrowing the existing filter would be guessed, not
+   measured.
+5. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question.
+6. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (unchanged): IMAP has no HTTP status/`Retry-After` concept to retry
+   against.
+7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half /
+   `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` /
+   `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (unchanged): cross-repo,
+   untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps.
+8. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (unchanged): no live "catching up: N of M" signal.
+9. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged): a
+   cosmetic name-only gap and a cross-repo storage-sanitisation question, respectively.
+10. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
+11. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (unchanged): a RULING if Carlos wants Zoho's own `id_externo` on
+    the content-hash fallback too.
