@@ -37,8 +37,12 @@ forwarding alone, with no OAuth connection at all, by BUZON-REENVIO-RECEPTOR-1. 
 `carpetas-graph <id>` now also report MESSAGES/UIDNEXT (and, for a Junk/Spam folder, a 7-day arrival count)
 for every folder a source would NOT read, so a mailbox stuck at `nuevos=0` on every READ folder can be told
 apart from one where mail is piling up somewhere this connector was never going to look, by
-BUZON-CARPETAS-CONTEO-NO-LEIDAS-1. See `CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the
-ledger, and `deploy/host/README.md` for the operator steps.
+BUZON-CARPETAS-CONTEO-NO-LEIDAS-1. Every HTML body converted to `cuerpo_texto`, across every provider, now
+forces a word-boundary space at each block-level tag (table cell, paragraph, line break, ...), so a bank's
+own table-based layout -- which routinely carries no literal whitespace at all between `</td><td>` -- no
+longer glues a label, an amount and the next field into one unparseable token, by
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C. See `CLAUDE.md` for the gate and the invariants, `DECISIONS.md`
+for the ledger, and `deploy/host/README.md` for the operator steps.
 
 ## Shape
 
@@ -722,6 +726,31 @@ bucket's own S3-compatible endpoint), `BUZON_REENVIO_R2_BUCKET`, `BUZON_REENVIO_
 A `"reenvio"` source never appears in the `BUZON_ENVIAR_ESTADO_CUENTA` heartbeat above: extending that wire's
 `proveedor` field to a fourth value would be a cross-repo contract change, out of this slice's own scope, and
 is named as a follow-up instead.
+
+### What Finanzas' own parser actually reads, and one bug this slice found in it (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C)
+
+`MetaEntrada` (`finanzas.py`) carries exactly six fields -- `fuente`, `id_externo`, `remitente`, `asunto`,
+`recibido_en`, `cuerpo_texto` -- and NONE of them is an amount, a currency, a merchant, a bank, or a
+direction (in/out). This connector never parses a bank email's own financial content at all; it forwards
+the subject and body text AS TEXT, and Finanzas' own parser (`duna-finanzas-api`) is what turns that text
+into a movement. Censused field by field, against what a real bank email actually says:
+
+| Field sent | Built from | Checked against | Found |
+|---|---|---|---|
+| `id_externo` | provider's own message id (`Message-ID`, Graph `id`, Gmail `id`, Zoho `messageId`, or the R2 object key) | n/a -- an opaque id, never a number | No mismatch |
+| `remitente` | `email.utils.parseaddr` on the `From` header, every provider alike | the bank's own address | No mismatch |
+| `asunto` | subject header, RFC 2047-decoded, truncated (never skipped) to the wire's 998-character cap (`limites.truncar_asunto`) | the subject line | No mismatch |
+| `recibido_en` | provider-specific: IMAP's own `INTERNALDATE` offset (kept, never assumed UTC); Graph/Gmail/Zoho all parse an explicit UTC source (`receivedDateTime`'s own `Z`, or an epoch in milliseconds with `tz=UTC` passed explicitly, never the host's local clock) | a message near midnight in America/Bogota vs UTC | No mismatch -- every provider is already timezone-aware and explicit; a date near midnight shifts the CALENDAR day between Bogota and UTC, which is exactly what an aware datetime is for, and Finanzas receives the full offset, never a naive local wall-clock time |
+| `cuerpo_texto` | plain text, truncated; or `texto.html_a_texto` for an HTML body | the bank's own number format (`1.234.567,89`), COP with no decimals, two movements in one email, a reversal, a promo email that reads like a movement | **Found and fixed here**: `html_a_texto` joined every HTML element's own text with NO separator at all. A bank's own table-based layout -- `<tr><td>Monto</td><td>$150.000</td></tr>` with no literal whitespace in the source between adjacent cells -- came out as `Monto$150.000Fecha01/12/2026`, gluing a label, an amount and the next field into one token no parser can read correctly. Every block-level tag (`td`, `tr`, `p`, `div`, `br`, ...) now forces a word-boundary space; an inline tag (`span`, `b`, ...) still never does, so a currency symbol split across two inline tags (`<span>$</span><span>150.000</span>`) still reads as `$150.000`, exactly as a browser would render it |
+
+Every OTHER mismatch this census looked for -- the Colombian decimal-comma number format itself, COP
+carrying no decimal places, one email reporting two separate movements, telling a reversal/refund apart
+from a new charge, and a promotional email that uses the same wording a real movement would -- has no
+field, no code path, and no matching rule in THIS repository that could fix it: `reglas.py` matches on
+sender address and attachment type only, by design ("DATA, never code"), never on a message's own content,
+and `cuerpo_texto` is sent as the bank's own words, verbatim, for Finanzas to interpret. Fixing any of those
+means changing how Finanzas' own parser reads a number or classifies a message, not how this connector
+builds or forwards one -- named as the follow-up below, for `duna-finanzas-api`, not built here.
 
 ## Gate
 
