@@ -12878,3 +12878,197 @@ parser, the one place this provider's existing per-message isolation discipline 
     slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
     OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its
     cross-repo siblings.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U: a forwarded message's far-future Date header no longer reaches Finanzas verbatim (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`), asked that every queue keep moving. This
+dispatch carried no TAKE FIRST item (both earlier ones already shipped) and pointed straight at a FRESH
+lens: dates and clocks. Messages with a missing, malformed, future-dated or far-past `Date` header;
+providers that report UTC while the business runs in America/Bogota; a pass that straddles midnight; the
+7-day and since-checkpoint windows each source uses. Does any message get skipped, double-counted, or
+sent to Finanzas with the wrong date, and does any window boundary drop the message that sits exactly on
+it?
+
+Each question, checked against the code (never guessed):
+
+- **Every provider's own cursor window is already boundary-safe.** `cliente_imap.py`'s `SINCE`-date
+  fallback compares `recibido_en < desde` (strict), never `<=`, so a message exactly ON the overlap
+  boundary is kept, never dropped -- and that comparison applies ONLY on the day-granularity `SINCE`
+  fallback path, never on a genuine UID-watermark resume (`BUZON-IMAP-FECHA-DROP-VISIBLE-1`, unchanged,
+  already correct). `gmail.py`'s `after:`/Zoho's own query both over-fetch with a margin
+  (`_HOLGURA_BUSQUEDA`) and then filter in Python with the identical strict `<`, never a day skipped
+  early. Graph's own `$filter=receivedDateTime ge ...` is server-side, second-precision, and `ge` is
+  inclusive by construction -- no client-side boundary at all to get wrong. None of the four providers
+  drops a message that sits exactly on its own window's edge. No defect found.
+- **A pass that straddles midnight does not corrupt `total_diario.json`.** `cli._registrar_resultado`
+  (the one call site every source's pass already passes through) computes `finalizado_en` ONCE per pass
+  and keys `acumular_total_diario`'s own `fecha` off that single value
+  (`finalizado_en.date().isoformat()`, `cli.py:611`) -- never a second, later clock read that a long pass
+  could see roll over mid-write. `historial.acumular_total_diario` itself resets cleanly the moment the
+  stored `fecha` differs from the one just computed, never partially. No skip, no double-count, no
+  defect found.
+- **Providers report UTC; the business runs in America/Bogota -- confirmed, not a defect, but a real
+  gap.** `total_diario.json`'s own `fecha` is explicitly documented (`historial.py:58`, `cli.py:1412`) as
+  "this source's own running total since UTC midnight" -- UTC-5 means the stored date rolls over at
+  7 PM Bogota time, five hours before Carlos's own calendar day ends. The CLI line itself
+  (`_imprimir_total_diario`, `cli.py:1423-1426`) prints it as `hoy(<fecha>)` -- Spanish for "today" --
+  with no timezone marker on the label itself, so between 7 PM and midnight Bogota time an operator
+  reading `estado` sees "hoy" dated TOMORROW, with a total that just reset to zero, five hours before
+  their own day actually ended. Changing that label, or the bucketing it is keyed by, is customer-facing
+  CLI text (Carlos is this product's own operator) -- named as the first open follow-up below, a ruling
+  on wording and bucketing, not fixed here under this slice's own merge-on-green budget.
+- **The `Date` header: the real defect, found in `reenvio.py` only.** Every provider's own `recibido_en`
+  for a mailbox-read message (Graph's `receivedDateTime`, Gmail's `internalDate`, Zoho's `receivedTime`,
+  IMAP's `INTERNALDATE`) is the PROVIDER's own server-assigned receipt timestamp -- never the message
+  content's own `Date:` header, so a sender cannot forge it, and all four are already guarded against a
+  numeric-but-out-of-range value (`OverflowError`/`OSError`, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`,
+  unchanged). The ONE exception is the dedicated `reenvio` source: `reenvio.extraer_origen`'s own
+  `recibido_en` comes from the forwarded message's own `Date:` header whenever it is present and
+  parses (`reenvio.py`'s own module docstring, line 205-206: "the `Date` header always wins when present
+  and parseable") -- and that header is the ORIGINAL sender's unverified content, exactly the kind of
+  value this repository's own invariant 4 census already treats as untrusted everywhere else.
+  **Confirmed, not guessed**: a `Date` header of `"Wed, 01 Jan 2099 00:00:00 +0000"` parses cleanly
+  (`email.utils.parsedate_to_datetime` raises nothing) and, before this slice's own fix, was sent straight
+  to Finanzas as that entry's own `recibido_en` -- a financial record dated 73 years in the future, with
+  nothing anywhere counting it, skipping it, or even noticing. A misconfigured sender clock, a spoofed
+  header, or (in practice, the likelier real-world case) a stuck or badly-set clock on a small bank's own
+  mail server would silently distort that entry's own date on Finanzas' side, forever, with this
+  connector's own `historial.jsonl`/`estado.json` reporting the pass as a complete, ordinary success.
+  This is the most valuable real defect this census found: the one place this repository's own
+  `Date`-header trust (already deliberate and documented for the identity/subject extraction it is used
+  for elsewhere in the same function) was never bounded against anything, while a second, TRUSTED
+  timestamp for the exact same object was already sitting one function call away
+  (`_fecha_desde_clave`, Cloudflare's own upload-time clock, `worker/src/index.ts`'s own key format) and
+  simply never consulted for this purpose.
+
+### What this slice built
+
+`reenvio.extraer_origen` now checks a `Date` header that DOES parse against `_fecha_desde_clave`'s own
+trusted timestamp for the SAME object, whenever that key carries one: a message cannot physically have
+been received, forwarded, and stored in R2 before it was sent, so a `Date` header claiming to be LATER
+than the object's own trusted upload time, by more than `MARGEN_RELOJ_FUTURO` (one day -- generous on
+purpose, since ordinary sender/receiver clock skew is minutes, never days), is provably wrong and is
+discarded exactly as if `_parsear_fecha_encabezado` had failed to parse it at all, falling through to the
+trusted key timestamp instead. Deliberately narrow and NOT a ruling, because the bound it enforces is a
+logical constraint (causality), not a business-policy threshold:
+
+- A `Date` header within the margin, or a key that does not carry a trusted timestamp at all
+  (`_fecha_desde_clave` returns `None` -- true for every test in this file before this slice, and for
+  any `clave_objeto` that does not match `worker/src/index.ts`'s own key format), is left exactly as it
+  was: `recibido_en` still comes from the header, unbounded, same as before this slice.
+- A far-PAST header is left exactly as it was too -- there is no equivalent physical constraint ruling
+  it out (an old, legitimately re-sent email is possible; a future-dated one from THIS object's own
+  upload time is not), so bounding it would need an arbitrary "how old is too old" threshold this slice
+  does not have standing to pick. Named as the second open follow-up below.
+
+Nothing else changes: `id_externo`, `remitente`, `asunto`, `cuerpo_texto`, and every other field
+`extraer_origen` already produced are untouched, and every provider other than `reenvio` (Graph, Gmail,
+Zoho, IMAP) already never reads a `Date:` header for `recibido_en` at all, so none of them are touched by
+this fix.
+
+### Tests, measured
+
+3 new `def test_` (`git diff main...feat/buzon-siguiente-seguimiento-2026-12-04-u -- tests/ | grep -c
+"^+def test_"`), in `tests/test_reenvio.py`:
+
+1. `test_fecha_de_encabezado_futura_mas_alla_del_margen_se_descarta_por_la_de_la_clave` -- a `Date`
+   header of `"Wed, 01 Jan 2099 00:00:00 +0000"` with a key matching the real timestamp format
+   (`pendientes/x/20261201T100500123Z-abc.eml`). Confirmed FAILING before this slice's own fix (asserts
+   `recibido_en == 2026-12-01T10:05:00.123+00:00`, the key's own timestamp; the pre-fix code returns the
+   2099 date instead). With the fix: passes, the trusted key timestamp wins.
+2. `test_fecha_de_encabezado_con_pequeno_desfase_de_reloj_se_mantiene` -- a `Date` header 3 minutes AFTER
+   the same key's own timestamp (ordinary clock skew, well inside `MARGEN_RELOJ_FUTURO`). Proves no
+   regression for a legitimate near-real-time header: the header still wins, unchanged.
+3. `test_fecha_de_encabezado_futura_sin_clave_con_marca_confiable_se_mantiene` -- the same 2099 header,
+   but with a `clave_objeto` that does not match the trusted-timestamp key format (every other test in
+   this file, before this slice, uses such a key). Documents the residual gap named above: with no
+   trusted reference to check against, the guard has nothing to compare and the header is used exactly
+   as before this slice -- unchanged behaviour, proven, not merely claimed.
+
+Collected and run on the final tree:
+
+    uv run pytest -q --collect-only
+    1341 tests collected
+
+    uv run pytest -q
+    1319 passed, 22 skipped in 254.58s (0:04:14)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`'s own measured 1338
+collected / 1316 passed / 22 skipped, this slice's own branch point, `110adb3`): 1341 - 1338 = 3 new
+collected, 1319 - 1316 = 3 new passed, 22 - 22 = 0 new skipped -- matching the 3 new test items exactly,
+0 new failures, nothing pre-existing broke. No shell redirection and no leftover artifact: both runs' own
+output was read directly from the tool result, nothing written to disk for either.
+
+### Tree identity, proven
+
+`git rev-parse feat/buzon-siguiente-seguimiento-2026-12-04-u^{tree}` and
+`git rev-parse HEAD^{tree}` (the merge commit, `74d2581`) both read `c6af31e9...` -- the identical tree,
+and `git diff --stat HEAD feat/buzon-siguiente-seguimiento-2026-12-04-u` is empty. The merge added no
+third-party change: what the branch held is exactly what main now holds.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape changed
+(`cursor.json`/`estado.json`/`historial.jsonl`/`total_diario.json` untouched; `MARGEN_RELOJ_FUTURO` is an
+in-memory constant, never serialized). No cross-repo contract or DTO change -- the wire this connector
+sends to Finanzas is entirely unchanged in shape (`MetaEntrada`'s own six-plus-one fields, untouched);
+this fix only changes WHICH value is chosen for one field's own content for one source, never the field's
+name, type, or presence. No customer-facing bytes -- this repository has no product or UI, and the one
+customer-facing text this census found that COULD change (`_imprimir_total_diario`'s own "hoy(...)"
+label) was deliberately left untouched and named as a follow-up instead, precisely to keep this diff clear
+of that condition. All three conditions clear, so this slice merges on green without waiting for further
+approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed
+verbatim in this slice's own spec: "please keep everything moving ... don't let anyone to get caught, and
+put work in every queue"). This dispatch carried no TAKE FIRST item and pointed straight at the FRESH
+lens named in its own spec -- dates and clocks -- and the real defect this entry fixes is exactly that
+question answered against the code: a forwarded financial email's own unverified `Date:` header, trusted
+without bound, the one place this repository's existing untrusted-content discipline (invariant 4's own
+census) had not yet reached.
+
+### Open follow-ups, ranked
+
+1. **New, named by this slice's own census:** `total_diario.json`/`_imprimir_total_diario`'s own
+   "hoy(<fecha>)" label is keyed by UTC midnight while Carlos's own business runs on America/Bogota
+   (UTC-5) -- between 7 PM and midnight Bogota time, the printed "today" total is dated tomorrow and has
+   just reset to zero, five hours before the operator's own day actually ended. Documented in code
+   (`historial.py`, `cli.py`) but not in the label itself. Fixing the BUCKETING (switch the stored `fecha`
+   to a fixed business timezone) or just the LABEL (print the UTC offset, or say "UTC" explicitly) is a
+   product-wording choice, not this slice's to make alone -- named here for a ruling, not guessed at.
+2. **New, named by this slice's own census:** a far-PAST `Date` header on a `reenvio` object (a sender's
+   clock stuck in 1970, or simply very old) is still trusted without bound, exactly as before this slice --
+   there is no physical constraint ruling it out the way a future date is ruled out by the object's own
+   upload time, so bounding it needs a business threshold ("how old is too old for Carlos's own
+   forwarding address") this slice has no standing to pick alone.
+3. `gmail.py`'s own listing order, still unconfirmed (named by `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+4. `zoho.py` never sets `MensajeCompleto.es_html` at all (named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+   2026-12-04-S`, unchanged): whether Zoho's own REST API ever returns genuinely plain, un-normalised
+   content needs its own documentation-confirmed answer, never guessed.
+5. A source stuck hitting the SAME transient-class Finanzas failure on every pass has no dedicated
+   `ALERTA`/`alertas --json` entry (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged):
+   worth a genuine design pass, not a plain reuse.
+6. `FinanzasClient.reintentos_usados` is not surfaced in `estado`/`historial.jsonl` (named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged, small): an observability nicety.
+7. The Gmail-and-Zoho `carpetas` gap (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither
+   provider has a `carpetas`-style operator diagnostic at all yet, read or unread.
+8. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow, not attempted here.
+9. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question, not a plain reuse.
+10. The nested `message/rfc822` gap for Zoho (`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`'s own still-open
+    tier, unchanged): judged bigger than this slice's own budget by an earlier entry; unchanged here too.
+11. `BUZON-IMAP-FILENAME-RFC2231-1` (unchanged): cosmetic, the bytes are never lost.
+12. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged, cross-repo): whether Finanzas sanitizes
+    a hostile attachment filename (path separators, control characters) before using it on its own
+    storage -- unchanged by this slice's own narrow `touches:`.
+13. A 50 MB body is never capped before being fetched and fed through `html.parser` (named by
+    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`, unchanged): a bandwidth/memory cost, never confirmed a
+    crash, never actually measured end to end.
+14. Every OTHER cross-repo follow-up this repository already carried stays open, unchanged by this
+    slice's own narrow `touches:`: `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-
+    OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-LINE-1` and its cross-repo siblings.
