@@ -721,6 +721,15 @@ def _ejecutar_una_fuente(
         if cursor_proveedor is not None:
             modulo_cursor.guardar_cursor_proveedor(directorio, cursor_proveedor)
 
+    # BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1 -- counts and the source label
+    # only, same as every other print this connector makes (invariant 2):
+    # never a sender, a subject, a body or an address.
+    def _progreso(contadores: Contadores) -> None:
+        print(
+            f"fuente={fuente.id} progreso vistos={contadores.vistos} "
+            f"reenviados={contadores.reenviados} duplicados={contadores.duplicados}"
+        )
+
     proveedor = construir_proveedor(fuente, token, cursor_proveedor_inicial=cursor_proveedor_inicial)
     try:
         resultado = ejecutar_pasada(
@@ -731,6 +740,7 @@ def _ejecutar_una_fuente(
             cursor_proveedor_inicial=cursor_proveedor_inicial,
             etiqueta_origen=etiqueta_origen,
             punto_de_control=_punto_de_control,
+            progreso=_progreso,
         )
         # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph have no folder-
         # watermark byproduct of their own listing call the way IMAP's

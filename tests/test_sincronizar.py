@@ -1241,6 +1241,131 @@ def test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_d
 
 
 # ---------------------------------------------------------------------------
+# BUZON-PASE-LARGO-RECUPERACION-1 -- `progreso` gives an operator reading
+# `registros` a pulse during a long recovery pass, whichever threshold
+# (message count, elapsed seconds) the pass crosses first since the last
+# call -- never on an ordinary short pass.
+# ---------------------------------------------------------------------------
+
+
+def _mensajes_sin_coincidencia(cantidad: int) -> list[MensajeFalso]:
+    """Cheap filler for a progress test: no attachment, a sender/subject
+    that matches no rule at all, so every one of these is a pure rule-skip
+    (no Finanzas call, no attachment fetch) -- `contadores.vistos` still
+    increments once per message, exactly like a matched one would."""
+    return [
+        MensajeFalso(id=f"m{i}", remitente="alguien@sin-relacion.com", asunto="hola")
+        for i in range(cantidad)
+    ]
+
+
+def test_progreso_no_se_llama_en_una_pasada_corta(tmp_path) -> None:
+    cliente_graph = GraphClient("token", transport=_transporte_graph(_mensajes_sin_coincidencia(5)))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    llamadas: list[int] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        progreso=lambda c: llamadas.append(c.vistos),
+    )
+
+    assert resultado.contadores.vistos == 5
+    assert llamadas == []
+
+
+def test_progreso_se_llama_al_cruzar_el_umbral_de_mensajes(tmp_path) -> None:
+    """210 matching messages, every one forwarded -- the message-count
+    threshold (200) is crossed once, well before any real clock could ever
+    cross the time threshold, so this proves that threshold alone, with
+    real counts (seen/forwarded/duplicates) in the callback's own
+    argument."""
+    mensajes = [
+        MensajeFalso(id=f"m{i}", remitente="notificaciones@banco-ejemplo.com", asunto="factura")
+        for i in range(210)
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    llamadas: list[tuple[int, int, int]] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        progreso=lambda c: llamadas.append((c.vistos, c.reenviados, c.duplicados)),
+    )
+
+    assert resultado.contadores.vistos == 210
+    assert resultado.contadores.reenviados == 210
+    assert llamadas == [(200, 200, 0)]
+
+
+def test_progreso_se_llama_al_cruzar_el_umbral_de_tiempo(tmp_path) -> None:
+    """Far under the message-count threshold (10 messages, not 200) --
+    only a fake clock that advances 35 simulated seconds per check can
+    cross the 60-second threshold, proving the SECOND half of "whichever
+    comes first" independently of the first test's message-count path."""
+    cliente_graph = GraphClient(
+        "token", transport=_transporte_graph(_mensajes_sin_coincidencia(10))
+    )
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    llamadas: list[int] = []
+
+    reloj_estado = {"segundos": 0.0}
+
+    def reloj_falso() -> float:
+        reloj_estado["segundos"] += 35.0
+        return reloj_estado["segundos"]
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        progreso=lambda c: llamadas.append(c.vistos),
+        reloj=reloj_falso,
+    )
+
+    assert resultado.contadores.vistos == 10
+    assert llamadas == [2, 4, 6, 8, 10]
+
+
+def test_progreso_nunca_incluye_contenido(tmp_path, capsys) -> None:
+    """The callback's own argument is a `Contadores` dataclass -- counts
+    only, structurally incapable of carrying a sender, subject, body or
+    filename -- but this proves it end to end anyway: every message here
+    carries a unique marker in its sender and subject, and the marker never
+    reaches anything printed from inside the progress callback."""
+    marcador = "MARCADOR-PROGRESO-9d4e21"
+    mensajes = [
+        MensajeFalso(id=f"m{i}", remitente=f"{marcador}@sin-relacion.com", asunto=f"asunto {marcador}")
+        for i in range(205)
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    def _progreso(contadores) -> None:  # type: ignore[no-untyped-def]
+        print(f"progreso vistos={contadores.vistos}")
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        progreso=_progreso,
+    )
+
+    assert resultado.contadores.vistos == 205
+    salida = capsys.readouterr()
+    assert "progreso vistos=200" in salida.out
+    assert marcador not in salida.out
+    assert marcador not in salida.err
+
+
+# ---------------------------------------------------------------------------
 # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- the structural guarantee: ANY
 # exception raised while turning ONE already-listed message's own data into
 # a postable entry is skipped and counted, the cursor still advances past

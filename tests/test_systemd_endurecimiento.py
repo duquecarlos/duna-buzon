@@ -198,6 +198,25 @@ def test_user_sigue_siendo_duna_nunca_root() -> None:
     assert _directiva_unica(seccion, "User") == "duna"
 
 
+def test_timeout_start_sec_permite_una_pasada_de_recuperacion() -> None:
+    """BUZON-TIMER-TIMEOUTSTARTSEC-1 -- closed by BUZON-PASE-LARGO-
+    RECUPERACION-1: the unit must name an EXPLICIT `TimeoutStartSec=`
+    (never rely on systemd's own unrelated default), generously wider than
+    the 10-minute timer interval (`deploy/systemd/duna-buzon.timer`'s own
+    `OnCalendar=*:0/10`), so a backlog pass is not killed mid-recovery."""
+    seccion = _seccion_service(_contenido_unidad())
+    valor = int(_directiva_unica(seccion, "TimeoutStartSec"))
+    assert valor >= 3600, f"TimeoutStartSec={valor} is too short to recover a genuine backlog"
+
+
+def test_no_restart_sigue_ausente_junto_al_nuevo_timeout() -> None:
+    """The unit's own non-overlap guarantee (README.md's "Two passes
+    overlapping" census) depends on there being no `Restart=` directive --
+    `TimeoutStartSec=` must never be paired with one."""
+    seccion = _seccion_service(_contenido_unidad())
+    assert not any(linea.strip().startswith("Restart=") for linea in seccion.splitlines())
+
+
 def test_exec_start_y_environment_file_no_cambiaron() -> None:
     """This slice hardens the sandbox; it must not touch what the unit
     actually runs or which env files it loads."""

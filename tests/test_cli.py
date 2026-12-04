@@ -979,6 +979,38 @@ def test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de
     )
 
 
+def test_sincronizar_pasa_un_progreso_que_imprime_solo_conteos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-PASE-LARGO-RECUPERACION-1 -- `_ejecutar_una_fuente` wires its
+    own `progreso` kwarg into `ejecutar_pasada`, the same way it already
+    wires `punto_de_control` (see the test right above). The FAKE
+    `ejecutar_pasada` here calls it directly with a `Contadores` carrying
+    real numbers, standing in for a provider deep in a large backlog --
+    this proves the printed line names the source and only counts, never
+    anything from a message."""
+    from duna_buzon.sincronizar import Contadores
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    def falso_ejecutar_pasada(**kwargs):  # type: ignore[no-untyped-def]
+        kwargs["progreso"](Contadores(vistos=250, reenviados=240, duplicados=5))
+        from duna_buzon.sincronizar import ResultadoPasada
+
+        return ResultadoPasada(contadores=Contadores(vistos=250, reenviados=240, duplicados=5))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", falso_ejecutar_pasada)
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert "fuente=hotmail-carlos progreso vistos=250 reenviados=240 duplicados=5" in salida.out
+
+
 def test_sincronizar_registra_finalizado_en_y_reintentos_en_estado(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
