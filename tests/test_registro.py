@@ -36,6 +36,22 @@ def test_omitidos_por_error_proveedor_convive_con_reintentos_y_top() -> None:
     )
 
 
+def test_omitidos_por_reglas_con_adjunto_financiero_ausente_cuando_es_cero() -> None:
+    # Every ordinary rule-skip that carried no PDF/XML/ZIP attachment, and
+    # every pass before this field existed, never had anything to report
+    # here -- the line must stay byte-identical to what it always was.
+    linea = linea_resumen(Contadores())
+    assert "omitidos_por_reglas_con_adjunto_financiero" not in linea
+
+
+def test_omitidos_por_reglas_con_adjunto_financiero_aparece_cuando_no_es_cero() -> None:
+    linea = linea_resumen(Contadores(omitidos_por_reglas=3, omitidos_por_reglas_con_adjunto_financiero=2))
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=3 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 omitidos_por_reglas_con_adjunto_financiero=2"
+    )
+
+
 def test_omitidos_por_fecha_proveedor_ausente_cuando_es_cero() -> None:
     linea = linea_resumen(Contadores())
     assert "omitidos_por_fecha_proveedor" not in linea

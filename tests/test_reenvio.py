@@ -466,6 +466,28 @@ def test_un_mensaje_que_no_coincide_se_descarta_sin_llamar_a_finanzas(tmp_path) 
     assert r2.movimientos == [(clave, f"descartados/{_TOKEN}/1.eml")]
 
 
+def test_un_mensaje_con_pdf_que_no_coincide_marca_el_contador_de_riesgo(tmp_path) -> None:
+    mensaje = MIMEMultipart()
+    mensaje["From"] = "alguien@banco-nuevo-sin-configurar.com"
+    mensaje["Subject"] = "tu resumen del mes"
+    mensaje.attach(MIMEText("cuerpo", "plain"))
+    adjunto = MIMEApplication(b"%PDF-1.4 contenido falso", _subtype="pdf")
+    adjunto.add_header("Content-Disposition", "attachment", filename="resumen.pdf")
+    mensaje.attach(adjunto)
+
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: mensaje.as_bytes()})
+    finanzas = _finanzas(lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path)
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=None, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.omitidos_por_reglas == 1
+    assert resultado.contadores.omitidos_por_reglas_con_adjunto_financiero == 1
+    assert r2.movimientos == [(clave, f"descartados/{_TOKEN}/1.eml")]
+
+
 def test_un_error_transitorio_de_finanzas_detiene_la_pasada_y_no_mueve_el_objeto(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
     r2 = FakeR2({clave: _correo_reenvio_automatico()})

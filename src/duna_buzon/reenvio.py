@@ -97,7 +97,7 @@ from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO, CuentaClient, CuentaP
 from duna_buzon.finanzas import FinanzasClient, MetaEntrada, ResultadoEnvio
 from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
 from duna_buzon.r2 import ObjetoR2, R2Client, R2Error
-from duna_buzon.reglas import MensajeCandidato, Reglas, coincide
+from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
 from duna_buzon.sincronizar import Contadores
 from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto
 
@@ -554,6 +554,8 @@ def ejecutar_pasada_reenvio(
             )
             if not coincide(candidato, reglas):
                 contadores.omitidos_por_reglas += 1
+                if parece_financiero_sin_coincidir(candidato):
+                    contadores.omitidos_por_reglas_con_adjunto_financiero += 1
                 cliente_r2.mover_objeto(objeto.clave, _ruta_destino(objeto.clave, _CARPETA_DESCARTADOS))
                 continue
 

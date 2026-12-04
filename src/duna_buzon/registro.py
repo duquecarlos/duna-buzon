@@ -8,7 +8,10 @@ deliberately skipped (BUZON-IMAP-FECHA-DROP-VISIBLE-1), plus -- only when
 it is 1, for Gmail/Graph -- whether that pass's own dedicated mail-silence
 marker call failed (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1), plus -- only when
 nonzero, for a `reenvio` source -- how many messages its own "who may
-post" gate held rather than forward (BUZON-REENVIO-REMITENTE-1) -- never a
+post" gate held rather than forward (BUZON-REENVIO-REMITENTE-1), plus --
+only when nonzero -- how many of this pass's own rule-skips carried a
+PDF/XML/ZIP attachment anyway (`omitidos_por_reglas_con_adjunto_financiero`,
+a subset of `omitidos_por_reglas`, never a second total) -- never a
 sender, a subject, a body, a filename, a token, a cache or a Graph message
 id."""
 
@@ -47,6 +50,15 @@ def linea_resumen(
         f"omitidos_por_413_422={contadores.omitidos_por_413_422}",
         f"adjuntos_descartados={contadores.adjuntos_descartados}",
     ]
+    # A SUBSET of `omitidos_por_reglas` above (`reglas.
+    # parece_financiero_sin_coincidir`), only shown when it actually found
+    # one -- the same "only shown when nonzero" rule every other optional
+    # counter in this function already follows.
+    if contadores.omitidos_por_reglas_con_adjunto_financiero:
+        partes.append(
+            f"omitidos_por_reglas_con_adjunto_financiero="
+            f"{contadores.omitidos_por_reglas_con_adjunto_financiero}"
+        )
     # Same shape as `omitidos_por_error_proveedor` below -- only shown for a
     # `reenvio` source that actually held something (BUZON-REENVIO-
     # REMITENTE-1); every other source's `Contadores.omitidos_por_confirmar`
