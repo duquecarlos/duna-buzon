@@ -306,8 +306,21 @@ def _contenido_fuente_json(fuente: FuenteConfig) -> bytes:
 def guardar_fuente(directorio_datos: str, fuente: FuenteConfig) -> None:
     """Writes `fuente.json` under the same 0700/0600 discipline as every
     other file in the data directory, even though this one file carries no
-    secret -- one uniform permission story is simpler than two."""
+    secret -- one uniform permission story is simpler than two.
+
+    Secures the SOURCE'S OWN directory (`fuentes/<id>/`) before writing, the
+    same way `credencial_imap.entrar`/`auth.entrar`/`cursor.guardar_cursor`
+    already do for theirs -- `cripto.escribir_archivo_sensible`'s own
+    `mkdir(parents=True, exist_ok=True)` creates a brand-new directory at
+    the OS default mode, never 0700, so a source that is only ever written
+    through THIS function (every `origen="cuenta"` source --
+    `cli._pull_fuentes_cuenta` -- which never calls `entrar` and so never
+    gets a `credencial.bin` write to fix the directory after the fact) had
+    its own `fuentes/<id>/` left listable by another host user for as long
+    as that source exists, not only for a short window before the next
+    write (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-D)."""
     ruta = _ruta_fuente_json(directorio_datos, fuente.id)
+    cripto.asegurar_directorio_datos(ruta.parent)
     cripto.escribir_archivo_sensible(ruta, _contenido_fuente_json(fuente))
 
 
