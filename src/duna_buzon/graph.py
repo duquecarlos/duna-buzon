@@ -255,6 +255,17 @@ class MensajeResumen:
     # `"<uidvalidity>:<uid>"` so a later pass can resume by UID instead of
     # re-scanning a whole day of mail.
     cursor_proveedor: str | None = None
+    # BUZON-DEDUPE-SIN-MESSAGE-ID-1 -- `True` only when THIS message carried
+    # no real RFC822 `Message-ID` header, so `internet_message_id` above is
+    # this provider's own row id/UID (never shared across a different
+    # provider reading the same mailbox). `sincronizar.ejecutar_pasada`
+    # reads this flag to replace it, for `id_externo` only, with
+    # `identidad.identidad_de_contenido`'s content-derived hash instead --
+    # the SAME value whichever provider reads this exact message. `False`
+    # (the default, and every caller/test before this slice) means
+    # `internet_message_id` is already the real header and is used
+    # unchanged, exactly as before.
+    es_identidad_de_contenido: bool = False
 
 
 @dataclass(frozen=True)
@@ -350,13 +361,15 @@ def _parsear_fecha(valor: str) -> datetime.datetime:
 
 def _mensaje_resumen_desde_json(fila: dict) -> MensajeResumen:
     remitente_obj = (fila.get("from") or {}).get("emailAddress") or {}
+    message_id_real = fila.get("internetMessageId")
     return MensajeResumen(
         id=fila["id"],
-        internet_message_id=fila.get("internetMessageId") or fila["id"],
+        internet_message_id=message_id_real or fila["id"],
         remitente=remitente_obj.get("address") or "",
         asunto=fila.get("subject"),
         recibido_en=_parsear_fecha(fila["receivedDateTime"]),
         tiene_adjuntos=bool(fila.get("hasAttachments")),
+        es_identidad_de_contenido=not message_id_real,
     )
 
 

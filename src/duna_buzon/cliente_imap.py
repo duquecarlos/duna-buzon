@@ -1171,6 +1171,7 @@ class ClienteImap:
                     recibido_en=recibido_en,
                     tiene_adjuntos=tiene_adjuntos,
                     cursor_proveedor=_formato_cursor_multi(mapa_cursor),
+                    es_identidad_de_contenido=not message_id,
                 )
 
     def _obtener_hojas(self, uid: int) -> list[_ParteHoja]:

@@ -20,16 +20,32 @@ the same way they would hit the exact same real Finanzas.
 Each source's own cursor (`fuentes.directorio_fuente`, one `cursor.json`
 per source id) is independent, so "the second source's cursor still
 advances" is checked on ITS OWN `ResultadoPasada`, never inferred from the
-first source's."""
+first source's.
+
+BUZON-DEDUPE-SIN-MESSAGE-ID-1 extends this file with the one real gap the
+tests above do not cover: a message with NO real RFC822 `Message-ID`
+header at all. Before that slice, each provider's own fallback was its
+own row id/UID (`graph.py`'s own Graph message id, `cliente_imap.py`'s own
+`folder:uidvalidity:uid`), so the SAME physical message posted TWICE
+across this overlap. `graph.py`/`gmail.py`/`cliente_imap.py` now set
+`MensajeResumen.es_identidad_de_contenido` whenever THEIR OWN row carried
+no such header, and `sincronizar.ejecutar_pasada` reads that flag to
+replace `id_externo`, for that message only, with `identidad.identidad_de_
+contenido`'s hash of the From address, the received date/time, the
+Subject and the attachment (name, size) pairs -- a value every provider
+reading the SAME physical message derives identically, never from which
+source or provider read it."""
 
 from __future__ import annotations
 
+import base64
 import datetime
 
 import httpx
 
 from duna_buzon.finanzas import FinanzasClient
 from duna_buzon.graph import GraphClient
+from duna_buzon.identidad import PREFIJO as _PREFIJO_IDENTIDAD_CONTENIDO
 from duna_buzon.reglas import Reglas
 from duna_buzon.sincronizar import ejecutar_pasada
 
@@ -233,21 +249,47 @@ def test_message_id_del_mismo_correo_es_identico_via_graph_e_imap(tmp_path) -> N
     assert mensaje_graph.internet_message_id == mensaje_imap.internet_message_id
 
 
-def test_correo_sin_message_id_header_no_desduplica_entre_fuentes(tmp_path) -> None:
-    """The one gap this slice's own point 3 asks to be named plainly when
-    found: a message with NO real RFC822 `Message-ID` header at all has no
-    shared key to dedupe on -- each provider's own fallback is its own
-    (`graph.py:349`'s own Graph message id, `cliente_imap.py:1167`'s own
-    `folder:uidvalidity:uid`), so the SAME physical message genuinely posts
-    TWICE across this overlap. Named as a follow-up below, not fixed here:
-    every real bank/employer notification this connector's own rules match
-    today carries a `Message-ID` header (set by the sender's own mail
-    server) -- this gap needs a message with none at all, which is not the
-    common case point 2 asked to prove."""
-    cliente_finanzas, posteados, vistos = _finanzas_dedupe_real(tmp_path)
+def _transporte_graph_sin_message_id(
+    *,
+    id_mensaje: str,
+    remitente: str,
+    asunto: str,
+    recibido_en: str,
+    adjuntos: list[tuple[str, bytes]],
+) -> httpx.MockTransport:
+    """Mirrors `test_sincronizar._transporte_graph`, except the list row
+    carries NO `internetMessageId` field at all -- the real shape Graph
+    returns for a message that arrived with no RFC822 `Message-ID` header,
+    exactly the case `graph.py`'s own `es_identidad_de_contenido` flag
+    exists to catch. `adjuntos` (name, content) pairs are served the same
+    way `test_sincronizar._transporte_graph` already does, so a matched
+    message's attachment bytes are fetched and posted exactly like any
+    other."""
 
-    def handler_graph(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            indice = int(segmentos[-1].rsplit("-", 1)[-1])
+            _, contenido = adjuntos[indice]
+            return httpx.Response(
+                200, json={"contentBytes": base64.b64encode(contenido).decode("ascii")}
+            )
+        if segmentos[-1] == "attachments":
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {
+                            "id": f"{id_mensaje}-{i}",
+                            "name": nombre,
+                            "size": len(contenido),
+                            "isInline": False,
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                        }
+                        for i, (nombre, contenido) in enumerate(adjuntos)
+                    ]
+                },
+            )
         if segmentos[-1] != "messages":
             return httpx.Response(200, json={"body": {"content": "<p>factura</p>"}})
         return httpx.Response(
@@ -255,17 +297,112 @@ def test_correo_sin_message_id_header_no_desduplica_entre_fuentes(tmp_path) -> N
             json={
                 "value": [
                     {
-                        "id": "graph-id-sin-message-id",
-                        "from": {"emailAddress": {"address": _REMITENTE}},
-                        "subject": _ASUNTO,
-                        "receivedDateTime": "2026-03-01T10:00:00Z",
-                        "hasAttachments": False,
+                        "id": id_mensaje,
+                        "from": {"emailAddress": {"address": remitente}},
+                        "subject": asunto,
+                        "receivedDateTime": recibido_en,
+                        "hasAttachments": bool(adjuntos),
                     }
                 ]
             },
         )
 
-    cliente_graph = GraphClient("token-cuenta", transport=httpx.MockTransport(handler_graph))
+    return httpx.MockTransport(handler)
+
+
+def _mensaje_imap_sin_message_id(
+    uid: int, *, adjuntos: list[tuple[str, bytes]] | None = None
+) -> _MensajeFalso:
+    headers = f"From: {_REMITENTE}\r\nSubject: {_ASUNTO}\r\n\r\n".encode("utf-8")
+    partes = [_ParteFalsa("TEXT", "PLAIN", b"ver adjunto", parametros={"CHARSET": "utf-8"})]
+    for nombre, contenido in adjuntos or []:
+        partes.append(
+            _ParteFalsa(
+                "APPLICATION",
+                "PDF",
+                contenido,
+                parametros={"NAME": nombre},
+                disposicion=("ATTACHMENT", {"FILENAME": nombre}),
+                codificacion="BASE64",
+            )
+        )
+    return _MensajeFalso(
+        uid=uid, internaldate="01-Mar-2026 10:00:00 +0000", headers=headers, partes=partes
+    )
+
+
+def test_correo_sin_message_id_header_ahora_desduplica_entre_fuentes_por_contenido(
+    tmp_path,
+) -> None:
+    """BUZON-DEDUPE-SIN-MESSAGE-ID-1's own fix: a message with NO real
+    RFC822 `Message-ID` header at all used to post TWICE across this
+    overlap, since each provider's own fallback was its own row id/UID
+    (`graph-id-sin-message-id` here vs. IMAP's own `uidvalidity:uid`). Now
+    both sides derive the SAME `identidad.identidad_de_contenido` hash from
+    the From address, received date/time and Subject they both see
+    identically, so Finanzas' own `id_externo` dedupe catches it exactly
+    like the real-`Message-ID` tests above."""
+    cliente_finanzas, posteados, vistos = _finanzas_dedupe_real(tmp_path)
+
+    cliente_graph = GraphClient(
+        "token-cuenta",
+        transport=_transporte_graph_sin_message_id(
+            id_mensaje="graph-id-sin-message-id",
+            remitente=_REMITENTE,
+            asunto=_ASUNTO,
+            recibido_en="2026-03-01T10:00:00Z",
+            adjuntos=[],
+        ),
+    )
+    resultado_graph = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_graph.cerrar()
+    assert resultado_graph.contadores.reenviados == 1
+    assert resultado_graph.contadores.duplicados == 0
+
+    with _ServidorImapFalso([_mensaje_imap_sin_message_id(1)]) as servidor:
+        cliente_imap = _cliente(servidor)
+        resultado_imap = ejecutar_pasada(
+            proveedor=cliente_imap,
+            cliente_finanzas=cliente_finanzas,
+            reglas=_reglas(),
+            cursor_inicial=_CURSOR_INICIAL,
+        )
+        cliente_imap.cerrar()
+
+    # The fix: the SAME content-derived id_externo on both sides -- posted
+    # once, Finanzas stores one entry, the second source gets its own
+    # cursor advanced on a duplicate, never stuck re-reading it.
+    assert posteados[0] == posteados[1]
+    assert posteados[0].startswith(_PREFIJO_IDENTIDAD_CONTENIDO)
+    assert len(vistos) == 1
+    assert resultado_imap.contadores.reenviados == 0
+    assert resultado_imap.contadores.duplicados == 1
+    assert resultado_imap.debe_persistir_cursor
+    assert resultado_imap.cursor_final == datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+
+
+def test_correo_sin_message_id_con_mismo_adjunto_tambien_desduplica(tmp_path) -> None:
+    """The same fix, now with a real attachment on both sides -- proves
+    the hash's attachment (name, size) ingredient does not itself stand in
+    the way of deduping the SAME real message: identical name and bytes on
+    both sides still fold to the SAME hash."""
+    cliente_finanzas, posteados, vistos = _finanzas_dedupe_real(tmp_path)
+
+    cliente_graph = GraphClient(
+        "token-cuenta",
+        transport=_transporte_graph_sin_message_id(
+            id_mensaje="graph-id-sin-message-id-adj",
+            remitente=_REMITENTE,
+            asunto=_ASUNTO,
+            recibido_en="2026-03-01T10:00:00Z",
+            adjuntos=[(_NOMBRE_ADJUNTO, _CONTENIDO_ADJUNTO)],
+        ),
+    )
     resultado_graph = ejecutar_pasada(
         proveedor=cliente_graph,
         cliente_finanzas=cliente_finanzas,
@@ -275,12 +412,53 @@ def test_correo_sin_message_id_header_no_desduplica_entre_fuentes(tmp_path) -> N
     cliente_graph.cerrar()
     assert resultado_graph.contadores.reenviados == 1
 
-    headers_sin_message_id = f"From: {_REMITENTE}\r\nSubject: {_ASUNTO}\r\n\r\n".encode("utf-8")
-    mensaje_imap = _MensajeFalso(
-        uid=1,
-        internaldate="01-Mar-2026 10:00:00 +0000",
-        headers=headers_sin_message_id,
-        partes=[_ParteFalsa("TEXT", "PLAIN", b"ver adjunto", parametros={"CHARSET": "utf-8"})],
+    mensaje_imap = _mensaje_imap_sin_message_id(1, adjuntos=[(_NOMBRE_ADJUNTO, _CONTENIDO_ADJUNTO)])
+    with _ServidorImapFalso([mensaje_imap]) as servidor:
+        cliente_imap = _cliente(servidor)
+        resultado_imap = ejecutar_pasada(
+            proveedor=cliente_imap,
+            cliente_finanzas=cliente_finanzas,
+            reglas=_reglas(),
+            cursor_inicial=_CURSOR_INICIAL,
+        )
+        cliente_imap.cerrar()
+
+    assert posteados[0] == posteados[1]
+    assert len(vistos) == 1
+    assert resultado_imap.contadores.reenviados == 0
+    assert resultado_imap.contadores.duplicados == 1
+
+
+def test_correo_sin_message_id_con_adjunto_distinto_no_desduplica(tmp_path) -> None:
+    """The guard against a FALSE dedupe: two genuinely different
+    header-less messages that happen to share the same From, received
+    date/time and Subject (plausible for a daily digest, or two charges
+    the same minute) but carry a DIFFERENT attachment must NOT collapse
+    into one -- proving the attachment (name, size) pair is actually part
+    of the hash, not decoration."""
+    cliente_finanzas, posteados, vistos = _finanzas_dedupe_real(tmp_path)
+
+    cliente_graph = GraphClient(
+        "token-cuenta",
+        transport=_transporte_graph_sin_message_id(
+            id_mensaje="graph-id-sin-message-id-a",
+            remitente=_REMITENTE,
+            asunto=_ASUNTO,
+            recibido_en="2026-03-01T10:00:00Z",
+            adjuntos=[(_NOMBRE_ADJUNTO, _CONTENIDO_ADJUNTO)],
+        ),
+    )
+    resultado_graph = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_graph.cerrar()
+    assert resultado_graph.contadores.reenviados == 1
+
+    mensaje_imap = _mensaje_imap_sin_message_id(
+        1, adjuntos=[("otra-factura.pdf", b"%PDF-1.4 contenido completamente distinto")]
     )
     with _ServidorImapFalso([mensaje_imap]) as servidor:
         cliente_imap = _cliente(servidor)
@@ -292,10 +470,8 @@ def test_correo_sin_message_id_header_no_desduplica_entre_fuentes(tmp_path) -> N
         )
         cliente_imap.cerrar()
 
-    # The real finding: TWO different id_externo values for the SAME
-    # physical message -- posted twice, never deduped, because neither
-    # provider had a real Message-ID to fall back on.
+    # Two genuinely different messages -- two real posts, never deduped.
+    assert posteados[0] != posteados[1]
+    assert len(vistos) == 2
     assert resultado_imap.contadores.reenviados == 1
     assert resultado_imap.contadores.duplicados == 0
-    assert len(vistos) == 2
-    assert posteados[0] != posteados[1]
