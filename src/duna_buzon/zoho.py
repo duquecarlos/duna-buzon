@@ -107,6 +107,21 @@ A 401 from any call maps to `ZohoAutenticacionError`, which stops the
 pass exactly like `GmailAutenticacionError`/`GraphAutenticacionError` --
 the existing reconnect path (`BUZON-ALERTA-AUTH-1`) already reacts to any
 `ProveedorAutenticacionError`, with no new wiring needed here.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J: `_get` now retries a transport
+failure or one of `_CODIGOS_REINTENTABLES` (429/500/502/503/504, imported
+from `graph.py`) at most twice, with the same backoff
+(`_ESPERAS_BASE_SEGUNDOS`) and the same `Retry-After` honouring
+(`_espera_retry_after`), mirroring `GraphClient._get`/`GmailClient._get`
+exactly. Before this slice, ANY non-200/401 HTTP status -- a 429 throttle
+included -- raised `ZohoErrorTransitorio` on the very first attempt, ending
+the whole pass. This retries at the HTTP level only, in `_get`, before
+Zoho's own envelope `status.code` is ever parsed (`_exigir_ok`) -- a 429
+never carries Zoho's success envelope, so there is nothing to parse on a
+retriable response anyway. `self.reintentos_usados` counts retries the same
+way `GraphClient`'s/`GmailClient`'s own counter already does, read by
+`cli.py` through the same `getattr(..., 0)` fallback -- no `cli.py` change
+needed.
 """
 
 from __future__ import annotations
@@ -114,13 +129,23 @@ from __future__ import annotations
 import datetime
 import email.utils
 import html
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import httpx
 
 from duna_buzon import temporizadores
-from duna_buzon.graph import AdjuntoDescargado, AdjuntoMetadata, MensajeCompleto, MensajeResumen
+from duna_buzon.graph import (
+    AdjuntoDescargado,
+    AdjuntoMetadata,
+    MensajeCompleto,
+    MensajeResumen,
+    _CODIGOS_REINTENTABLES,
+    _ESPERAS_BASE_SEGUNDOS,
+    _REINTENTOS_MAXIMOS,
+    _espera_retry_after,
+)
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 
 _PREFIJO_SERVIDOR_CUENTAS = "accounts.zoho."
@@ -260,7 +285,12 @@ def _mensaje_resumen_desde_fila(fila: dict) -> MensajeResumen:
 
 class ZohoMailClient:
     def __init__(
-        self, token: str, *, servidor_cuentas: str, transport: httpx.BaseTransport | None = None
+        self,
+        token: str,
+        *,
+        servidor_cuentas: str,
+        transport: httpx.BaseTransport | None = None,
+        dormir: Callable[[float], None] = time.sleep,
     ) -> None:
         self._cliente = httpx.Client(
             base_url=_host_correo_desde_servidor_cuentas(servidor_cuentas),
@@ -268,6 +298,13 @@ class ZohoMailClient:
             headers={"Authorization": f"Zoho-oauthtoken {token}"},
             timeout=temporizadores.TIMEOUT_HTTPX,
         )
+        self._dormir = dormir
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J -- total retries this
+        # client has performed across every call so far this pass, for
+        # `estado.json` the same way `GraphClient.reintentos_usados`/
+        # `GmailClient.reintentos_usados` already is (`cli.py`'s own
+        # `getattr(proveedor, ..., 0)`).
+        self.reintentos_usados = 0
         self._account_id: str | None = None
         # `messageId` -> `folderId`, learned from `listar_mensajes`'s own
         # listing -- `listar_adjuntos_metadata`/`obtener_mensaje_completo`
@@ -288,10 +325,36 @@ class ZohoMailClient:
     def _get(
         self, url: str, *, paso: str, params: dict[str, Any] | None = None
     ) -> httpx.Response:
-        try:
-            return self._cliente.get(url, params=params)
-        except httpx.TransportError as exc:
-            raise ZohoErrorTransitorio(paso, clase_excepcion=type(exc).__name__) from exc
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J -- mirrors
+        # `GraphClient._get`/`GmailClient._get` exactly: a transport failure
+        # or one of `_CODIGOS_REINTENTABLES` (429/500/502/503/504) is
+        # retried, in-pass, at most `_REINTENTOS_MAXIMOS` times, honouring
+        # the response's own `Retry-After` when present. Every other status
+        # (401, every other 4xx -- including a 4xx Zoho's own JSON envelope
+        # would otherwise carry, checked only once `_exigir_ok` parses it)
+        # still fails on the first attempt.
+        intento = 0
+        while True:
+            try:
+                respuesta = self._cliente.get(url, params=params)
+            except httpx.TransportError as exc:
+                if intento >= _REINTENTOS_MAXIMOS:
+                    raise ZohoErrorTransitorio(paso, clase_excepcion=type(exc).__name__) from exc
+                self._dormir(_ESPERAS_BASE_SEGUNDOS[intento])
+                self.reintentos_usados += 1
+                intento += 1
+                continue
+
+            if respuesta.status_code in _CODIGOS_REINTENTABLES and intento < _REINTENTOS_MAXIMOS:
+                espera = _espera_retry_after(respuesta)
+                if espera is None:
+                    espera = _ESPERAS_BASE_SEGUNDOS[intento]
+                self._dormir(espera)
+                self.reintentos_usados += 1
+                intento += 1
+                continue
+
+            return respuesta
 
     @staticmethod
     def _exigir_http_ok(respuesta: httpx.Response, *, paso: str) -> None:

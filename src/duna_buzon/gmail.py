@@ -63,6 +63,22 @@ since this provider has no folder concept at all. Its own failure never
 stops the pass, counted in `self.marca_buzon_fallo` for one count-only
 log line.
 
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J: `_get` now retries a transport
+failure or one of `_CODIGOS_REINTENTABLES` (429/500/502/503/504, imported
+from `graph.py` -- the exact set `GraphClient` already treats as transient)
+at most twice, with the same backoff (`_ESPERAS_BASE_SEGUNDOS`, 1s then 4s)
+and the same `Retry-After` honouring (`_espera_retry_after`), mirroring
+`GraphClient._get` exactly. Before this slice, ANY non-200/401 status --
+including a `userRateLimitExceeded` 429 or a `403` quota error, both of
+which Gmail's own API docs name as the retriable class -- raised
+`GmailErrorTransitorio` on the very first attempt, ending the whole pass for
+a single transient throttle that Graph's own in-pass retry might have ridden
+out. `self.reintentos_usados` counts retries the same way `GraphClient`'s
+own counter already does, read by `cli.py` through the same `getattr(...,
+0)` fallback -- no `cli.py` change needed. 401 and every other 4xx are still
+never retried: those are either a real auth failure or a defect this
+connector should stop on immediately, not paper over.
+
 BUZON-GMAIL-ADJUNTO-SIN-ID-1: the Gmail API's own `MessagePartBody`
 contract (`users.messages.get`, `format=full`) states it plainly --
 `attachmentId` is present ONLY when the content must be fetched
@@ -98,14 +114,24 @@ import datetime
 import email.errors
 import email.header
 import email.utils
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from duna_buzon import temporizadores
-from duna_buzon.graph import AdjuntoDescargado, AdjuntoMetadata, MensajeCompleto, MensajeResumen
+from duna_buzon.graph import (
+    AdjuntoDescargado,
+    AdjuntoMetadata,
+    MensajeCompleto,
+    MensajeResumen,
+    _CODIGOS_REINTENTABLES,
+    _ESPERAS_BASE_SEGUNDOS,
+    _REINTENTOS_MAXIMOS,
+    _espera_retry_after,
+)
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
@@ -306,13 +332,25 @@ def _mensaje_resumen_desde_json(mensaje_json: dict, hojas: Sequence[_ParteGmail]
 
 
 class GmailClient:
-    def __init__(self, token: str, *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        token: str,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        dormir: Callable[[float], None] = time.sleep,
+    ) -> None:
         self._cliente = httpx.Client(
             base_url=URL_BASE,
             transport=transport,
             headers={"Authorization": f"Bearer {token}"},
             timeout=temporizadores.TIMEOUT_HTTPX,
         )
+        self._dormir = dormir
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J -- total retries this
+        # client has performed across every call so far this pass, for
+        # `estado.json` the same way `GraphClient.reintentos_usados`
+        # already is (`cli.py`'s own `getattr(proveedor, ..., 0)`).
+        self.reintentos_usados = 0
         # Only ever holds the message `listar_mensajes` is CURRENTLY
         # yielding (plus, briefly, the next one it is about to fetch) --
         # `listar_mensajes` itself evicts each entry the moment it moves on
@@ -350,10 +388,34 @@ class GmailClient:
     def _get(
         self, url: str, *, paso: str, params: dict[str, Any] | None = None
     ) -> httpx.Response:
-        try:
-            return self._cliente.get(url, params=params)
-        except httpx.TransportError as exc:
-            raise GmailErrorTransitorio(paso, clase_excepcion=type(exc).__name__) from exc
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J -- mirrors
+        # `GraphClient._get` exactly: a transport failure or one of
+        # `_CODIGOS_REINTENTABLES` (429/500/502/503/504) is retried, in-pass,
+        # at most `_REINTENTOS_MAXIMOS` times, honouring the response's own
+        # `Retry-After` when present. Every other status (401, every other
+        # 4xx) still fails on the first attempt.
+        intento = 0
+        while True:
+            try:
+                respuesta = self._cliente.get(url, params=params)
+            except httpx.TransportError as exc:
+                if intento >= _REINTENTOS_MAXIMOS:
+                    raise GmailErrorTransitorio(paso, clase_excepcion=type(exc).__name__) from exc
+                self._dormir(_ESPERAS_BASE_SEGUNDOS[intento])
+                self.reintentos_usados += 1
+                intento += 1
+                continue
+
+            if respuesta.status_code in _CODIGOS_REINTENTABLES and intento < _REINTENTOS_MAXIMOS:
+                espera = _espera_retry_after(respuesta)
+                if espera is None:
+                    espera = _ESPERAS_BASE_SEGUNDOS[intento]
+                self._dormir(espera)
+                self.reintentos_usados += 1
+                intento += 1
+                continue
+
+            return respuesta
 
     @staticmethod
     def _exigir_ok(respuesta: httpx.Response, *, paso: str) -> None:

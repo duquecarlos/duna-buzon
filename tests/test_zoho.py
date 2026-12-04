@@ -544,6 +544,123 @@ def test_error_de_transporte_lanza_error_transitorio_con_la_clase() -> None:
 
 
 # ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J -- retrying the transient class
+# (a transport failure, or 429/500/502/503/504) in-pass, mirroring
+# `GraphClient._get`/`GmailClient._get` exactly.
+# ---------------------------------------------------------------------------
+
+
+def test_transporte_se_reintenta_y_despues_tiene_exito() -> None:
+    llamadas = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llamadas
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        llamadas += 1
+        if llamadas == 1:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, json=_envoltura([]))
+
+    dormidas: list[float] = []
+    cliente = ZohoMailClient(
+        "token-falso",
+        servidor_cuentas="https://accounts.zoho.eu",
+        transport=httpx.MockTransport(handler),
+        dormir=dormidas.append,
+    )
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert mensajes == []
+    assert llamadas == 2
+    assert dormidas == [1.0]
+    assert cliente.reintentos_usados == 1
+
+
+def test_429_respeta_retry_after_acotado_a_30s() -> None:
+    llamadas = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llamadas
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        llamadas += 1
+        if llamadas == 1:
+            return httpx.Response(429, headers={"Retry-After": "90"})
+        return httpx.Response(200, json=_envoltura([]))
+
+    dormidas: list[float] = []
+    cliente = ZohoMailClient(
+        "token-falso",
+        servidor_cuentas="https://accounts.zoho.eu",
+        transport=httpx.MockTransport(handler),
+        dormir=dormidas.append,
+    )
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert llamadas == 2
+    # The server asked for 90s; this client never waits more than 30.
+    assert dormidas == [30.0]
+    assert cliente.reintentos_usados == 1
+
+
+def test_503_sin_retry_after_usa_el_backoff_por_defecto() -> None:
+    llamadas = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llamadas
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        llamadas += 1
+        if llamadas == 1:
+            return httpx.Response(503, text="no disponible")
+        return httpx.Response(200, json=_envoltura([]))
+
+    dormidas: list[float] = []
+    cliente = ZohoMailClient(
+        "token-falso",
+        servidor_cuentas="https://accounts.zoho.eu",
+        transport=httpx.MockTransport(handler),
+        dormir=dormidas.append,
+    )
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert llamadas == 2
+    assert dormidas == [1.0]
+
+
+def test_transporte_persistente_x3_agota_los_reintentos_y_lanza() -> None:
+    llamadas = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llamadas
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        llamadas += 1
+        raise httpx.ReadTimeout("timeout")
+
+    dormidas: list[float] = []
+    cliente = ZohoMailClient(
+        "token-falso",
+        servidor_cuentas="https://accounts.zoho.eu",
+        transport=httpx.MockTransport(handler),
+        dormir=dormidas.append,
+    )
+    with pytest.raises(ZohoErrorTransitorio) as excinfo:
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    # The original attempt plus the two allowed retries -- never a fourth.
+    assert llamadas == 3
+    assert dormidas == [1.0, 4.0]
+    assert cliente.reintentos_usados == 2
+    assert excinfo.value.motivo == "zoho listar error=ReadTimeout"
+
+
+# ---------------------------------------------------------------------------
 # Attachments
 # ---------------------------------------------------------------------------
 
