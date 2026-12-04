@@ -310,6 +310,15 @@ class GmailClient:
             headers={"Authorization": f"Bearer {token}"},
             timeout=temporizadores.TIMEOUT_HTTPX,
         )
+        # Only ever holds the message `listar_mensajes` is CURRENTLY
+        # yielding (plus, briefly, the next one it is about to fetch) --
+        # `listar_mensajes` itself evicts each entry the moment it moves on
+        # to the next message (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B).
+        # Never a cache of the whole pass: this message's own `format=full`
+        # body can carry an embedded attachment's full bytes (BUZON-GMAIL-
+        # ADJUNTO-SIN-ID-1), and a first sync of a mailbox with thousands of
+        # messages holding every one of them in memory at once, for the
+        # whole pass, is exactly the unbounded growth this bounds away.
         self._cache: dict[str, tuple[dict, list[_ParteGmail]]] = {}
         # Public, read the same way `ClienteImap.omitidos_por_error_
         # proveedor` already is (`cli.py`'s own `getattr(proveedor, ...,
@@ -399,8 +408,9 @@ class GmailClient:
             self._exigir_ok(respuesta, paso="listar")
             cuerpo = respuesta.json()
             for fila in cuerpo.get("messages") or []:
+                id_mensaje = fila["id"]
                 try:
-                    mensaje_json, hojas = self._mensaje_completo_crudo(fila["id"])
+                    mensaje_json, hojas = self._mensaje_completo_crudo(id_mensaje)
                     resumen = _mensaje_resumen_desde_json(mensaje_json, hojas)
                 except _ERRORES_DE_CONTENIDO_AISLABLES:
                     # This ONE message's own fetch, or its own content,
@@ -418,13 +428,32 @@ class GmailClient:
                     # unlearned date -- see `sincronizar.py`), so it is
                     # retried, and re-skipped if still broken, harmlessly.
                     self.omitidos_por_error_proveedor += 1
+                    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B -- a message
+                    # whose RESUMEN parse failed (not its fetch) still left
+                    # an entry in `_mensaje_completo_crudo`'s own cache;
+                    # evict it the same way every other exit from this loop
+                    # does, below, or it would never be freed at all.
+                    self._cache.pop(id_mensaje, None)
                     continue
                 if resumen.recibido_en < desde_utc:
                     # Only the day-granularity `after:` fallback can ever
                     # return something earlier than `desde` -- filtered out
                     # exactly, never skipped a day early.
+                    self._cache.pop(id_mensaje, None)
                     continue
                 yield resumen
+                # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B -- `sincronizar.
+                # ejecutar_pasada`'s own per-message loop always finishes
+                # every use of THIS message (rule check, `listar_adjuntos_
+                # metadata`, `obtener_mensaje_completo`, the Finanzas POST)
+                # before asking this generator for the next one, so by the
+                # time control returns here the cached full `format=full`
+                # body -- and any attachment bytes Gmail embedded in it,
+                # per BUZON-GMAIL-ADJUNTO-SIN-ID-1 -- is never read again.
+                # Without this, a first sync of a mailbox with thousands of
+                # messages would hold every one of them in memory for the
+                # WHOLE pass, never freed until the pass ends.
+                self._cache.pop(id_mensaje, None)
             siguiente = cuerpo.get("nextPageToken")
             if not siguiente:
                 return
