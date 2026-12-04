@@ -218,6 +218,52 @@ def test_sin_message_id_usa_la_clave_del_objeto_como_id_externo() -> None:
     assert origen.id_externo == "pendientes/x/unico.eml"
 
 
+def test_fecha_de_encabezado_futura_mas_alla_del_margen_se_descarta_por_la_de_la_clave() -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-U -- a sender's own `Date`
+    header claiming this message was received YEARS after Cloudflare's own
+    trusted clock already saw it forwarded and stored (the key's own
+    timestamp) is provably wrong, not merely implausible, and must never
+    reach Finanzas as `recibido_en` -- the trusted key timestamp wins
+    instead."""
+    mensaje = MIMEText("Se realizo un cargo de $100.", "plain")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Wed, 01 Jan 2099 00:00:00 +0000"
+    origen = extraer_origen(
+        mensaje.as_bytes(), clave_objeto="pendientes/x/20261201T100500123Z-abc.eml"
+    )
+    assert origen.recibido_en == datetime.datetime(2026, 12, 1, 10, 5, 0, 123000, tzinfo=datetime.UTC)
+
+
+def test_fecha_de_encabezado_con_pequeno_desfase_de_reloj_se_mantiene() -> None:
+    """Ordinary clock skew between a sender's server and Cloudflare's own
+    (minutes, not years) must never trip the guard above -- the `Date`
+    header still wins, exactly as before this slice."""
+    mensaje = MIMEText("Se realizo un cargo de $100.", "plain")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Tue, 01 Dec 2026 10:08:00 +0000"
+    origen = extraer_origen(
+        mensaje.as_bytes(), clave_objeto="pendientes/x/20261201T100500000Z-abc.eml"
+    )
+    assert origen.recibido_en == datetime.datetime(2026, 12, 1, 10, 8, 0, tzinfo=datetime.UTC)
+
+
+def test_fecha_de_encabezado_futura_sin_clave_con_marca_confiable_se_mantiene() -> None:
+    """With no trusted key timestamp to check against (`_fecha_desde_clave`
+    returns `None` for a key that does not carry one -- every test above
+    this one in this file uses such a key), the guard has nothing to
+    compare against and leaves the `Date` header exactly as it was before
+    this slice: this residual gap is named as an open follow-up, not
+    guessed at here."""
+    mensaje = MIMEText("Se realizo un cargo de $100.", "plain")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Wed, 01 Jan 2099 00:00:00 +0000"
+    origen = extraer_origen(mensaje.as_bytes(), clave_objeto="pendientes/x/sin-marca.eml")
+    assert origen.recibido_en == datetime.datetime(2099, 1, 1, tzinfo=datetime.UTC)
+
+
 def test_charset_de_cuerpo_desconocido_no_bloquea_la_extraccion() -> None:
     """A `Content-Type` `charset` parameter that is not a codec Python
     recognises (a typo, or a name this client has simply never seen) must
