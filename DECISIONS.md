@@ -7623,3 +7623,167 @@ Carlos, through Main, delegated this merge-only finish under `ORCH-CARLOS-DELEGA
 Unchanged from `BUZON-CLI-PER-SOURCE-CATCHALL-1`'s own list above (1-7) -- this slice touched only
 `deploy/host/README.md`, `deploy/host/duna-deploy-buzon`, and `tests/test_host_deploy_entry_script.py`,
 none of which bear on any of them.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A -- a source stuck on a permanent Finanzas rejection becomes visible too (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: keep every queue moving, let nothing get caught, put work in
+every queue (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec asked for a FRESH census, from
+the person's own side -- Carlos reads his bank movements in Finanzas because Buzon posted them -- of every
+path that could make a real bank email silently NOT reach Finanzas, or reach it twice: the cursor and its
+edge cases, dedupe keys across sources, rule filters dropping a real movement, and retries after a Finanzas
+4xx/5xx. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (needs a live forward) and every cross-repo follow-up were
+explicitly excluded.
+
+### Census -- every named path, and what the person would see
+
+| Path | Measured | What the person would see |
+|---|---|---|
+| Same-second timestamps (two messages in the same second) | `_avanzar` takes `max(cursor_final, mensaje.recibido_en)`; `cursor.SOLAPE` re-reads an overlap window on every pass; Finanzas dedupes by `id_externo` (200 vs 201) | Neither message is lost -- at worst one is re-sent and Finanzas answers `duplicated`, never a second entry |
+| A message edited or moved between folders (IMAP) | A move into a different included folder gives it a NEW UID in that folder's own watermark space, so it can be "seen" again there, but `id_externo` (the RFC822 Message-ID) is unchanged, so Finanzas answers `duplicated`, not a new entry | No duplicate in Finanzas; at worst a harmless re-scan, same category `BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1` already closed for the watermark itself |
+| A token refresh failing mid-pass | Raises `ProveedorAutenticacionError`, caught by `ejecutar_pasada`'s own outer `try`; `debe_persistir_cursor` is `False` for an auth stop, so nothing already-read-but-unsent is lost | The pass stops cleanly, the SAME messages are retried next pass with a fresh token; already covered by the existing auth alert |
+| Dedupe keys across sources (the same email via Hotmail AND a `reenvio` forward) | `graph.py`/`gmail.py`/`cliente_imap.py`/`zoho.py` all use the message's own RFC822 Message-ID as `id_externo`; `reenvio.extraer_origen` uses the SAME header off the nested `message/rfc822` part when the forwarding client attached the original as a MIME attachment (`_mensaje_anidado`) -- in that shape the two paths produce the IDENTICAL `id_externo` and Finanzas dedupes correctly. An "inline" forward with no nested MIME (a client that just quotes the original in the body) has no original Message-ID to recover at all, so `extraer_origen` falls back to the forward's OWN new Message-ID (or `clave_objeto`) -- a value the direct copy would never also produce | For the common "forward as attachment" shape: no duplicate, confirmed by construction. For an inline-quoted forward that ALSO reaches a directly-connected mailbox: a genuine double entry in Finanzas -- but `reenvio` exists specifically for senders that do NOT support an OAuth-connected mailbox at all, so this needs Carlos (or a mail rule) to deliberately forward a message that is ALSO separately connected -- an operator-setup risk, not a connector defect fixable without inventing a new dedupe key Finanzas does not use; documented here, not built (see follow-up 1) |
+| Rule filters dropping a real movement | `reglas._remitente_coincide`/`_palabra_coincide` already normalize case and accents and match subdomains correctly (own module docstring, already tested extensively); every provider's own `remitente` is extracted with `email.utils.parseaddr`/Graph's own structured `emailAddress.address`, never a raw "Display Name <addr>" string the domain-match could misparse -- verified against `graph.py:322`, `cliente_imap.py:632`, `gmail.py:289`, `zoho.py:245` | No defect found |
+| **Retries after a Finanzas 4xx/5xx -- the real finding** | A `"rechazo_permanente"` response (400/403/404/405, `BUZON-MOTIVO-DE-PARADA-1`) stops the WHOLE pass with the cursor left UNMOVED, by design (`ResultadoPasada.debe_persistir_cursor`) -- the next pass retries the EXACT SAME message, and gets rejected again, forever, blocking every message queued behind it. `reenvio.ejecutar_pasada_reenvio` does the same for its own per-object loop (also treating Finanzas `"unauthorized"` this way, since a `reenvio` source has no credential to re-authenticate). This is a DELIBERATE, already-proven design (`BUZON-GRAPH-ADJUNTOS-1`'s own story: a connector bug 400'd on every message, and stopping -- rather than silently skipping -- is exactly what let Carlos notice and fix it) | **The gap**: this never reached `alertas --json` (what Main's own hub check relays to Carlos's desk) or the Cuenta heartbeat, because it looks like neither an auth failure (checked first in `_ejecutar_una_fuente`, and clears on ANY non-transient stop including this one) nor a quiet mailbox (the source keeps "seeing" the one stuck message every pass, so `ultimo_visto_en` keeps moving and the silence alert never fires). Before this slice, a source wedged this way read as perfectly healthy on every automated surface -- visible only in the raw journal's `parada: finanzas enviar http=...` line, read by hand |
+
+### What changed
+
+`historial.RegistroPasada` gains `rechazo_permanente: bool = False` (historial.py), persisted directly by
+`cli.py`'s `_agregar_historial` from `ResultadoPasada.detenida_por_rechazo_permanente` /
+`ResultadoPasadaReenvio.detenida_por_rechazo_permanente` -- the SAME "persist the fact at the one place
+that knows" convention `leyo_buzon` (`BUZON-ESTADO-REAL-2`) already set, never inferred later from
+`errors`' own text. A line written before this field existed simply never had the condition tracked, so
+`False` is the correct, non-fabricated default, not a guess -- unlike `leyo_buzon`, no tri-state is needed.
+
+A new `cli._entrada_rechazo_permanente(config, fuente)` reads this source's own MOST RECENT retained
+`historial.jsonl` entry and returns a `{"fuente", "tipo": "rechazo_permanente", "desde", "remedio"}` dict
+when it is flagged, `None` otherwise -- shared by `comando_estado` (a new `ALERTA rechazo permanente`
+line, checked after the auth alert and before the silence check, since a stuck source is never merely
+"quiet") and `comando_alertas` (a new `"tipo": "rechazo_permanente"` entry in the JSON list, same
+priority). Deliberately NO time threshold, unlike the auth or silence alert: a permanent rejection is
+already final the moment it happens -- the cursor (or object) never advances past it on its own, so the
+very first occurrence already means every later message or object is blocked, not merely at risk of
+becoming so.
+
+`_estado_wire_para` gains one more `elif`, checked after the existing `reingreso_requerido` checks and
+before the existing `PREFIJO_ERROR_INESPERADO` one (the two never both fire: `leyo_buzon` is `True` for a
+rechazo-permanente-stopped pass): a source whose most recent retained pass carries `rechazo_permanente`
+reports `alerta="error"` on the Cuenta heartbeat -- the contract's OTHER already-agreed `AlertaEstadoWire`
+member (`cuenta.py:92`), the SAME value `BUZON-CLI-PER-SOURCE-CATCHALL-1` already sends for a different
+condition, never a new wire member or a new field.
+
+`README.md` gains a new section ("A source stuck on a permanent Finanzas rejection becomes visible too")
+between the auth-alert and silence-alert sections, and the `alertas` command's own bullet names the new
+`"tipo"` value. No change to `Contadores`, to any wire field's shape, to `cli.py`'s per-source loop
+boundary, or to Finanzas' own contract.
+
+### Tests
+
+`tests/test_historial.py`, two new: `test_rechazo_permanente_ausente_en_una_linea_legada_es_false` (a
+legacy line with no such key deserializes to `False`, not an error); `test_rechazo_permanente_se_conserva_
+ida_y_vuelta` (round-trips `True`/`False` across two lines).
+
+`tests/test_cli.py`, nine new: `test_estado_rechazo_permanente_muestra_alerta_sin_umbral` (the ALERTA line
+appears from a single historial entry, no marker file at all); `test_estado_rechazo_permanente_tiene_
+prioridad_sobre_silencio` and `test_estado_auth_tiene_prioridad_sobre_rechazo_permanente` (the three-way
+priority order); `test_estado_una_pasada_limpia_tras_el_rechazo_permanente_limpia_la_alerta` (only the
+latest entry matters -- a source that clears stops alerting with no separate reset);
+`test_alertas_json_lista_rechazo_permanente` and `test_alertas_json_rechazo_permanente_tiene_prioridad_
+sobre_silencio` (the JSON shape and its own priority); `test_rechazo_permanente_persistido_en_el_historial_
+tras_una_pasada_real` (end to end through `comando_sincronizar` with a faked `ResultadoPasada`, confirming
+the written historial line and the next `alertas --json` read agree with no separate wiring);
+`test_estado_wire_para_rechazo_permanente_manda_alerta_error` and `test_estado_wire_para_rechazo_
+permanente_no_pisa_la_alerta_de_auth` (the Cuenta heartbeat's own alerta and its priority against auth).
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1101 tests collected in 3.32s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1090 passed, 11 skipped in 101.54s (0:01:41)
+
+1090 + 11 = 1101, matching the collected count exactly. Reconciled against this slice's own base (`main`
+at `385202e` = `BUZON-WRAPPER-AYUDA-SEGURA-1-M`'s own entry recorded 1079 passed + 11 skipped = 1090
+collected): 1101 - 1090 = 11 new collected and 1090 - 1079 = 11 new passed, matching the 11 new `def test_`
+functions above exactly (2 + 9) -- no drift, 0 new skips, nothing pre-existing broke. Re-run once more on
+this same committed tree, for the merge (no code changed in between):
+
+    .venv/Scripts/python.exe -m pytest -q
+    1090 passed, 11 skipped in 292.26s (0:04:52)
+
+### Tree identity
+
+Slice commit `9a512e04ea32e998b8150226346c40b2c0ad0724` on `feat/buzon-siguiente-seguimiento-2026-12-04-a`,
+branched from `main` at `385202e9569c6cee54fd62b455dc65251270fafc` (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-04-a main` equalled `main`'s own HEAD exactly before the merge, so
+the branch carried no other change). Merged `--no-ff` into `main` as
+`5ee15ce14cdf04dc4343d9c656d96a714027d4e3`; `git rev-parse HEAD^{tree}` on both the slice branch and the
+merge commit equal `b589458aa4b8f3c35eb7c183e8e5935abe063bdb` exactly (`git diff HEAD feat/buzon-siguiente-
+seguimiento-2026-12-04-a --stat` against the merge commit is empty) -- proven tree-identical, the gate
+above carries forward without re-running for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; `historial.jsonl`'s own shape gains one new,
+optional, default-`False` field, the same category `BUZON-ESTADO-REAL-2`'s own `leyo_buzon` addition
+already was, never ruled a schema change then. No cross-repo contract or DTO change --
+`cuenta.FuenteEstadoWire`/`cuenta.AlertaEstadoWire` gained no field, lost no field, changed no field's name
+or type: `alerta="error"` is a value the contract already named before this slice (first sent by
+`BUZON-CLI-PER-SOURCE-CATCHALL-1`), and this slice only widens WHEN that same already-agreed value is set,
+never what the wire itself accepts. No customer-facing bytes, for the identical reasoning
+`BUZON-CLI-PER-SOURCE-CATCHALL-1` already recorded sending this exact wire value for the first time: this
+repository has no product, no UI and no customer or operator other than Carlos acting as this system's own
+administrator -- the new `estado`/`alertas --json` lines are operator diagnostics, the same category a
+tool's log output is, not a product surface a customer, operator-app or owner-app user reads inside a Duna
+product; and the Cuenta heartbeat itself stays gated behind `BUZON_ENVIAR_ESTADO_CUENTA`, off by default
+until Cuenta Duna's own receiver is live (`CUENTA-BUZON-FUENTE-ID-ECO-2`'s own cuenta-ui half is still an
+open follow-up, unchanged by this slice). All three conditions clear, so this slice merges on green
+without waiting for approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through Main, delegated Tier 2 work under `ORCH-CARLOS-DELEGATES-TIER-1-1`, asking for a fresh,
+person-side census of every way a real bank email could silently fail to reach Finanzas or reach it twice,
+rather than another one-off patch. This slice built that census (tabled above), confirmed five of the six
+named paths already behave correctly (same-second timestamps, a moved IMAP message, a mid-pass token
+refresh, rule-filter matching, and the common "forward as attachment" dedupe shape), documented one
+genuine but out-of-scope architectural risk (an inline-quoted forward's own dedupe key, follow-up 1 below),
+and found and fixed the real defect: a source permanently stuck on a Finanzas rejection was invisible to
+every automated alert this connector has, surfaced here by reusing the contract's own already-agreed
+`alerta="error"` value rather than inventing a new one.
+
+### Open follow-ups, ranked
+
+1. An inline-quoted `reenvio` forward (no nested `message/rfc822` MIME part) has no original Message-ID to
+   recover, so its `id_externo` cannot match a copy of the SAME email that also reaches a directly-
+   connected mailbox -- a genuine double-entry risk in Finanzas if Carlos (or a mail rule) ever forwards a
+   message that is ALSO separately OAuth-connected. Not built: fixing it would mean either inventing a new,
+   content-derived dedupe key Finanzas' own wire does not accept today (a cross-repo wire question, outside
+   this slice's own scope) or accepting the risk as an operator-setup concern specific to `reenvio`'s own
+   design (it exists precisely for senders that do NOT also reach a connected mailbox) -- a RULING, if
+   Carlos wants a dedupe-key change pursued, not a parse-site fix.
+2. `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` are still the only two places that decide
+   `leyo_buzon` for their OWN known stop reasons -- unchanged from `BUZON-ESTADO-REAL-2`'s own follow-up 2,
+   re-verified this slice and still judged a design note, not a defect.
+3. The contract file itself (`../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`) still was not
+   re-read -- outside this worker's own filesystem access again this slice; the `alerta="error"` value this
+   slice now also sends for a second condition was confirmed only against `cuenta.py`'s own
+   `AlertaEstadoWire` literal and its module docstring, both already in this repository.
+4. `BUZON-ALERTA-CONSOLE-LINE-1` (named by `BUZON-ALERTA-AUTH-1`, unchanged): cross-repo, outside this
+   repository's own `touches:`.
+5. The cuenta-ui half (named by `CUENTA-BUZON-FUENTE-ID-ECO-2`, unchanged): a separate repository's own
+   work -- whether Cuenta's own screen already has a place to show `alerta="error"`, or needs one (now for
+   TWO distinct conditions), was not checked this slice.
+6. `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` (named by a prior dispatch, unchanged): a cross-repo contract
+   question.
+7. `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1` (`worker/src/token.test.ts`,
+   unchanged): still never run -- this session's own grant list carries no `npm`/`node`, the same gap
+   several prior slices have now hit.
+8. `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (named by a prior dispatch, unchanged): needs a live forward this
+   worker cannot run -- explicitly excluded by this dispatch's own spec, not attempted.
