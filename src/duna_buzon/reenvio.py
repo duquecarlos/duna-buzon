@@ -79,6 +79,38 @@ all hold the message the SAME way -- never moved, never posted, counted in
 pass. Gmail's own confirmation message is untouched by this gate: it is
 recognised and routed to `/confirmacion` BEFORE the bank-rule matcher ever
 runs, exactly as before this slice.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y -- a message forwarded through
+the quoted-block tier (tier 2 above -- no `message/rfc822` attachment, no
+preserved original headers) was using the OUTER wrapper's own `Message-
+ID` as `OrigenExtraido.id_externo` whenever that wrapper happened to carry
+one -- which every real forward sent through a real mail server does, a
+FRESH value generated for that one send, never the original bank email's
+own identity. Forwarding the exact same original a second time (not sure
+the first one worked, forwarding to a second address, anything) produced a
+SECOND wrapper `Message-ID` and therefore a SECOND `id_externo`, so
+Finanzas' own idempotency on that field -- the ONLY thing standing between
+a repeat forward and a duplicated financial entry, this module's own
+docstring above already leans on it for the R2-move-crash case -- never
+caught it: both sends posted as `"forwarded"`, never `"duplicated"`. Fixed
+by never trusting the wrapper's own `Message-ID` for this tier (it is
+cleared before `id_externo` is ever chosen) and by extending
+`_PATRON_BLOQUE_REENVIADO`'s own matched span with `_PATRON_FECHA_BLOQUE`,
+which recovers the ORIGINAL's own `Date:`/`Sent:` line already sitting
+inside that same quoted block -- so `extraer_origen` falls back to
+`identidad.identidad_de_contenido` (the SAME content hash
+`BUZON-DEDUPE-SIN-MESSAGE-ID-1` already proved for the ordinary sources)
+built from the original's own remitente/date/subject/attachments, which a
+second forward of the identical original reproduces byte-for-byte, rather
+than to `clave_objeto` (the R2 object's own per-upload key, exactly as
+unstable across repeat forwards as the wrapper's `Message-ID` was). Only
+activates when a real date is actually in hand (the original header, or
+this tier's own quoted `Date:`/`Sent:` line) -- never the R2 key's own
+upload-time fallback, which is itself per-upload and would silently
+re-introduce the same instability it is meant to fix. The one case with
+no date signal at all keeps today's `clave_objeto` fallback unchanged; see
+this slice's own ledger entry for why that corner is named as a follow-up
+rather than fixed here.
 """
 
 from __future__ import annotations
@@ -96,6 +128,7 @@ from typing import Callable, Final
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
 from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO, CuentaClient, CuentaPullError
 from duna_buzon.finanzas import FinanzasClient, MetaEntrada, ResultadoEnvio
+from duna_buzon.identidad import identidad_de_contenido
 from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, truncar_asunto
 from duna_buzon.r2 import ObjetoR2, R2Client, R2Error
 from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
@@ -222,6 +255,17 @@ _PATRON_BLOQUE_REENVIADO = re.compile(
     r"(?:(?!\r?\n[ \t]*\r?\n).)*?"
     r"^[ \t]*Subject:[ \t]*(?P<asunto>[^\r\n]+?)\s*$",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y -- Gmail's own block labels the
+# original's send time `Date:`, Outlook's own labels it `Sent:`; both sit
+# somewhere between the `From:` and `Subject:` lines `_PATRON_BLOQUE_
+# REENVIADO` already matches, so this is searched over that SAME matched
+# span only (`coincidencia.group(0)`, never the whole message body) -- a
+# sentence elsewhere that happens to start with either word is never
+# mistaken for it.
+_PATRON_FECHA_BLOQUE = re.compile(
+    r"^[ \t]*(?:Date|Sent):[ \t]*(?P<fecha>[^\r\n]+?)\s*$", re.IGNORECASE | re.MULTILINE
 )
 
 # `pendientes/<token>/<marca-utc-compacta>-<sufijo>.eml` -- `worker/src/
@@ -386,12 +430,18 @@ def _primer_cuerpo(mensaje: email.message.Message, tipo_mime: str) -> str | None
     return None
 
 
-def _remitente_asunto_de_bloque_citado(mensaje: email.message.Message) -> tuple[str, str | None] | None:
+def _remitente_asunto_de_bloque_citado(
+    mensaje: email.message.Message,
+) -> tuple[str, str | None, datetime.datetime | None] | None:
     """`reenvio-entrada-v1.md`'s own "the From: inside the attached/inline
     original" case, for a manual forward with no separate MIME
     structure -- see this module's own docstring. Checked only over the
     first plain-text leaf (never the HTML part, whose own markup would
-    break the match)."""
+    break the match). The third element is the ORIGINAL's own `Date:`/
+    `Sent:` line from that SAME quoted block (`_PATRON_FECHA_BLOQUE`),
+    `None` when the block carries no such line at all -- never the
+    wrapper's own `Date` header, which `extraer_origen` already reads
+    separately and which this function never touches."""
     texto = _primer_cuerpo(mensaje, "text/plain")
     if texto is None:
         return None
@@ -402,7 +452,9 @@ def _remitente_asunto_de_bloque_citado(mensaje: email.message.Message) -> tuple[
     if not remitente:
         return None
     asunto = coincidencia.group("asunto").strip() or None
-    return remitente, asunto
+    fecha_coincidencia = _PATRON_FECHA_BLOQUE.search(coincidencia.group(0))
+    fecha = _parsear_fecha_encabezado(fecha_coincidencia.group("fecha")) if fecha_coincidencia else None
+    return remitente, asunto, fecha
 
 
 def _adjuntos_y_cuerpo(mensaje: email.message.Message) -> tuple[tuple[AdjuntoCandidato, ...], str | None]:
@@ -454,12 +506,19 @@ def extraer_origen(crudo: bytes, *, clave_objeto: str) -> OrigenExtraido:
     if anidado is None:
         bloque = _remitente_asunto_de_bloque_citado(mensaje)
         if bloque is not None:
-            remitente, asunto_bloque = bloque
+            remitente, asunto_bloque, fecha_bloque = bloque
             if asunto_bloque is not None:
                 asunto = asunto_bloque
+            if fecha_bloque is not None:
+                fecha = fecha_bloque
+            # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y -- the quoted block
+            # carries no Message-ID at all; `message_id` above, in this
+            # tier, is the WRAPPER's own (this module's own docstring),
+            # never the original's, and must never be used as this
+            # message's identity.
+            message_id = ""
 
     adjuntos, cuerpo_texto = _adjuntos_y_cuerpo(base)
-    id_externo = message_id or clave_objeto
     fecha_clave = _fecha_desde_clave(clave_objeto)
     if fecha is not None and fecha_clave is not None and fecha > fecha_clave + MARGEN_RELOJ_FUTURO:
         # The sender's own `Date` claims this message was received AFTER
@@ -469,6 +528,25 @@ def extraer_origen(crudo: bytes, *, clave_objeto: str) -> OrigenExtraido:
         # `MARGEN_RELOJ_FUTURO` docstring).
         fecha = None
     recibido_en = fecha or fecha_clave or datetime.datetime.now(datetime.UTC)
+
+    if message_id:
+        id_externo = message_id
+    elif fecha is not None:
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y -- `fecha` here is
+        # always a real, content-derived date (the original's own header,
+        # nested or preserved, or this tier's own quoted `Date:`/`Sent:`
+        # line) -- NEVER `fecha_clave`, the R2 object's own per-upload
+        # timestamp, which would be just as unstable across two repeat
+        # forwards of the same original as `clave_objeto` itself already
+        # is below.
+        id_externo = identidad_de_contenido(
+            remitente=remitente,
+            recibido_en=fecha,
+            asunto=asunto,
+            adjuntos=((a.nombre, len(a.contenido)) for a in adjuntos),
+        )
+    else:
+        id_externo = clave_objeto
 
     return OrigenExtraido(
         remitente=remitente,

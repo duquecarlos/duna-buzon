@@ -1482,6 +1482,18 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     trip (Gmail, Microsoft, and the `reenvio` address it provisions) catches a declined consent or an
     already-connected mailbox at ITS OWN connect time is cross-repo, outside this repository's own
     `touches:`: this repository never sees that flow at all, only the sources it later lists as connected.
+25. **New, named here**: `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` -- a `reenvio` fuente that `_pull_
+    fuentes_cuenta` marks inactive (Cuenta Duna no longer returns it -- "a revoked source simply stops
+    appearing", confirmed above) leaves whatever is already sitting under that token's own
+    `pendientes/<token>/` in R2 untouched FOREVER: nothing ever runs `ejecutar_pasada_reenvio` for an
+    inactive fuente again, and `pendientes/` is deliberately excluded from the 30-day lifecycle rule
+    (`runbooks/reenvio-cloudflare.md`, so an outage never silently loses unread mail) -- so an object
+    already there when the token was revoked is kept, unread, indefinitely. Moving those objects to
+    `descartados/` the moment a fuente goes inactive would fix the retention side, but is NOT built
+    here: `_pull_fuentes_cuenta`'s own docstring states a later reconnect "resumes them unchanged",
+    meaning inactive is not always permanent, and discarding a forwarded bank email the moment a source
+    merely drops offline for a cycle would risk losing a real one -- a product ruling on how long an
+    inactive token's own backlog should wait before being treated as abandoned, not a plain bug fix.
 
 ### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
 
@@ -1643,6 +1655,63 @@ exact uncaught `RecursionError` before this slice's own one-line fix.
 it -- reasoned to be a bandwidth/memory cost rather than a crash (`html.parser` is linear-time, never
 recursive), but never actually measured end to end against this connector's own code. Worth a real
 measurement, not a guess, before being called safe outright.
+
+### A manually-forwarded email could be posted to Finanzas twice (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Y, 2026-12-04)
+
+Named by this dispatch's own fresh lens on `reenvio` end to end: unknown/revoked token, a forward from
+someone other than the owner, the same email forwarded twice, an R2 object that never finishes
+uploading, and cleanup of processed objects. Four of the five were already correct or not applicable,
+confirmed by reading the code rather than guessed:
+
+- **Unknown/revoked token** -- `cli.py`'s own `_pull_fuentes_cuenta` already marks a `reenvio` fuente
+  Cuenta Duna no longer returns as inactive, and `comando_sincronizar` only ever iterates `fuentes_
+  activas`, so a revoked token simply stops being read, the next pull after it is revoked.
+- **A forward from someone other than the owner** -- already gated by `BUZON-REENVIO-REMITENTE-1`
+  (`cuenta.consultar_remitente_reenvio`, scoped by `sub`): an unconfirmed forwarding mailbox is held in
+  `pendientes/`, never posted.
+- **An R2 object that never finishes uploading** -- not applicable: `worker/src/index.ts` writes each
+  message with exactly one `env.ENTRADA.put(...)` call, R2's own atomic single-object write, never a
+  multi-step or streamed upload this connector could observe half-finished.
+- **Cleanup of processed objects** -- already handled by the two R2 lifecycle rules
+  `runbooks/reenvio-cloudflare.md` has Carlos add (`procesados/`, `descartados/`, 30 days each),
+  confirmed still in place. The one real gap this left (an abandoned, revoked token's own leftover
+  `pendientes/` backlog) is a product ruling, not a bug -- named above as `BUZON-REENVIO-TOKEN-
+  REVOCADO-LIMPIEZA-1`.
+
+**The real defect: the same email forwarded twice.** `reenvio.extraer_origen`'s "tier 2" path (no
+`message/rfc822` attachment, no preserved original headers -- a manual "Forward" with the original
+quoted as plain text, Gmail's "---------- Forwarded message ---------" shape) used the OUTER wrapper
+message's own `Message-ID` as `OrigenExtraido.id_externo` whenever that wrapper carried one -- which
+every real send through a real mail server does, a FRESH value assigned to that one send, never the
+original bank email's own identity. Forwarding the exact same original a second time ("not sure the
+first one worked", forwarding to a second address) produces a second wrapper `Message-ID`, so Finanzas'
+own idempotency on `id_externo` -- the only thing this module relies on to absorb a repeat, already
+leaned on for the R2-move-crash case its own docstring describes -- never caught it: both sends posted
+as `"forwarded"`, a real duplicate financial entry, never `"duplicated"`.
+
+**What changed.** `_PATRON_BLOQUE_REENVIADO`'s own quoted-block match is now also searched
+(`_PATRON_FECHA_BLOQUE`) for the ORIGINAL's own `Date:` (Gmail)/`Sent:` (Outlook) line sitting inside
+that same block, so `extraer_origen` uses the original's real send time for this tier instead of the
+wrapper's. The wrapper's own `Message-ID` is explicitly cleared for this tier before `id_externo` is
+ever chosen -- it is never the original's identity. When no real `Message-ID` is available,
+`extraer_origen` now falls back to `identidad.identidad_de_contenido` (the SAME content hash
+`BUZON-DEDUPE-SIN-MESSAGE-ID-1` already proved for the ordinary sources), built from the original's own
+remitente/date/subject/attachments -- which a second forward of the identical original reproduces
+byte-for-byte -- rather than to the R2 object's own per-upload key (`clave_objeto`), which is exactly as
+unstable across repeat forwards as the wrapper's `Message-ID` was. This only activates when a real date
+is actually in hand (the original's own header, nested or preserved, or this tier's own quoted line);
+the one case with no date signal anywhere keeps today's `clave_objeto` fallback, unchanged.
+
+No wire or schema change: `MetaEntrada.id_externo` (`finanzas.py`) is untouched -- only WHICH string
+`reenvio.py` computes for this one tier changes, the same category `BUZON-DEDUPE-SIN-MESSAGE-ID-1` was.
+
+Proven with five new tests in `tests/test_reenvio.py`: the original's own quoted date wins over the
+wrapper's; the wrapper's own `Message-ID` is never used; two separate sends (different wrapper
+`Message-ID`, different wrapper `Date`) of the same quoted original now resolve to the same
+`id_externo`; two REAL, distinct bank emails (a different original date) never collide onto the same
+one; and an end-to-end pass against a Finanzas simulator that genuinely enforces idempotency on
+`id_externo` (the same pattern `tests/test_sincronizar.py`'s own `finanzas_real_simulada` already uses)
+now reports the second send `duplicated` instead of posting the charge twice.
 
 ## Gate
 
