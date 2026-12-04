@@ -10984,3 +10984,188 @@ Investigation, under the standing instruction to keep every queue moving
 10. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
 11. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (unchanged): a RULING if Carlos wants Zoho's own `id_externo` on
     the content-hash fallback too.
+
+---
+
+## BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1 -- the wrapper's own `systemd-run` calls sandboxed to match the unit (2026-12-04)
+
+### Why
+
+Named by `BUZON-SYSTEMD-ENDURECIMIENTO-1`'s own closing follow-up list (this file, item 2 above): the
+scheduled pass is sandboxed, but the wrapper's six `systemd-run` call sites (`estado`'s own health check,
+`alertas`, `carpetas`/`carpetas-graph`, `fijar-carpetas`, `rebobinar-cursor`) started their own transient
+units with only `--property=EnvironmentFile=`/`--property=WorkingDirectory=`, so they ran LESS sandboxed
+than the timer. This slice's own spec (`ORCH-CARLOS-DELEGATES-TIER-1-1`) asked for the same sandbox,
+defined once, applied to all six, with a test that keeps the two from drifting apart -- reversible with
+the wrapper's own `rollback-script`, since this hardening lives entirely in the entry script, not in a
+systemd unit file.
+
+### Starting state
+
+Base `main` at `e1db45b2da93081ddbb5333e63c02b3302dbeb48`
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-M`'s own ledger entry commit). Clean tree, confirmed before
+writing anything (`git status --porcelain` empty).
+
+### The six call sites, read directly -- which write, which do not
+
+Read `deploy/host/duna-deploy-buzon` in full and the `comando_estado`/`comando_alertas`/`comando_carpetas`/
+`comando_carpetas_graph`/`comando_fijar_carpetas`/`comando_rebobinar_cursor` functions in
+`src/duna_buzon/cli.py` directly, not assumed from the spec's own line numbers (which matched: `672`
+`_desc_estado_health`'s own `--dry-run` descriptor, `688` `_chequear_salud`'s real call used by `status`
+and `deploy`'s own health check, `1144` `cmd_alertas`, `1163` `cmd_carpetas` (shared by the `imap`/
+`microsoft` branches), `1189` `cmd_fijar_carpetas`, `1213` `cmd_rebobinar_cursor`):
+
+| Call site | Python command | Writes under `$BUZON_DATOS`? | Property chosen |
+|---|---|---|---|
+| `_chequear_salud` (estado) | `duna_buzon estado` | No real content write in the normal case (see note below) | `ReadOnlyPaths=$DATOS_DIR` |
+| `cmd_alertas` | `duna_buzon alertas --json` | No | `ReadOnlyPaths=$DATOS_DIR` |
+| `cmd_carpetas` | `duna_buzon carpetas`/`carpetas-graph` | No | `ReadOnlyPaths=$DATOS_DIR` |
+| `cmd_fijar_carpetas` | `duna_buzon fijar-carpetas` | Yes -- `fuentes.guardar_fuente_atomico` (`cli.py:1822-1823`) | `ReadWritePaths=$DATOS_DIR` |
+| `cmd_rebobinar_cursor` | `duna_buzon rebobinar-cursor` | Yes, when `--aplicar` -- `cursor.guardar_cursor_atomico`/`borrar_cursor_proveedor` | `ReadWritePaths=$DATOS_DIR` |
+
+**Deviation from the spec's own framing, measured, not guessed:** the spec's surface text says "Two of
+them (`fijar-carpetas`, `rebobinar-cursor`) write under `$BUZON_DATOS`." Reading `comando_estado`
+(`cli.py:1416-1419`) directly shows it also calls `_reparar_permisos_si_necesario`
+(`cli.py:423-437`, `cripto.reparar_permisos_datos`, `cripto.py:173-242`), the chmod self-heal sweep, which
+CAN write (a metadata-only `os.chmod`, never content) if a path under `$BUZON_DATOS` is found with a loose
+mode. Under `ReadOnlyPaths=`, that specific `os.chmod` call would raise `OSError` (read-only filesystem),
+but `reparar_permisos_datos` already catches exactly that, counts it in `fallos`
+(`cripto.py:199-204,236-240`), and `comando_estado` never lets a `fallos` count change its own exit code --
+so choosing `ReadOnlyPaths=` for `estado` degrades this ONE self-heal path gracefully (a loose permission
+would go unrepaired by `estado` specifically, logged as a count, never a crash) rather than breaking it.
+The scheduled pass (`duna-buzon.service`, `ReadWritePaths=`, unchanged by this slice) already runs the
+same repair at the start of every `sincronizar` pass, so the system's own ability to self-heal a loose
+permission is unaffected either way -- `estado`'s own copy of it is a convenience, not the only one. Also
+confirmed: `_migrar_si_necesario` (called by all six commands via `comando_estado`/`comando_alertas`/
+`comando_carpetas`/`comando_carpetas_graph`/`comando_fijar_carpetas`/`comando_rebobinar_cursor`,
+`fuentes.migrar_fuente_unica_si_necesario`, `fuentes.py:456-471`) is a no-op the moment `fuentes/` exists
+at all (`fuentes.py:470-471`) -- true on this host today (`BUZON-CONECTOR-1` already created it), so this
+one-time legacy-layout migration cannot fire again on a once-migrated install and needed no accommodation
+here. Both are measured, not guessed: read directly, not inferred from the spec's own summary, and neither
+changes the ReadOnlyPaths/ReadWritePaths choice this slice made for `estado`/`alertas`/`carpetas`/
+`carpetas-graph`, since the spec explicitly allows `ReadOnlyPaths=` for read-only commands "if that is
+cleaner."
+
+### What changed
+
+`deploy/host/duna-deploy-buzon` -- one new array, `PROPIEDADES_SANDBOX_COMUNES` (defined once, directly
+after `UNIDADES_JOB=`), holding `--property=NoNewPrivileges=yes`, `--property=PrivateTmp=yes`,
+`--property=ProtectSystem=strict`, `--property=ProtectHome=yes`, `--property=ProtectKernelTunables=yes`,
+`--property=ProtectKernelModules=yes`, `--property=ProtectControlGroups=yes`,
+`--property=RestrictSUIDSGID=yes`, `--property=LockPersonality=yes` -- exactly the nine directives this
+slice's own spec named, mirroring `duna-buzon.service`'s own `[Service]` section values for those same
+nine (never `RestrictAddressFamilies=`/`UMask=`, which the spec did not name, and never
+`ReadWritePaths=`/`ReadOnlyPaths=`, which legitimately differs per call and is added at each site
+instead). All five real `systemd-run` invocations now pass `"${PROPIEDADES_SANDBOX_COMUNES[@]}"` plus
+`--property="ReadOnlyPaths=$DATOS_DIR"` (estado, alertas, carpetas) or
+`--property="ReadWritePaths=$DATOS_DIR"` (fijar-carpetas, rebobinar-cursor), inserted after
+`--property="WorkingDirectory=$REPO"` and before the trailing `--`.  `_desc_estado_health`'s own `printf`
+template (used by `status --dry-run` and `deploy --dry-run` to preview the same health check) and
+`cmd_fijar_carpetas`'s own `--dry-run` echo line are both updated to describe the same sandbox the real
+calls now carry, so neither preview goes stale relative to what actually runs.
+
+`tests/`, `runbooks/`, `README.md` -- `tests/test_wrapper_systemd_run_endurecimiento.py` (new, 9 tests)
+parses the wrapper and the unit file as TEXT, the same way `tests/test_systemd_endurecimiento.py` and
+`tests/test_host_deploy_entry_script.py` already do -- no real systemd, no root, no live unit. It asserts:
+the shared array is defined exactly once; it covers exactly the nine directives the spec named (never
+`ReadWritePaths=`/`ReadOnlyPaths=` inside the shared array itself); its values are IDENTICAL to the unit
+file's own values for those same nine directive names (so a future edit to one, alone, cannot drift from
+the other without this test failing); every one of the five real call sites uses
+`"${PROPIEDADES_SANDBOX_COMUNES[@]}"` (never a hand-copied `--property=` list of its own); each grants
+EXACTLY `ReadOnlyPaths=$DATOS_DIR` or `ReadWritePaths=$DATOS_DIR` per the table above, never both, never a
+path other than `$DATOS_DIR`; `_desc_estado_health` and `fijar-carpetas --dry-run`'s own preview describe
+the same sandbox the real calls carry; and no real `systemd-run` line gained `--pty`
+(`test_status_y_deploy_nunca_usan_pty`'s own invariant, re-checked here). `runbooks/
+systemd-endurecimiento.md` gains a new section naming the runbook line this slice's own spec demanded:
+after a `deploy`, run `estado` and `alertas` (both read-only) and confirm they answer exactly as before; on
+a permission-denied error, roll back immediately with `rollback-script` and report the exact failing
+command. Its existing section is also corrected -- it previously said the wrapper's health-check call "was
+never affected by this slice's [`BUZON-SYSTEMD-ENDURECIMIENTO-1`'s] own sandbox directives," which this
+slice makes no longer true. `README.md` gains a matching section (mirroring `BUZON-SYSTEMD-ENDURECIMIENTO-
+1`'s own section immediately above it) and corrects the same now-stale sentence in that earlier section.
+
+### Tests, measured
+
+9 new `def test_` in `tests/test_wrapper_systemd_run_endurecimiento.py` (counted directly from the file):
+the shared array exists exactly once; it covers exactly the nine named directives and never
+`ReadWritePaths=`/`ReadOnlyPaths=`; its values match the unit file's own values for those nine, directive
+by directive; every real call site uses the shared array; each grants exactly the right
+`ReadOnlyPaths=`/`ReadWritePaths=$DATOS_DIR` per the write-set table above and never a different path;
+`_desc_estado_health` and `fijar-carpetas --dry-run`'s own preview describe the same sandbox; and no real
+`systemd-run` line carries `--pty`. All 278 pre-existing tests in `tests/test_host_deploy_entry_script.py`
+and `tests/test_systemd_endurecimiento.py` pass unchanged.
+
+### Gate, measured
+
+    uv run pytest -q --collect-only
+    1265 tests collected
+
+    uv run pytest -q
+    1244 passed, 21 skipped in 189.35s (0:03:09)
+
+1265 = this slice's own final tree's own collection count; 1244 + 21 = 1265, matching. 1265 is exactly the
+prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-M`'s own measured 1256) plus the 9 new tests this
+slice adds. 21 skipped, unchanged -- the same pre-existing Windows file-mode skips, unrelated to this
+slice's own diff. Run once, on the branch tip (`0314291ffa6a33c14cc159cea7c5fb6772716d8a`), before the
+merge; the merge introduced no further change (tree identity below), so the gate was not re-run for it.
+
+### Tree identity
+
+Branch `feat/buzon-systemd-run-endurecimiento-1` tip `0314291ffa6a33c14cc159cea7c5fb6772716d8a`, tree
+`564493639b6f5101eb54273359d050186807dd04`. Merge commit `511a696e0e68da1cbb071d43d8837f3b6141b139`, tree
+`564493639b6f5101eb54273359d050186807dd04` -- the exact same tree sha, and `git diff` between the merge
+commit and the branch tip is empty, proving the merge introduced no further change.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the diff touches no `src/duna_buzon/`
+module at all: `git diff main --stat` against the branch lists only `README.md`,
+`deploy/host/duna-deploy-buzon`, `runbooks/systemd-endurecimiento.md`,
+`tests/test_wrapper_systemd_run_endurecimiento.py`. No cross-repo contract or DTO change --
+`finanzas.py`, `limites.py` and `cuenta.py` are untouched; the wire to Finanzas and Cuenta Duna is neither
+read nor modified. No customer-facing bytes -- this repository has no product, no UI and no customer or
+operator other than Carlos acting as this system's own administrator; the new runbook section and README
+section are operator documentation, the same category every other paragraph in those files already is,
+and the wrapper script itself is host tooling Carlos runs over `sudo`, not a byte any person reads as
+product output. All three conditions clear, so this slice merges on green without waiting for further
+approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`), matching this same
+classification `BUZON-SYSTEMD-ENDURECIMIENTO-1` reached for the sibling unit-file change immediately
+above.
+
+### Attribution
+
+Named by `BUZON-SYSTEMD-ENDURECIMIENTO-1`'s own closing follow-up list as the explicit next step once the
+unit's own hardening had "settled" (two intervening slices, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-L` and
+`-M`, each explicitly declined it as off-limits), picked up by this slice under the standing instruction
+to keep every queue moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). The sandbox directives themselves were
+never re-derived -- they are read directly from `duna-buzon.service`'s own `[Service]` section and
+mirrored, with a test that keeps the two from drifting apart, the same discipline
+`BUZON-SYSTEMD-ENDURECIMIENTO-1` used for the unit itself.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (unchanged): still a RULING for whoever owns `deploy/` next.
+2. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` (unchanged, named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-M`): Graph's `itemAttachment` path is unconfirmed against a
+   real mailbox.
+3. `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (unchanged, named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-M`): no
+   evidence Gmail ever omits a filename for an attached `.eml`, so not narrowed.
+4. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question.
+5. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (unchanged): IMAP has no HTTP status/`Retry-After` concept to
+   retry against.
+6. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half /
+   `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` /
+   `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (unchanged): cross-repo,
+   untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps.
+7. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (unchanged): no live "catching up: N of M" signal.
+8. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged): a
+   cosmetic name-only gap and a cross-repo storage-sanitisation question, respectively.
+9. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
+10. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (unchanged): a RULING if Carlos wants Zoho's own `id_externo` on
+    the content-hash fallback too.
+11. **New, named here**: `BUZON-ESTADO-REPARAR-PERMISOS-BAJO-READONLY-1` -- `estado`'s own
+    `_reparar_permisos_si_necesario` self-heal is a graceful no-op (counted in `fallos`, never a crash)
+    when it hits a loose permission under this slice's own `ReadOnlyPaths=$DATOS_DIR`, since the scheduled
+    pass already repairs the same tree every `sincronizar` pass. Not a defect: named here only so a future
+    reader of `estado`'s own `fallos` count under this sandbox knows why, rather than guessing.
