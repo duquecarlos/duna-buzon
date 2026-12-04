@@ -91,8 +91,11 @@ def _config(tmp_path) -> Config:
     )
 
 
-def _finanzas(handler, tmp_path) -> FinanzasClient:
-    return FinanzasClient(_config(tmp_path), transport=httpx.MockTransport(handler))
+def _finanzas(handler, tmp_path, *, dormir=lambda segundos: None) -> FinanzasClient:
+    # No-op by default so a persistent transient handler (503, a transport
+    # failure) never actually sleeps through the in-pass retry backoff
+    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R).
+    return FinanzasClient(_config(tmp_path), transport=httpx.MockTransport(handler), dormir=dormir)
 
 
 def _reglas(**overrides: object) -> Reglas:

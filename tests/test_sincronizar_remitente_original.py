@@ -99,8 +99,12 @@ def _config_finanzas(tmp_path) -> Config:
     )
 
 
-def _cliente_finanzas(tmp_path, handler) -> FinanzasClient:
-    return FinanzasClient(_config_finanzas(tmp_path), transport=httpx.MockTransport(handler))
+def _cliente_finanzas(tmp_path, handler, *, dormir=lambda segundos: None) -> FinanzasClient:
+    # No-op by default -- see test_sincronizar.py's own `_cliente_finanzas`
+    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R).
+    return FinanzasClient(
+        _config_finanzas(tmp_path), transport=httpx.MockTransport(handler), dormir=dormir
+    )
 
 
 def _finanzas_siempre_201(request: httpx.Request) -> httpx.Response:
