@@ -29,8 +29,9 @@ sudo -n /usr/local/sbin/duna-deploy-buzon status
 
 Confirm the timer is `active`, the drift line for `duna-buzon.service` reads `coincide`, and the health
 run (`python -m duna_buzon estado` under `systemd-run`) still passes -- that call is a SEPARATE transient
-unit (`systemd-run --uid=duna --gid=duna ...`), not `duna-buzon.service` itself, so it was never affected
-by this slice's own sandbox directives and needs no change of its own to keep working.
+unit (`systemd-run --uid=duna --gid=duna ...`), not `duna-buzon.service` itself. BUZON-SYSTEMD-RUN-
+ENDURECIMIENTO-1 (below) now sandboxes this transient unit too, with the same directives, so a failure
+here after THAT slice's own deploy is checked the same way its own section says.
 
 ## If a scheduled pass starts failing with a permission error
 
@@ -59,3 +60,34 @@ before this slice, `git revert` this slice's own commit on `main` (naming the un
 reverted file and reloads it the same way it installed the hardened one. Report the exact failing path
 from `registros` either way, so the write-set census in `DECISIONS.md` can be corrected rather than just
 widened.
+
+## After a `deploy` that hardens the operator commands (BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1)
+
+`deploy/host/duna-deploy-buzon`'s own six `systemd-run` call sites (`estado`, `alertas`, `carpetas`/
+`carpetas-graph`, `fijar-carpetas`, `rebobinar-cursor`) now carry the same sandbox directives
+`duna-buzon.service` carries, via one shared array in the wrapper (`PROPIEDADES_SANDBOX_COMUNES`) --
+`ReadOnlyPaths=/srv/duna/data/buzon` for the four read-only ones, `ReadWritePaths=/srv/duna/data/buzon`
+for `fijar-carpetas` and `rebobinar-cursor`. `deploy` installs the new entry script like any other change
+(`autoactualizar`, `deploy/host/README.md`'s own "Update" section); nothing here needs a separate step.
+
+After `sudo -n /usr/local/sbin/duna-deploy-buzon deploy` reports the entry script updated, run the two
+read-only checks:
+
+```
+sudo -n /usr/local/sbin/duna-deploy-buzon estado
+sudo -n /usr/local/sbin/duna-deploy-buzon alertas
+```
+
+Both must answer exactly as before this slice -- `estado`'s own per-source lines (or `cursor=none` on a
+fresh install), `alertas`' own JSON list (`[]` when nothing is in alerta). If either exits non-zero with a
+`Permission denied` or `Read-only file system` message, the sandbox is narrower than that command's own
+real read/write set -- roll back immediately with the wrapper's own rollback path:
+
+```
+sudo -n /usr/local/sbin/duna-deploy-buzon rollback-script
+```
+
+and report the exact failing command and message, so the write-set census in this slice's own
+`DECISIONS.md` entry can be corrected rather than just widened. `rollback-script` restores the entry
+script (and so this hardening) from its `.prev` copy; it never touches `duna-buzon.service` or any file
+under `/srv/duna/data/buzon` itself.

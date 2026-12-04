@@ -175,6 +175,31 @@ UNIDADES=("$SERVICIO" "$TIMER")
 UNIDADES_TIMERS=("$TIMER")
 UNIDADES_JOB=("$SERVICIO")
 
+# BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1 -- the exact sandbox directives
+# deploy/systemd/duna-buzon.service carries in its own [Service] section
+# (NoNewPrivileges, PrivateTmp, ProtectSystem=strict, ProtectHome, the two
+# ProtectKernel* directives, ProtectControlGroups, RestrictSUIDSGID,
+# LockPersonality), defined ONCE here and passed as --property= on every
+# systemd-run call below -- the scheduled pass and every one of these
+# operator commands now run under the SAME sandbox. ReadWritePaths=/
+# ReadOnlyPaths= is the one directive that legitimately differs per call
+# (a command that only reads $DATOS_DIR is given ReadOnlyPaths, never the
+# wider ReadWritePaths the unit itself carries) and is added at each call
+# site instead of here. tests/test_wrapper_systemd_run_endurecimiento.py
+# checks this array against the unit file's own directives so the two can
+# never drift apart.
+PROPIEDADES_SANDBOX_COMUNES=(
+    "--property=NoNewPrivileges=yes"
+    "--property=PrivateTmp=yes"
+    "--property=ProtectSystem=strict"
+    "--property=ProtectHome=yes"
+    "--property=ProtectKernelTunables=yes"
+    "--property=ProtectKernelModules=yes"
+    "--property=ProtectControlGroups=yes"
+    "--property=RestrictSUIDSGID=yes"
+    "--property=LockPersonality=yes"
+)
+
 # BUZON-CARPETAS-MICROSOFT-CLI-1 -- the only two argument shapes `carpetas`
 # and `fijar-carpetas` ever accept; every id and folder name is checked
 # against these before anything runs, and is always passed on to python as
@@ -669,8 +694,8 @@ autoactualizar() {
 }
 
 _desc_estado_health() {
-    printf 'systemd-run --pipe --quiet --wait --uid=duna --gid=duna --property=EnvironmentFile=%s --property=EnvironmentFile=%s --property=WorkingDirectory=%s -- %s/.venv/bin/python -m duna_buzon estado' \
-        "$ENV_CLIENTE" "$ENV_TOKEN" "$REPO" "$REPO"
+    printf 'systemd-run --pipe --quiet --wait --uid=duna --gid=duna --property=EnvironmentFile=%s --property=EnvironmentFile=%s --property=WorkingDirectory=%s %s --property=ReadOnlyPaths=%s -- %s/.venv/bin/python -m duna_buzon estado' \
+        "$ENV_CLIENTE" "$ENV_TOKEN" "$REPO" "${PROPIEDADES_SANDBOX_COMUNES[*]}" "$DATOS_DIR" "$REPO"
 }
 
 _desc_revertir_despliegue() {
@@ -687,7 +712,8 @@ _chequear_salud() {
     local salida=0
     systemd-run --pipe --quiet --wait --uid=duna --gid=duna \
         --property="EnvironmentFile=$ENV_CLIENTE" --property="EnvironmentFile=$ENV_TOKEN" \
-        --property="WorkingDirectory=$REPO" -- \
+        --property="WorkingDirectory=$REPO" "${PROPIEDADES_SANDBOX_COMUNES[@]}" \
+        --property="ReadOnlyPaths=$DATOS_DIR" -- \
         "$REPO/.venv/bin/python" -m duna_buzon estado || salida=$?
     return "$salida"
 }
@@ -1143,7 +1169,8 @@ cmd_env_set() {
 cmd_alertas() {
     systemd-run --pipe --quiet --wait --uid=duna --gid=duna \
         --property="EnvironmentFile=$ENV_CLIENTE" --property="EnvironmentFile=$ENV_TOKEN" \
-        --property="WorkingDirectory=$REPO" -- \
+        --property="WorkingDirectory=$REPO" "${PROPIEDADES_SANDBOX_COMUNES[@]}" \
+        --property="ReadOnlyPaths=$DATOS_DIR" -- \
         "$REPO/.venv/bin/python" -m duna_buzon alertas --json
 }
 
@@ -1162,7 +1189,8 @@ cmd_carpetas() {
     esac
     systemd-run --pipe --quiet --wait --uid=duna --gid=duna \
         --property="EnvironmentFile=$ENV_CLIENTE" --property="EnvironmentFile=$ENV_TOKEN" \
-        --property="WorkingDirectory=$REPO" -- \
+        --property="WorkingDirectory=$REPO" "${PROPIEDADES_SANDBOX_COMUNES[@]}" \
+        --property="ReadOnlyPaths=$DATOS_DIR" -- \
         "$REPO/.venv/bin/python" -m duna_buzon "$subcomando_py" "$id"
 }
 
@@ -1183,12 +1211,13 @@ cmd_fijar_carpetas() {
         done
     fi
     if [[ "$dry_run" == "1" ]]; then
-        echo "+ systemd-run --pipe --quiet --wait --uid=duna --gid=duna --property=EnvironmentFile=$ENV_CLIENTE --property=EnvironmentFile=$ENV_TOKEN --property=WorkingDirectory=$REPO -- ${comando[*]}"
+        echo "+ systemd-run --pipe --quiet --wait --uid=duna --gid=duna --property=EnvironmentFile=$ENV_CLIENTE --property=EnvironmentFile=$ENV_TOKEN --property=WorkingDirectory=$REPO ${PROPIEDADES_SANDBOX_COMUNES[*]} --property=ReadWritePaths=$DATOS_DIR -- ${comando[*]}"
         return 0
     fi
     systemd-run --pipe --quiet --wait --uid=duna --gid=duna \
         --property="EnvironmentFile=$ENV_CLIENTE" --property="EnvironmentFile=$ENV_TOKEN" \
-        --property="WorkingDirectory=$REPO" -- "${comando[@]}"
+        --property="WorkingDirectory=$REPO" "${PROPIEDADES_SANDBOX_COMUNES[@]}" \
+        --property="ReadWritePaths=$DATOS_DIR" -- "${comando[@]}"
 }
 
 # Read-only: `registros <unidad> [n]` -- `unidad` was already checked
@@ -1212,7 +1241,8 @@ cmd_rebobinar_cursor() {
     fi
     systemd-run --pipe --quiet --wait --uid=duna --gid=duna \
         --property="EnvironmentFile=$ENV_CLIENTE" --property="EnvironmentFile=$ENV_TOKEN" \
-        --property="WorkingDirectory=$REPO" -- "${comando[@]}"
+        --property="WorkingDirectory=$REPO" "${PROPIEDADES_SANDBOX_COMUNES[@]}" \
+        --property="ReadWritePaths=$DATOS_DIR" -- "${comando[@]}"
 }
 
 # For Carlos, at his own terminal: never systemd-run, never --pty -- a real
