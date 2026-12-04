@@ -438,6 +438,58 @@ def test_obtener_mensaje_completo_descarta_adjuntos_que_no_son_fileattachment(ti
     assert completo.adjuntos_descartados == 1
 
 
+def test_obtener_mensaje_completo_adjunto_sobre_el_limite_de_tamano_no_se_descarga() -> None:
+    """BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- Graph's own attachment LIST
+    already reports `size`; a file already known to be over `adjuntos.
+    LIMITE_TAMANO_ARCHIVO_BYTES` must never reach the per-attachment GET at
+    all, not just get dropped afterwards by `empacar`."""
+    from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
+
+    llamadas_a_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            llamadas_a_adjunto.append(request)
+            return httpx.Response(200, json={"contentBytes": "deberia-no-pedirse"})
+        return httpx.Response(200, json={"body": {"content": "<p>cuerpo</p>"}})
+
+    metadatos = [_metadato(id="a1", nombre="grande.pdf", tamano=LIMITE_TAMANO_ARCHIVO_BYTES + 1)]
+    cliente = _cliente_con(handler)
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert not llamadas_a_adjunto
+    assert completo.adjuntos == ()
+    assert completo.adjuntos_descartados == 0
+    assert completo.adjuntos_descartados_por_tamano == 1
+
+
+def test_obtener_mensaje_completo_adjunto_sin_tamano_reportado_sigue_el_camino_viejo() -> None:
+    """A `size` of 0 (Graph never reported one, or it genuinely is empty)
+    can never exceed the cap, so this attachment is still fetched and then
+    left for `empacar` to judge on its real bytes -- the behaviour from
+    before this slice, unchanged."""
+    contenido = base64.b64encode(b"%PDF-chico").decode("ascii")
+    llamadas_a_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            llamadas_a_adjunto.append(request)
+            return httpx.Response(200, json={"contentBytes": contenido})
+        return httpx.Response(200, json={"body": {"content": "<p>cuerpo</p>"}})
+
+    metadatos = [_metadato(id="a1", nombre="chico.pdf", tamano=0)]
+    cliente = _cliente_con(handler)
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(llamadas_a_adjunto) == 1
+    assert completo.adjuntos[0].contenido == b"%PDF-chico"
+    assert completo.adjuntos_descartados_por_tamano == 0
+
+
 def test_obtener_mensaje_completo_inline_financiero_que_no_es_fileattachment_sigue_descartado() -> None:
     """A financial-looking NAME is not enough on its own: an `itemAttachment`
     or `referenceAttachment` still has no `contentBytes` to fetch, inline or

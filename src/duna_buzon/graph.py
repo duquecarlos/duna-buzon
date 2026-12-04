@@ -119,6 +119,7 @@ from dataclasses import dataclass
 import httpx
 
 from duna_buzon import temporizadores
+from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import nombre_parece_adjunto_financiero
 
@@ -333,6 +334,17 @@ class MensajeCompleto:
     # (`html_a_texto` on `cuerpo_html`) never reads this -- unchanged,
     # byte for byte, by this slice.
     es_html: bool = True
+    # BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- how many attachments this
+    # provider skipped WITHOUT fetching their own bytes, because their own
+    # metadata already reported a size over `adjuntos.
+    # LIMITE_TAMANO_ARCHIVO_BYTES` -- the same cap `adjuntos.empacar` would
+    # have applied anyway, just paid for in bandwidth and memory first. A
+    # SEPARATE count from `adjuntos_descartados` above (that one is never
+    # about size), and from `sincronizar`'s own `adjuntos_descartados_por_
+    # tamano` (that one folds this field together with `adjuntos.
+    # ResultadoEmpaque.descartados_por_tamano` -- the same reason, caught
+    # at two different points).
+    adjuntos_descartados_por_tamano: int = 0
 
 
 def _top_de(url: str, parametros: dict[str, str] | None) -> int:
@@ -762,6 +774,7 @@ class GraphClient:
 
         adjuntos: list[AdjuntoDescargado] = []
         descartados = 0
+        descartados_por_tamano = 0
         en_linea_incluidos = 0
         for metadato in metadatos_adjuntos:
             es_en_linea_financiero = False
@@ -771,6 +784,15 @@ class GraphClient:
                 es_en_linea_financiero = True
             if metadato.tipo_odata != _TIPO_ODATA_ADJUNTO_ARCHIVO:
                 descartados += 1
+                continue
+            # BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- Graph's own attachment
+            # LIST already reported this file's size (`listar_adjuntos_
+            # metadata`'s own `$select` includes it); a file already known
+            # to be over `empacar`'s own cap is skipped BEFORE the
+            # per-attachment GET below, never fetched only to be dropped
+            # moments later by `adjuntos.empacar`.
+            if metadato.tamano > LIMITE_TAMANO_ARCHIVO_BYTES:
+                descartados_por_tamano += 1
                 continue
             respuesta_adjunto = self._get(
                 f"/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"
@@ -810,6 +832,7 @@ class GraphClient:
             adjuntos_descartados=descartados,
             adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
+            adjuntos_descartados_por_tamano=descartados_por_tamano,
         )
 
     def obtener_adjunto_crudo(self, id_mensaje: str, metadato: AdjuntoMetadata) -> bytes | None:

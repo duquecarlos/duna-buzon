@@ -462,6 +462,40 @@ def test_finanzas_reporta_adjunto_omitido_en_reenvio_se_cuenta(tmp_path) -> None
     assert resultado.contadores.adjuntos_omitidos_por_finanzas == 1
 
 
+def test_adjuntos_descartados_por_razon_se_propagan_en_reenvio(tmp_path) -> None:
+    """BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- the `reenvio` source posts
+    through the same `adjuntos.empacar`; its own breakdown counters must
+    be wired too, not just the ordinary sources'."""
+    mensaje = MIMEMultipart()
+    mensaje["From"] = "Banco Ejemplo <alertas@banco-ejemplo.com>"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Tue, 01 Dec 2026 10:00:00 +0000"
+    mensaje["Message-ID"] = "<original-999@banco-ejemplo.com>"
+    mensaje["X-Forwarded-For"] = "carlos@gmail.com"
+    mensaje.attach(MIMEText("Se realizo un cargo de $100.", "plain"))
+    adjunto_desconocido = MIMEApplication(b"no reconocible", _subtype="octet-stream")
+    adjunto_desconocido.add_header("Content-Disposition", "attachment", filename="misterio.bin")
+    mensaje.attach(adjunto_desconocido)
+
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: mensaje.as_bytes()})
+    cuenta = FakeCuenta()
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=cuenta, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.adjuntos_descartados == 1
+    assert resultado.contadores.adjuntos_descartados_por_tipo == 1
+    assert resultado.contadores.adjuntos_descartados_por_tamano == 0
+    assert resultado.contadores.adjuntos_descartados_por_cantidad == 0
+    assert resultado.contadores.adjuntos_descartados_por_cuerpo == 0
+
+
 def test_un_mensaje_que_no_coincide_se_descarta_sin_llamar_a_finanzas(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
     mensaje = MIMEText("cuerpo")

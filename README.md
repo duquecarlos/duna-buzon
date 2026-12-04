@@ -1086,7 +1086,9 @@ already keeps.
    by this slice). An operator who sees that count rise has no way to tell which of the four happened
    without reading a real attachment's own bytes by hand -- a reporting-shape question (whether this is
    worth four new counters, or a different field entirely) rather than a mechanical reuse of this slice's
-   own fix, so left as a RULING for whoever next touches `adjuntos.py`.
+   own fix, so left as a RULING for whoever next touches `adjuntos.py`. **Closed by `BUZON-ADJUNTO-
+   DESCARTADO-RAZON-1` (2026-12-04): the ruling landed on four new counters, see this file's own section
+   below.**
 
 ### Provider rate limits and quotas: Gmail/Zoho now retry in-pass, like Graph already did (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J)
 
@@ -1340,7 +1342,7 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
 8. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
    `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
 9. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
-   untouched by this slice.
+   untouched by this slice. **Closed 2026-12-04, see this file's own section below.**
 10. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
     `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
     earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
@@ -1382,6 +1384,40 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     checkpoint of its own either, so a long `reenvio` backlog still prints nothing until it finishes. Left
     open rather than built here: it would need its own threshold logic over objects, not messages, which
     this slice's own `touches:` did not scope for.
+
+### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
+
+Both follow-ups named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N`: (a) `adjuntos.empacar`'s own
+`adjuntos_descartados` folded four different drop reasons into one number, so an operator reading the
+pass summary could not tell an oversized invoice PDF from a skipped image; (b) no provider checked
+`AdjuntoMetadata.tamano` before downloading an attachment's full bytes, so a file already known (from its
+own metadata) to be over `adjuntos.LIMITE_TAMANO_ARCHIVO_BYTES` was still fully fetched before `empacar`
+discarded it.
+
+**What changed.** `adjuntos.ResultadoEmpaque` gains `descartados_por_tamano`/`_por_tipo`/`_por_cantidad`/
+`_por_cuerpo`, one per reason `empacar` already distinguished internally; `descartados` is now a
+`@property` summing the four, so every existing reader (`sincronizar.py`, `reenvio.py`, every test that
+checked `.descartados`) stays correct unchanged. `Contadores` (`sincronizar.py`) gains the same four
+fields as a breakdown of its own `adjuntos_descartados` (never a second total), fed from `empaque.
+descartados_por_*` in both `sincronizar.ejecutar_pasada` and `reenvio.ejecutar_pasada_reenvio`.
+`registro.linea_resumen` prints each only when nonzero, the same "only shown when it found something"
+rule every other optional counter here already follows -- a pass where nothing was dropped for a given
+reason has a byte-identical line to before this slice.
+
+For the prefilter: `graph.py`/`gmail.py`/`zoho.py`/`cliente_imap.py`'s own `obtener_mensaje_completo` now
+check `metadato.tamano > adjuntos.LIMITE_TAMANO_ARCHIVO_BYTES` (the ONE limit constant, imported from
+`adjuntos.py`, never a second copy) before the per-attachment fetch (Graph's/Zoho's own per-attachment
+GET, Gmail's `attachments.get` call, IMAP's `BODY.PEEK[<n>]`) -- skipped and counted under a new
+`MensajeCompleto.adjuntos_descartados_por_tamano` field instead, which `sincronizar.py` folds into both
+`Contadores.adjuntos_descartados` (the existing total) and `Contadores.adjuntos_descartados_por_tamano`
+(the new breakdown), alongside whatever `empacar` itself still catches on a provider's attachments that
+report no size. A `tamano` of `0` (no size reported, or genuinely empty) can never exceed the cap, so a
+provider with no size on an attachment keeps fetching it first and letting `empacar` judge the real
+bytes -- unchanged from before this slice. The wire to Finanzas does not change: the same attachments
+that would have reached it before this slice still do.
+
+Never a filename or a sender in any of the above -- every new field is a count only, the same discipline
+every counter here already keeps (invariant 2).
 
 ## Gate
 

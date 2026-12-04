@@ -90,32 +90,60 @@ class AdjuntoCandidato:
 @dataclass(frozen=True)
 class ResultadoEmpaque:
     incluidos: tuple[ArchivoMultipart, ...]
-    descartados: int
+    # BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- one counter per drop reason,
+    # never folded into a single number: an operator reading the pass
+    # summary can now tell an oversized invoice PDF (`por_tamano`) from a
+    # type `sniff_tipo_contenido` does not recognise (`por_tipo`), from the
+    # 10-attachments-per-entry cap (`por_cantidad`), from the whole-request
+    # 12,582,912-byte budget (`por_cuerpo`). `descartados` below stays the
+    # exact sum every existing reader already treats as the total.
+    descartados_por_tamano: int = 0
+    descartados_por_tipo: int = 0
+    descartados_por_cantidad: int = 0
+    descartados_por_cuerpo: int = 0
+
+    @property
+    def descartados(self) -> int:
+        return (
+            self.descartados_por_tamano
+            + self.descartados_por_tipo
+            + self.descartados_por_cantidad
+            + self.descartados_por_cuerpo
+        )
 
 
 def empacar(meta_json: str, candidatos: Sequence[AdjuntoCandidato]) -> ResultadoEmpaque:
     incluidos: list[ArchivoMultipart] = []
-    descartados = 0
+    descartados_por_tamano = 0
+    descartados_por_tipo = 0
+    descartados_por_cantidad = 0
+    descartados_por_cuerpo = 0
 
     for candidato in candidatos:
         if len(candidato.contenido) > LIMITE_TAMANO_ARCHIVO_BYTES:
-            descartados += 1
+            descartados_por_tamano += 1
             continue
 
         tipo_contenido = sniff_tipo_contenido(candidato.contenido)
         if tipo_contenido is None:
-            descartados += 1
+            descartados_por_tipo += 1
             continue
 
         if len(incluidos) >= LIMITE_ADJUNTOS_POR_ENTRADA:
-            descartados += 1
+            descartados_por_cantidad += 1
             continue
 
         tentativo = [*incluidos, (candidato.nombre, candidato.contenido, tipo_contenido)]
         if tamano_cuerpo_multipart(meta_json, tentativo) > LIMITE_CUERPO_BYTES:
-            descartados += 1
+            descartados_por_cuerpo += 1
             continue
 
         incluidos.append((candidato.nombre, candidato.contenido, tipo_contenido))
 
-    return ResultadoEmpaque(incluidos=tuple(incluidos), descartados=descartados)
+    return ResultadoEmpaque(
+        incluidos=tuple(incluidos),
+        descartados_por_tamano=descartados_por_tamano,
+        descartados_por_tipo=descartados_por_tipo,
+        descartados_por_cantidad=descartados_por_cantidad,
+        descartados_por_cuerpo=descartados_por_cuerpo,
+    )

@@ -762,6 +762,68 @@ def test_obtener_mensaje_completo_descarga_el_adjunto() -> None:
     assert completo.adjuntos[0].contenido == b"%PDF-contenido"
 
 
+def test_adjunto_sobre_el_limite_de_tamano_no_se_descarga() -> None:
+    """BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- `listar_adjuntos_metadata`
+    already read `attachmentSize`; a file already known to be over
+    `adjuntos.LIMITE_TAMANO_ARCHIVO_BYTES` must never reach the dedicated
+    `attachments/{id}` GET at all."""
+    from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
+
+    llamadas_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
+        llamadas_adjunto.append(request)
+        return httpx.Response(200, content=b"no-deberia-pedirse")
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = [
+        AdjuntoMetadata(
+            id="a1", nombre="grande.pdf", tamano=LIMITE_TAMANO_ARCHIVO_BYTES + 1,
+            es_en_linea=False, tipo_odata="",
+        )
+    ]
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert not llamadas_adjunto
+    assert completo.adjuntos == ()
+    assert completo.adjuntos_descartados_por_tamano == 1
+
+
+def test_adjunto_sin_tamano_reportado_sigue_el_camino_viejo() -> None:
+    """A `tamano` of 0 can never exceed the cap, so this attachment is
+    still fetched and left for `empacar` to judge on its real bytes --
+    unchanged from before this slice."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
+        return httpx.Response(200, content=b"%PDF-contenido")
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = [
+        AdjuntoMetadata(id="a1", nombre="chico.pdf", tamano=0, es_en_linea=False, tipo_odata="")
+    ]
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].contenido == b"%PDF-contenido"
+    assert completo.adjuntos_descartados_por_tamano == 0
+
+
 def test_adjunto_en_linea_no_se_descarga() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/accounts":

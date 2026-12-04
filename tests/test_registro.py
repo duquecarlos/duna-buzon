@@ -36,6 +36,44 @@ def test_omitidos_por_error_proveedor_convive_con_reintentos_y_top() -> None:
     )
 
 
+def test_adjuntos_descartados_por_razon_ausentes_cuando_son_cero() -> None:
+    # BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- every pass before this slice, and
+    # every pass since where nothing was dropped for a given reason, never
+    # had anything to report for it -- the line must stay byte-identical
+    # to what it always was.
+    linea = linea_resumen(Contadores())
+    assert "adjuntos_descartados_por_tamano" not in linea
+    assert "adjuntos_descartados_por_tipo" not in linea
+    assert "adjuntos_descartados_por_cantidad" not in linea
+    assert "adjuntos_descartados_por_cuerpo" not in linea
+
+
+def test_adjuntos_descartados_por_razon_aparecen_cuando_no_son_cero() -> None:
+    linea = linea_resumen(
+        Contadores(
+            adjuntos_descartados=10,
+            adjuntos_descartados_por_tamano=3,
+            adjuntos_descartados_por_tipo=2,
+            adjuntos_descartados_por_cantidad=4,
+            adjuntos_descartados_por_cuerpo=1,
+        )
+    )
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=10 adjuntos_descartados_por_tamano=3 "
+        "adjuntos_descartados_por_tipo=2 adjuntos_descartados_por_cantidad=4 "
+        "adjuntos_descartados_por_cuerpo=1"
+    )
+
+
+def test_adjuntos_descartados_por_una_sola_razon_no_muestra_las_demas() -> None:
+    linea = linea_resumen(Contadores(adjuntos_descartados=1, adjuntos_descartados_por_tipo=1))
+    assert "adjuntos_descartados_por_tipo=1" in linea
+    assert "adjuntos_descartados_por_tamano" not in linea
+    assert "adjuntos_descartados_por_cantidad" not in linea
+    assert "adjuntos_descartados_por_cuerpo" not in linea
+
+
 def test_omitidos_por_reglas_con_adjunto_financiero_ausente_cuando_es_cero() -> None:
     # Every ordinary rule-skip that carried no PDF/XML/ZIP attachment, and
     # every pass before this field existed, never had anything to report

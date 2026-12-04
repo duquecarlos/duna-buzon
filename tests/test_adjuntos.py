@@ -82,6 +82,12 @@ def test_adjunto_mayor_a_10mb_se_descarta() -> None:
     resultado = empacar(_META_JSON, [grande])
     assert resultado.incluidos == ()
     assert resultado.descartados == 1
+    # BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- counted under its own reason,
+    # never folded with the other three.
+    assert resultado.descartados_por_tamano == 1
+    assert resultado.descartados_por_tipo == 0
+    assert resultado.descartados_por_cantidad == 0
+    assert resultado.descartados_por_cuerpo == 0
 
 
 def test_adjunto_de_exactamente_10mb_se_incluye() -> None:
@@ -100,6 +106,10 @@ def test_tipo_no_reconocido_se_descarta() -> None:
     resultado = empacar(_META_JSON, [desconocido])
     assert resultado.incluidos == ()
     assert resultado.descartados == 1
+    assert resultado.descartados_por_tipo == 1
+    assert resultado.descartados_por_tamano == 0
+    assert resultado.descartados_por_cantidad == 0
+    assert resultado.descartados_por_cuerpo == 0
 
 
 def test_maximo_10_adjuntos_por_entrada() -> None:
@@ -107,6 +117,10 @@ def test_maximo_10_adjuntos_por_entrada() -> None:
     resultado = empacar(_META_JSON, candidatos)
     assert len(resultado.incluidos) == LIMITE_ADJUNTOS_POR_ENTRADA
     assert resultado.descartados == 2
+    assert resultado.descartados_por_cantidad == 2
+    assert resultado.descartados_por_tamano == 0
+    assert resultado.descartados_por_tipo == 0
+    assert resultado.descartados_por_cuerpo == 0
 
 
 def test_empaque_mide_el_cuerpo_real_en_el_limite_exacto() -> None:
@@ -151,6 +165,7 @@ def test_empaque_mide_el_cuerpo_real_en_el_limite_exacto() -> None:
     )
     assert len(resultado_en_el_limite.incluidos) == 2
     assert resultado_en_el_limite.descartados == 0
+    assert resultado_en_el_limite.descartados_por_cuerpo == 0
 
     segundo_un_byte_mas = segundo_en_el_limite + b"0"
     resultado_un_byte_mas = empacar(
@@ -162,6 +177,32 @@ def test_empaque_mide_el_cuerpo_real_en_el_limite_exacto() -> None:
     )
     assert [nombre for nombre, _, _ in resultado_un_byte_mas.incluidos] == ["primero.pdf"]
     assert resultado_un_byte_mas.descartados == 1
+    assert resultado_un_byte_mas.descartados_por_cuerpo == 1
+    assert resultado_un_byte_mas.descartados_por_tamano == 0
+
+
+def test_tres_razones_de_descarte_se_cuentan_por_separado_en_una_sola_llamada() -> None:
+    """BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- size, type and count each fire
+    on a DIFFERENT candidate in the same `empacar` call, proving the four
+    counters are independent rather than one reason's count leaking into
+    another's."""
+    demasiado_grande = AdjuntoCandidato(
+        nombre="grande.pdf", contenido=_pdf(LIMITE_TAMANO_ARCHIVO_BYTES + 1)
+    )
+    tipo_desconocido = AdjuntoCandidato(nombre="misterio.bin", contenido=b"no reconocible")
+    aceptados = [AdjuntoCandidato(nombre=f"a{i}.pdf", contenido=_pdf(10)) for i in range(LIMITE_ADJUNTOS_POR_ENTRADA)]
+    sobra_por_cantidad = AdjuntoCandidato(nombre="sobra.pdf", contenido=_pdf(10))
+
+    resultado = empacar(
+        _META_JSON, [demasiado_grande, tipo_desconocido, *aceptados, sobra_por_cantidad]
+    )
+
+    assert len(resultado.incluidos) == LIMITE_ADJUNTOS_POR_ENTRADA
+    assert resultado.descartados_por_tamano == 1
+    assert resultado.descartados_por_tipo == 1
+    assert resultado.descartados_por_cantidad == 1
+    assert resultado.descartados_por_cuerpo == 0
+    assert resultado.descartados == 3
 
 
 def test_lo_que_no_cabe_se_descarta_y_se_sigue_intentando_con_el_resto() -> None:
@@ -183,3 +224,7 @@ def test_lo_que_no_cabe_se_descarta_y_se_sigue_intentando_con_el_resto() -> None
     nombres_incluidos = [nombre for nombre, _, _ in resultado.incluidos]
     assert nombres_incluidos == ["primero.pdf", "tercero.pdf"]
     assert resultado.descartados == 1
+    assert resultado.descartados_por_cuerpo == 1
+    assert resultado.descartados_por_tamano == 0
+    assert resultado.descartados_por_tipo == 0
+    assert resultado.descartados_por_cantidad == 0

@@ -635,6 +635,10 @@ def ejecutar_pasada_reenvio(
             )
             empaque = empacar(meta.como_json(), list(origen.adjuntos))
             contadores.adjuntos_descartados += empaque.descartados
+            contadores.adjuntos_descartados_por_tamano += empaque.descartados_por_tamano
+            contadores.adjuntos_descartados_por_tipo += empaque.descartados_por_tipo
+            contadores.adjuntos_descartados_por_cantidad += empaque.descartados_por_cantidad
+            contadores.adjuntos_descartados_por_cuerpo += empaque.descartados_por_cuerpo
 
             resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
 

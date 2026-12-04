@@ -389,6 +389,75 @@ def test_adjunto_se_detecta_y_se_descarga() -> None:
     assert completo.cuerpo_html == "cuerpo"
 
 
+def test_adjunto_sobre_el_limite_de_tamano_no_se_descarga() -> None:
+    """BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- the SAME `format=full` fetch
+    that built this metadata already reported this attachment's own size;
+    a file already known to be over `adjuntos.LIMITE_TAMANO_ARCHIVO_BYTES`
+    must never reach the dedicated `attachments.get` call at all."""
+    from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
+
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_cuerpo("text/plain", b"cuerpo"),
+            _parte_adjunto(
+                nombre="grande.pdf", id_adjunto="a1", tamano=LIMITE_TAMANO_ARCHIVO_BYTES + 1
+            ),
+        ],
+    }
+    llamadas_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m1/attachments/a1"):
+            llamadas_adjunto.append(request)
+            return httpx.Response(200, json={"size": 1, "data": _b64url(b"x")})
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    assert metadatos[0].tamano == LIMITE_TAMANO_ARCHIVO_BYTES + 1
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert not llamadas_adjunto
+    assert completo.adjuntos == ()
+
+
+def test_adjunto_sin_tamano_reportado_sigue_el_camino_viejo() -> None:
+    """A `size` of 0 can never exceed the cap, so this attachment is still
+    fetched and left for `empacar` to judge on its real bytes -- unchanged
+    from before this slice."""
+    contenido = b"%PDF-chico"
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_cuerpo("text/plain", b"cuerpo"),
+            _parte_adjunto(nombre="chico.pdf", id_adjunto="a1", tamano=0),
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m1/attachments/a1"):
+            return httpx.Response(200, json={"size": len(contenido), "data": _b64url(contenido)})
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].contenido == contenido
+
+
 def test_adjunto_en_linea_no_se_descarga() -> None:
     payload = {
         "mimeType": "multipart/mixed",
