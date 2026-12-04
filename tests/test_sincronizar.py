@@ -491,6 +491,78 @@ def test_regla_c_con_adjunto_zip_en_linea_se_reenvia_con_el_adjunto(tmp_path) ->
     assert b"factura.zip" in capturado["cuerpo"]
 
 
+def test_adjunto_demasiado_grande_se_descarta_sin_descargarlo_y_se_cuenta_por_tamano(tmp_path) -> None:
+    """BUZON-ADJUNTO-TAMANO-PREFILTRO-1 end to end, through a REAL
+    `GraphClient`: a message whose own attachment metadata already
+    reports a size over the cap never reaches the per-attachment GET, the
+    message itself still forwards (the body alone is enough), and the
+    drop is counted under `adjuntos_descartados_por_tamano`."""
+    from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
+
+    grande = b"%PDF-" + b"0" * LIMITE_TAMANO_ARCHIVO_BYTES
+    mensajes = [
+        MensajeFalso(
+            id="m1", remitente="notificaciones@banco-ejemplo.com", adjuntos=[("grande.pdf", grande)]
+        )
+    ]
+    transporte_base = _transporte_graph(mensajes)
+    llamadas_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-2] == "attachments":
+            llamadas_adjunto.append(request)
+        return transporte_base.handler(request)
+
+    cliente_graph = GraphClient("token", transport=httpx.MockTransport(handler))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert not llamadas_adjunto
+    assert resultado.contadores.adjuntos_descartados == 1
+    assert resultado.contadores.adjuntos_descartados_por_tamano == 1
+    assert resultado.contadores.adjuntos_descartados_por_tipo == 0
+    assert resultado.contadores.adjuntos_descartados_por_cantidad == 0
+    assert resultado.contadores.adjuntos_descartados_por_cuerpo == 0
+
+
+def test_adjuntos_descartados_por_razon_se_propagan_desde_empacar(tmp_path) -> None:
+    """BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- a type `sniff_tipo_contenido`
+    does not recognise and the 10-attachments-per-entry cap each fire on a
+    DIFFERENT attachment of the SAME message, through a real `GraphClient`,
+    proving `Contadores`' own breakdown is wired from `adjuntos.empacar`
+    unchanged."""
+    adjuntos = [("misterio.bin", b"no reconocible")] + [
+        (f"a{i}.pdf", b"%PDF-" + bytes([i])) for i in range(11)
+    ]
+    mensajes = [
+        MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com", adjuntos=adjuntos)
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.adjuntos_descartados_por_tipo == 1
+    assert resultado.contadores.adjuntos_descartados_por_cantidad == 1
+    assert resultado.contadores.adjuntos_descartados_por_tamano == 0
+    assert resultado.contadores.adjuntos_descartados_por_cuerpo == 0
+    assert resultado.contadores.adjuntos_descartados == 2
+
+
 def test_finanzas_reporta_adjunto_omitido_en_entrada_reenviada_se_cuenta(tmp_path) -> None:
     """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N -- Finanzas' own `201`
     response can report `adjuntos_omitidos > 0` even for an entry it

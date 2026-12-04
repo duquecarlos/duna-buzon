@@ -122,6 +122,7 @@ from typing import Any
 import httpx
 
 from duna_buzon import temporizadores
+from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
 from duna_buzon.graph import (
     AdjuntoDescargado,
     AdjuntoMetadata,
@@ -595,6 +596,7 @@ class GmailClient:
 
         adjuntos: list[AdjuntoDescargado] = []
         en_linea_incluidos = 0
+        descartados_por_tamano = 0
         for metadato in metadatos_adjuntos:
             # An INLINE attachment (Gmail's own `Content-Disposition`
             # header, `_es_en_linea`) is almost always a decorative image
@@ -608,6 +610,15 @@ class GmailClient:
             if metadato.es_en_linea and not nombre_parece_adjunto_financiero(metadato.nombre):
                 continue
             if not metadato.id:
+                continue
+            # BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- `listar_adjuntos_
+            # metadata` already read this attachment's own declared size
+            # off the SAME `format=full` fetch; a file already known to be
+            # over `empacar`'s own cap is skipped before the dedicated
+            # `attachments.get` call below, never fetched only to be
+            # dropped moments later by `adjuntos.empacar`.
+            if metadato.tamano > LIMITE_TAMANO_ARCHIVO_BYTES:
+                descartados_por_tamano += 1
                 continue
             hoja = hojas_por_id.get(metadato.id)
             if hoja is not None and hoja.datos is not None:
@@ -635,6 +646,7 @@ class GmailClient:
             adjuntos=tuple(adjuntos),
             adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
+            adjuntos_descartados_por_tamano=descartados_por_tamano,
         )
 
     def obtener_adjunto_crudo(self, id_mensaje: str, metadato: AdjuntoMetadata) -> bytes | None:

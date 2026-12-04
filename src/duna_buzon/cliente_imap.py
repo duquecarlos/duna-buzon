@@ -201,6 +201,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from duna_buzon import temporizadores
+from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
 from duna_buzon.graph import AdjuntoDescargado, AdjuntoMetadata, MensajeCompleto, MensajeResumen
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import nombre_parece_adjunto_financiero
@@ -1231,6 +1232,7 @@ class ClienteImap:
 
         adjuntos: list[AdjuntoDescargado] = []
         en_linea_incluidos = 0
+        descartados_por_tamano = 0
         for metadato in metadatos_adjuntos:
             # An INLINE attachment (BODYSTRUCTURE's own disposition
             # extension, `_ParteHoja.es_en_linea`) is almost always a
@@ -1246,6 +1248,17 @@ class ClienteImap:
             hoja = hojas.get(metadato.id)
             if hoja is None:
                 continue
+            # BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- BODYSTRUCTURE already
+            # carries this part's own octet count (`listar_adjuntos_
+            # metadata`'s own `tamano`); a file already known to be over
+            # `empacar`'s own cap is skipped before the `BODY.PEEK` fetch
+            # below, never fetched only to be dropped moments later by
+            # `adjuntos.empacar`. A genuinely zero-byte BODYSTRUCTURE size
+            # (no real report) can never exceed the cap, so this never
+            # changes behaviour for a part IMAP did not report a size for.
+            if metadato.tamano > LIMITE_TAMANO_ARCHIVO_BYTES:
+                descartados_por_tamano += 1
+                continue
             _, literal = self._fetch_uno(uid, f"BODY.PEEK[{hoja.numero}]")
             contenido = _decodificar_contenido(literal or b"", hoja.codificacion)
             adjuntos.append(AdjuntoDescargado(nombre=metadato.nombre or "adjunto", contenido=contenido))
@@ -1257,6 +1270,7 @@ class ClienteImap:
             adjuntos=tuple(adjuntos),
             adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
+            adjuntos_descartados_por_tamano=descartados_por_tamano,
         )
 
     def obtener_adjunto_crudo(self, id_mensaje: str, metadato: AdjuntoMetadata) -> bytes | None:

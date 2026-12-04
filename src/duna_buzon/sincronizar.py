@@ -133,6 +133,19 @@ class Contadores:
     # exactly like a 413/422 does -- never a new kind of output.
     omitidos_por_413_422: int = 0
     adjuntos_descartados: int = 0
+    # BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- the SAME total `adjuntos_
+    # descartados` above counts, split by WHY: a size over `adjuntos.
+    # LIMITE_TAMANO_ARCHIVO_BYTES` (caught either by a provider's own
+    # pre-fetch check, `MensajeCompleto.adjuntos_descartados_por_tamano`,
+    # or by `adjuntos.empacar` itself), a type `sniff_tipo_contenido` does
+    # not recognise, the 10-attachments-per-entry cap, or the whole-request
+    # 12,582,912-byte budget. `adjuntos_descartados` keeps meaning exactly
+    # what it always did -- every existing reader stays correct -- these
+    # four are a NEW breakdown of the same count, never a second total.
+    adjuntos_descartados_por_tamano: int = 0
+    adjuntos_descartados_por_tipo: int = 0
+    adjuntos_descartados_por_cantidad: int = 0
+    adjuntos_descartados_por_cuerpo: int = 0
     # BUZON-REENVIO-REMITENTE-1 -- a `reenvio` source only: the message's own
     # forwarding mailbox was not the one Cuenta Duna already has on file (or
     # could not be checked at all -- Cuenta unreachable, or no identifiable
@@ -546,6 +559,7 @@ def ejecutar_pasada(
                     cuerpo_texto = cuerpo_texto_anidado
                     candidatos_adjuntos = list(adjuntos_anidados)
                     adjuntos_descartados_proveedor = 0
+                    adjuntos_descartados_por_tamano_proveedor = 0
                     adjuntos_en_linea_incluidos_proveedor = 0
                 else:
                     completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
@@ -554,6 +568,7 @@ def ejecutar_pasada(
                         AdjuntoCandidato(nombre=a.nombre, contenido=a.contenido) for a in completo.adjuntos
                     ]
                     adjuntos_descartados_proveedor = completo.adjuntos_descartados
+                    adjuntos_descartados_por_tamano_proveedor = completo.adjuntos_descartados_por_tamano
                     adjuntos_en_linea_incluidos_proveedor = completo.adjuntos_en_linea_incluidos
                 asunto = truncar_asunto(asunto_entrada) if asunto_entrada is not None else None
 
@@ -574,7 +589,17 @@ def ejecutar_pasada(
                 _avanzar(mensaje)
                 continue
 
-            contadores.adjuntos_descartados += adjuntos_descartados_proveedor + empaque.descartados
+            contadores.adjuntos_descartados += (
+                adjuntos_descartados_proveedor
+                + adjuntos_descartados_por_tamano_proveedor
+                + empaque.descartados
+            )
+            contadores.adjuntos_descartados_por_tamano += (
+                adjuntos_descartados_por_tamano_proveedor + empaque.descartados_por_tamano
+            )
+            contadores.adjuntos_descartados_por_tipo += empaque.descartados_por_tipo
+            contadores.adjuntos_descartados_por_cantidad += empaque.descartados_por_cantidad
+            contadores.adjuntos_descartados_por_cuerpo += empaque.descartados_por_cuerpo
             contadores.adjuntos_en_linea_incluidos += adjuntos_en_linea_incluidos_proveedor
 
             resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)

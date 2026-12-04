@@ -173,6 +173,7 @@ from typing import Any
 import httpx
 
 from duna_buzon import temporizadores
+from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
 from duna_buzon.graph import (
     AdjuntoDescargado,
     AdjuntoMetadata,
@@ -505,6 +506,7 @@ class ZohoMailClient:
 
         adjuntos: list[AdjuntoDescargado] = []
         en_linea_incluidos = 0
+        descartados_por_tamano = 0
         for metadato in metadatos_adjuntos:
             # An INLINE attachment (Zoho's own `isInline`) is almost always a
             # decorative image referenced from the HTML body -- but UNLESS its
@@ -519,6 +521,15 @@ class ZohoMailClient:
             if metadato.es_en_linea and not nombre_parece_adjunto_financiero(metadato.nombre):
                 continue
             if not metadato.id:
+                continue
+            # BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- `listar_adjuntos_metadata`
+            # already read `attachmentSize` off Zoho's own `attachmentinfo`
+            # listing; a file already known to be over `empacar`'s own cap
+            # is skipped before the dedicated `attachments/{id}` GET below,
+            # never fetched only to be dropped moments later by `adjuntos.
+            # empacar`.
+            if metadato.tamano > LIMITE_TAMANO_ARCHIVO_BYTES:
+                descartados_por_tamano += 1
                 continue
             respuesta_adjunto = self._get(
                 f"/api/accounts/{account_id}/folders/{carpeta_id}/messages/{id_mensaje}"
@@ -539,4 +550,5 @@ class ZohoMailClient:
             cuerpo_html=cuerpo_html,
             adjuntos=tuple(adjuntos),
             adjuntos_en_linea_incluidos=en_linea_incluidos,
+            adjuntos_descartados_por_tamano=descartados_por_tamano,
         )

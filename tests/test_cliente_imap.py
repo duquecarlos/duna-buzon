@@ -623,6 +623,37 @@ def test_charset_de_cuerpo_desconocido_no_bloquea_la_pasada() -> None:
     assert completo.cuerpo_html == "café ☕"
 
 
+def test_adjunto_sobre_el_limite_de_tamano_no_se_descarga() -> None:
+    """BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- BODYSTRUCTURE already carries
+    this part's own octet count; a file already known to be over `adjuntos.
+    LIMITE_TAMANO_ARCHIVO_BYTES` must never reach the `BODY.PEEK` fetch at
+    all."""
+    from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
+
+    mensajes = [
+        _mensaje_con_adjunto(
+            1,
+            nombre_adjunto="grande.zip",
+            contenido_adjunto=b"PK\x03\x04" + b"0" * LIMITE_TAMANO_ARCHIVO_BYTES,
+        )
+    ]
+    with _ServidorImapFalso(mensajes) as servidor:
+        cliente = _cliente(servidor)
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        assert metadatos[0].tamano == LIMITE_TAMANO_ARCHIVO_BYTES + 4
+
+        completo = cliente.obtener_mensaje_completo("1", metadatos)
+        comandos_antes_de_cerrar = len(servidor.comandos)
+        cliente.cerrar()
+
+    assert not completo.adjuntos
+    assert completo.adjuntos_descartados_por_tamano == 1
+    comandos_fetch_seccion = [
+        c for c in servidor.comandos[:comandos_antes_de_cerrar] if "BODY.PEEK[2]" in c
+    ]
+    assert not comandos_fetch_seccion
+
+
 def test_adjunto_en_linea_se_lista_pero_nunca_se_descarga() -> None:
     mensajes = [_mensaje_con_adjunto(1, nombre_adjunto="logo.png", adjunto_en_linea=True)]
     with _ServidorImapFalso(mensajes) as servidor:

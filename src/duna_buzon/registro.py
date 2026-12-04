@@ -23,8 +23,12 @@ anyway because their own name looked PDF/XML/ZIP-shaped
 plus -- only when nonzero -- how many attachments FINANZAS ITSELF dropped
 from an entry it otherwise stored, read straight off its own 200/201
 response body (`adjuntos_omitidos_por_finanzas`,
-BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N) -- never a sender, a subject, a
-body, a filename, a token, a cache or a Graph message id."""
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N), plus -- only for whichever
+reasons actually fired -- a breakdown of `adjuntos_descartados` by WHY:
+size, type, count or whole-body budget (`adjuntos_descartados_por_tamano`/
+`_por_tipo`/`_por_cantidad`/`_por_cuerpo`, BUZON-ADJUNTO-DESCARTADO-RAZON-1)
+-- never a sender, a subject, a body, a filename, a token, a cache or a
+Graph message id."""
 
 from __future__ import annotations
 
@@ -61,6 +65,20 @@ def linea_resumen(
         f"omitidos_por_413_422={contadores.omitidos_por_413_422}",
         f"adjuntos_descartados={contadores.adjuntos_descartados}",
     ]
+    # BUZON-ADJUNTO-DESCARTADO-RAZON-1 -- a breakdown of `adjuntos_
+    # descartados` above by WHY, never a second total: only the reasons
+    # that actually fired this pass are shown, the same "only shown when
+    # nonzero" rule every other optional counter here already follows. A
+    # pass with nothing dropped, or whose provider reports no size at all,
+    # has a byte-identical line to before this slice.
+    if contadores.adjuntos_descartados_por_tamano:
+        partes.append(f"adjuntos_descartados_por_tamano={contadores.adjuntos_descartados_por_tamano}")
+    if contadores.adjuntos_descartados_por_tipo:
+        partes.append(f"adjuntos_descartados_por_tipo={contadores.adjuntos_descartados_por_tipo}")
+    if contadores.adjuntos_descartados_por_cantidad:
+        partes.append(f"adjuntos_descartados_por_cantidad={contadores.adjuntos_descartados_por_cantidad}")
+    if contadores.adjuntos_descartados_por_cuerpo:
+        partes.append(f"adjuntos_descartados_por_cuerpo={contadores.adjuntos_descartados_por_cuerpo}")
     # A SUBSET of `omitidos_por_reglas` above (`reglas.
     # parece_financiero_sin_coincidir`), only shown when it actually found
     # one -- the same "only shown when nonzero" rule every other optional
