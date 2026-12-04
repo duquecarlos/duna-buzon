@@ -332,11 +332,14 @@ without SSH'ing in to run `journalctl` by hand:
 sudo -n /usr/local/sbin/duna-deploy-buzon registros <unidad> [n]
 ```
 
-`<unidad>` is `duna-buzon.service` or `duna-buzon.timer` -- a fixed allowlist, never a pattern. `n` is a
-positive integer, capped at 200, defaulting to 40 when left out. This runs exactly `journalctl -u
-<unidad> -n <n> --no-pager -o cat` -- the unit name is passed as `journalctl`'s own `-u` argument, never
-built into a shell string -- and pipes the result through a redaction filter before printing it: the
-credentials half of any `postgres://`/`postgresql://` URL, and the value of any
+`<unidad>` is `duna-buzon.service` or `duna-buzon.timer` -- a fixed allowlist, never a pattern. As of
+`BUZON-ESTADO-UNIDAD-HONESTA-1`, the bare repo name `duna-buzon` is also accepted, as a convenience alias
+resolved to the main job unit (`duna-buzon.service`) before that allowlist check -- `registros duna-buzon`
+and `registros duna-buzon.service` are the same call; the timer's own logs still need its full name
+(`duna-buzon.timer`). `n` is a positive integer, capped at 200, defaulting to 40 when left out. This runs
+exactly `journalctl -u <unidad> -n <n> --no-pager -o cat` -- the unit name is passed as `journalctl`'s own
+`-u` argument, never built into a shell string -- and pipes the result through a redaction filter before
+printing it: the credentials half of any `postgres://`/`postgresql://` URL, and the value of any
 `...SECRET=`/`...TOKEN=`/`...PASSWORD=`/`...KEY=` assignment, each become `***`. `status` runs this same
 redacted `journalctl` call on its own, automatically, for the last 30 lines of `duna-buzon.service`
 whenever that unit's `systemctl is-active` reports `failed` -- so a failing pass is diagnosable from

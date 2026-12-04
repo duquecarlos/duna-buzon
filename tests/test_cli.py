@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -569,9 +570,44 @@ def test_estado_repara_permisos_e_imprime_la_linea(
     assert "permisos: directorios=1 archivos=1" in salida.out
 
 
-def test_sincronizar_sin_cuenta_retorna_1_y_nunca_toca_graph(
+def test_estado_imprime_permisos_por_fuente(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], no_es_windows: None
+) -> None:
+    """BUZON-ESTADO-UNIDAD-HONESTA-1 -- one line per source, naming its own
+    directory's mode and owner and a count of files under it NOT at 0600,
+    so read-only can be confirmed on the host without a hand `stat`."""
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    cripto.escribir_archivo_sensible(directorio / "credencial.bin", b"contenido")
+    archivo_suelto = directorio / "legado.bin"
+    archivo_suelto.write_bytes(b"x")
+    os.chmod(archivo_suelto, 0o644)
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "fuente=hotmail-carlos permisos directorio=0700 propietario=" in salida
+    assert "archivos_no_0600=1" in salida
+
+
+def test_estado_imprime_permisos_por_fuente_en_windows_no_revienta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path)
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "fuente=hotmail-carlos permisos directorio=" in salida
+    assert "archivos_no_0600=" in salida
+
+
+def test_sincronizar_sin_cuenta_no_es_fallo_del_pase_y_nunca_toca_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """BUZON-ESTADO-UNIDAD-HONESTA-1 -- an auth stop that needs `entrar` is
+    already alerted (`alertas --json`, the Cuenta heartbeat), so it no
+    longer fails the unit's own exit code -- it is still printed and
+    marked exactly as before."""
     config = _config(tmp_path)
     directorio = _escribir_fuente(tmp_path)
     _escribir_reglas_vacias(directorio)
@@ -581,7 +617,7 @@ def test_sincronizar_sin_cuenta_retorna_1_y_nunca_toca_graph(
 
     monkeypatch.setattr(auth, "obtener_token", falso_obtener_token)
 
-    assert cli.comando_sincronizar(config) == 1
+    assert cli.comando_sincronizar(config) == 0
     salida = capsys.readouterr()
     assert "entrar" in salida.err
     assert "fuente=hotmail-carlos" in salida.err
@@ -638,23 +674,30 @@ class _ProveedorFalsoConMarcaBuzon:
 
 
 @pytest.mark.parametrize(
-    "resultado_falso_kwargs,motivo_esperado",
+    "resultado_falso_kwargs,motivo_esperado,exit_code_esperado",
     [
+        # BUZON-ESTADO-UNIDAD-HONESTA-1 -- a permanent Finanzas rejection
+        # and an auth stop are both already alerted elsewhere, so neither
+        # fails the unit's own exit code; a transient error still does.
         (
             {"detenida_por_rechazo_permanente": True, "motivo": "finanzas enviar http=403"},
             "finanzas enviar http=403",
+            0,
         ),
         (
             {"detenida_por_error_transitorio": True, "motivo": "finanzas enviar http=503"},
             "finanzas enviar http=503",
+            1,
         ),
         (
             {"detenida_por_autenticacion": True, "motivo": "graph listar http=401"},
             "graph listar http=401",
+            0,
         ),
         (
             {"detenida_por_error_transitorio": True, "motivo": "graph adjuntos error=ConnectError"},
             "graph adjuntos error=ConnectError",
+            1,
         ),
     ],
 )
@@ -664,6 +707,7 @@ def test_sincronizar_detenida_imprime_el_motivo_en_stderr_y_en_estado(
     capsys: pytest.CaptureFixture[str],
     resultado_falso_kwargs: dict,
     motivo_esperado: str,
+    exit_code_esperado: int,
 ) -> None:
     from duna_buzon.sincronizar import Contadores, ResultadoPasada
 
@@ -679,7 +723,7 @@ def test_sincronizar_detenida_imprime_el_motivo_en_stderr_y_en_estado(
     )
     monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
 
-    assert cli.comando_sincronizar(config) == 1
+    assert cli.comando_sincronizar(config) == exit_code_esperado
 
     salida = capsys.readouterr()
     assert salida.err.strip() == f"fuente=hotmail-carlos parada: {motivo_esperado}"
@@ -730,7 +774,7 @@ def test_sincronizar_fallo_inesperado_en_una_fuente_no_detiene_las_demas(
     def falso_ejecutar_una_fuente(cfg, fuente, cliente_finanzas, *, token_cuenta=None):  # type: ignore[no-untyped-def]
         if fuente.id == "fuente-rota":
             raise ValueError("algo nunca antes visto")
-        return "vistos=3 reenviados=3", None, False
+        return "vistos=3 reenviados=3", None, False, False
 
     monkeypatch.setattr(cli, "_ejecutar_una_fuente", falso_ejecutar_una_fuente)
 
@@ -1130,11 +1174,65 @@ def test_una_fuente_fallando_no_detiene_a_las_demas(
         cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=3))
     )
 
-    assert cli.comando_sincronizar(config) == 1
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- the only failure here is an auth
+    # stop, already alerted elsewhere, so this does not fail the pass.
+    assert cli.comando_sincronizar(config) == 0
     salida = capsys.readouterr()
     assert "fuente=hotmail-carlos vistos=3" in salida.out
     assert "fuente=otra-fuente" in salida.err
     assert "entrar" in salida.err
+
+
+def test_todas_las_fuentes_sanas_sale_cero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-ESTADO-UNIDAD-HONESTA-1 -- a pass where every source finishes
+    cleanly (no `motivo` at all) exits 0, exactly as before this slice."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    directorio_b = _escribir_fuente(tmp_path, id="otra-fuente", direccion="otra@hotmail.com")
+    _escribir_reglas_vacias(directorio_b)
+
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert salida.err == ""
+
+
+def test_una_fuente_auth_y_otra_con_error_inesperado_falla_el_pase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-ESTADO-UNIDAD-HONESTA-1 -- the exit code is 0 only when EVERY
+    stopped source stopped on an already-alerted kind (auth, or a
+    permanent Finanzas rejection). One source stopped on auth (alerted)
+    alongside another stopped on an unexpected exception (never alerted,
+    BUZON-CLI-PER-SOURCE-CATCHALL-1) still fails the pass."""
+
+    def falso_ejecutar_una_fuente(cfg, fuente, cliente_finanzas, *, token_cuenta=None):  # type: ignore[no-untyped-def]
+        if fuente.id == "otra-fuente":
+            raise ValueError("algo nunca antes visto")
+        return "vistos=0", "auth error=no account is signed in: run entrar", True, False
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    directorio_b = _escribir_fuente(tmp_path, id="otra-fuente", direccion="otra@hotmail.com")
+    _escribir_reglas_vacias(directorio_b)
+
+    monkeypatch.setattr(cli, "_ejecutar_una_fuente", falso_ejecutar_una_fuente)
+
+    assert cli.comando_sincronizar(config) == 1
+    salida = capsys.readouterr()
+    assert "fuente=hotmail-carlos parada: auth error=" in salida.err
+    assert "fuente=otra-fuente parada: error inesperado=ValueError" in salida.err
 
 
 def test_parada_nunca_imprime_el_token_el_remitente_ni_el_asunto(
@@ -1199,7 +1297,10 @@ def test_parada_nunca_imprime_el_token_el_remitente_ni_el_asunto(
         lambda cfg: FinanzasClient(cfg, transport=httpx.MockTransport(finanzas_handler)),
     )
 
-    assert cli.comando_sincronizar(config) == 1
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- a permanent Finanzas rejection (403)
+    # is already alerted elsewhere, so it does not fail the unit's exit
+    # code either; the redaction this test checks is unaffected.
+    assert cli.comando_sincronizar(config) == 0
 
     salida = capsys.readouterr()
     assert salida.err.strip() == "fuente=hotmail-carlos parada: finanzas enviar http=403"
@@ -3438,7 +3539,10 @@ def test_fallo_de_auth_temprano_marca_la_alerta(
         raise auth.SinCuentaError("no account is signed in: run entrar")
 
     monkeypatch.setattr(auth, "obtener_token", falso_obtener_token)
-    assert cli.comando_sincronizar(config) == 1
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- an auth stop is already alerted
+    # elsewhere, so it is no longer a unit failure, even though the alert
+    # marker it checks below is still set exactly as before.
+    assert cli.comando_sincronizar(config) == 0
     assert modulo_alerta.cargar_auth_fallando_desde(str(directorio)) == momento
 
 
@@ -3455,11 +3559,11 @@ def test_fallo_de_auth_repetido_conserva_el_primer_momento(
 
     primero = datetime.datetime(2026, 11, 20, 8, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr(cli, "_ahora", lambda: primero)
-    assert cli.comando_sincronizar(config) == 1
+    assert cli.comando_sincronizar(config) == 0
 
     segundo = datetime.datetime(2026, 11, 20, 20, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr(cli, "_ahora", lambda: segundo)
-    assert cli.comando_sincronizar(config) == 1
+    assert cli.comando_sincronizar(config) == 0
 
     assert modulo_alerta.cargar_auth_fallando_desde(str(directorio)) == primero
 
@@ -3482,7 +3586,7 @@ def test_fallo_de_auth_durante_la_pasada_marca_la_alerta(
 
     momento = datetime.datetime(2026, 11, 20, 9, 0, tzinfo=datetime.UTC)
     monkeypatch.setattr(cli, "_ahora", lambda: momento)
-    assert cli.comando_sincronizar(config) == 1
+    assert cli.comando_sincronizar(config) == 0
     assert modulo_alerta.cargar_auth_fallando_desde(str(directorio)) == momento
 
 
@@ -3569,7 +3673,9 @@ def test_rechazo_permanente_limpia_la_alerta(
         motivo="finanzas enviar http=403",
     )
     monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
-    assert cli.comando_sincronizar(config) == 1
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- a permanent Finanzas rejection is
+    # already alerted elsewhere, so it is no longer a unit failure either.
+    assert cli.comando_sincronizar(config) == 0
     assert modulo_alerta.cargar_auth_fallando_desde(str(directorio)) is None
 
 
@@ -3920,7 +4026,9 @@ def test_rechazo_permanente_persistido_en_el_historial_tras_una_pasada_real(
     )
     monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
 
-    assert cli.comando_sincronizar(config) == 1
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- already alerted, so not a unit
+    # failure; the historial entry it writes is still checked below.
+    assert cli.comando_sincronizar(config) == 0
     capsys.readouterr()
 
     from duna_buzon import historial as modulo_historial
@@ -4102,7 +4210,9 @@ def test_parada_de_auth_en_el_journal_lleva_alerta_si_tras_el_umbral(
     monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
     monkeypatch.setattr(cli, "_ahora", lambda: desde + datetime.timedelta(hours=26))
 
-    assert cli.comando_sincronizar(config) == 1
+    # BUZON-ESTADO-UNIDAD-HONESTA-1 -- an auth stop is already alerted
+    # elsewhere (the "alerta=si" line below), so it is not a unit failure.
+    assert cli.comando_sincronizar(config) == 0
     salida = capsys.readouterr()
     assert salida.err.strip() == "fuente=hotmail-carlos parada: graph listar http=401 alerta=si"
 
@@ -4123,7 +4233,7 @@ def test_parada_de_auth_sin_pasar_el_umbral_no_lleva_alerta_si(
     )
     monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
 
-    assert cli.comando_sincronizar(config) == 1
+    assert cli.comando_sincronizar(config) == 0
     salida = capsys.readouterr()
     assert salida.err.strip() == "fuente=hotmail-carlos parada: graph listar http=401"
 
