@@ -1017,6 +1017,135 @@ def test_listar_carpetas_401_lanza_error_de_autenticacion() -> None:
     cliente.cerrar()
 
 
+# BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1 -- the actual Microsoft
+# twin of the IMAP report's own Junk/Spam 7-day ARRIVAL count, never the
+# plain running total `total_junk` already carried.
+
+
+def test_listar_carpetas_sin_desde_7_dias_no_hace_llamada_extra() -> None:
+    # `desde_7_dias=None` (the default, and every call before this slice)
+    # means today's behaviour exactly: no second GET for the count.
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(request.url.path)
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200, json={"value": [{"displayName": "Correo no deseado", "id": "CCC"}]}
+            )
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC", "totalItemCount": 9})
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    cliente = _cliente_con(handler)
+    carpetas = cliente.listar_carpetas()
+    cliente.cerrar()
+
+    assert carpetas[0].ultimos_7_dias is None
+    assert carpetas[0].ultimos_7_dias_error is None
+    assert sum(1 for ruta in llamadas if "/messages" in ruta) == 0
+
+
+def test_listar_carpetas_con_desde_7_dias_cuenta_mensajes_de_junk() -> None:
+    llamadas_messages: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {"displayName": "Bandeja de entrada", "id": "AAA"},
+                        {"displayName": "Correo no deseado", "id": "CCC"},
+                    ]
+                },
+            )
+        if segmentos[-1] == "inbox":
+            return httpx.Response(200, json={"id": "AAA"})
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC", "totalItemCount": 9})
+        if segmentos[-1] == "messages":
+            llamadas_messages.append(request)
+            assert dict(request.url.params) == {
+                "$filter": "receivedDateTime ge 2026-03-01T00:00:00Z",
+                "$select": "id",
+                "$top": "50",
+            }
+            return httpx.Response(200, json={"value": [{"id": "m1"}, {"id": "m2"}]})
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    cliente = _cliente_con(handler)
+    carpetas = cliente.listar_carpetas(desde_7_dias=_DESDE)
+    cliente.cerrar()
+
+    por_nombre = {c.nombre: c for c in carpetas}
+    assert por_nombre["Correo no deseado"].ultimos_7_dias == 2
+    assert por_nombre["Correo no deseado"].ultimos_7_dias_error is None
+    # Still carries the unrelated running total too, unaffected.
+    assert por_nombre["Correo no deseado"].total_junk == 9
+    # Never on an unrelated row.
+    assert por_nombre["Bandeja de entrada"].ultimos_7_dias is None
+    assert len(llamadas_messages) == 1
+    assert llamadas_messages[0].url.path.endswith("/me/mailFolders/CCC/messages")
+
+
+def test_listar_carpetas_cuenta_pagina_hasta_agotar_nextlink() -> None:
+    paginas = [
+        {
+            "value": [{"id": "m1"}, {"id": "m2"}],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/CCC/messages?$skip=2",
+        },
+        {"value": [{"id": "m3"}]},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200, json={"value": [{"displayName": "Correo no deseado", "id": "CCC"}]}
+            )
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC"})
+        if segmentos[-1] == "messages":
+            return httpx.Response(200, json=paginas.pop(0))
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    cliente = _cliente_con(handler)
+    carpetas = cliente.listar_carpetas(desde_7_dias=_DESDE)
+    cliente.cerrar()
+
+    assert carpetas[0].ultimos_7_dias == 3
+    assert not paginas  # both pages were actually fetched, not just the first
+
+
+def test_listar_carpetas_7_dias_falla_sin_perder_total_junk_ni_mensajes() -> None:
+    # The count's own failure never drops this row or its other fields --
+    # `ultimos_7_dias_error` carries the reason instead.
+    def handler(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "mailFolders":
+            return httpx.Response(
+                200, json={"value": [{"displayName": "Correo no deseado", "id": "CCC"}]}
+            )
+        if segmentos[-1] == "junkemail":
+            return httpx.Response(200, json={"id": "CCC", "totalItemCount": 9})
+        if segmentos[-1] == "messages":
+            return httpx.Response(503, json={"error": {"message": "unavailable"}})
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    cliente = GraphClient(
+        "token-falso", transport=httpx.MockTransport(handler), dormir=lambda segundos: None
+    )
+    carpetas = cliente.listar_carpetas(desde_7_dias=_DESDE)
+    cliente.cerrar()
+
+    assert carpetas[0].total_junk == 9
+    assert carpetas[0].ultimos_7_dias is None
+    assert carpetas[0].ultimos_7_dias_error == "graph carpetas http=503"
+
+
 # ---------------------------------------------------------------------------
 # `medir_marca_buzon` (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- a separate,
 # dedicated per-pass call, never issued from `listar_mensajes` itself (every

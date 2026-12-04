@@ -49,7 +49,10 @@ from ordinary non-financial mail, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E. A
 attachment Finanzas itself drops from an entry it still stores -- its own `adjuntos_omitidos` field on a
 `200`/`201` response -- was parsed and then discarded: an email could be marked forwarded with the one
 attachment that made it a receipt silently gone on Finanzas' own side and nothing anywhere saying so, now
-fixed and counted (`adjuntos_omitidos_por_finanzas`) by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N. See
+fixed and counted (`adjuntos_omitidos_por_finanzas`) by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N.
+`carpetas-graph <id>`'s own Junk Email row reported only a running total (`total_junk`), never the actual
+Microsoft twin of the IMAP report's own 7-day ARRIVAL count the way `carpetas <id>` already had --
+now fixed, with `ultimos_7_dias`, by BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Q. See
 `CLAUDE.md` for the gate and the invariants, `DECISIONS.md` for the ledger, and `deploy/host/README.md`
 for the operator steps.
 
@@ -290,7 +293,11 @@ The commands:
   imap `carpetas <id>`'s own twin, listing every top-level Graph mail folder's display name, id, and
   well-known name (`inbox`, `archive`, ...) where one applies. The Junk Email row also prints its own
   `totalItemCount` as `total_junk` (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), read off the same GET, never an
-  extra call. Never prints message content.
+  extra call, and now the actual Microsoft twin of the imap report's own 7-day ARRIVAL count as
+  `ultimos_7_dias` (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`, one extra `$filter=receivedDateTime
+  ge ...` GET, paginated) or `ultimos_7_dias=desconocido` with the server's own reason when that count
+  itself cannot be measured -- `total_junk`/the rest of the row stay good either way. Never prints
+  message content.
 - `fijar-carpetas <id> [--carpeta <nombre> ...] [--todas]` -- sets (or, with `--todas`, removes) an
   EXISTING imap or microsoft source's `carpetas` setting (same slice), for when a source was created
   without `--carpeta` or needs it changed later. Validates the id exists, writes `fuente.json`
@@ -518,8 +525,13 @@ or the provider's own name for it, e.g. Zoho's "Spam") also gets `ultimos_7_dias
 there in the last 7 days, one more read-only `UID SEARCH SINCE`. Whenever the server itself refuses that
 one SEARCH, this prints `ultimos_7_dias=desconocido` with the reason -- never a guessed count -- while
 MESSAGES and UIDNEXT, already known from the EXAMINE, are still printed. `carpetas-graph <id>`'s own Junk
-Email row carries the same idea as `total_junk` (that folder's own `totalItemCount`, read off the GET this
-command already issues, never an extra call) for a Microsoft source.
+Email row carries the same idea for a Microsoft source: `total_junk` (that folder's own `totalItemCount`,
+read off the GET this command already issues, never an extra call) AND, now
+(`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`), the actual `ultimos_7_dias` ARRIVAL count -- one extra
+paginated `$filter=receivedDateTime ge ...` GET, the same request shape the sync path already proves,
+never a new, unconfirmed `$count` query -- or `ultimos_7_dias=desconocido` with the reason when that
+extra call itself fails; `total_junk` was a running total and was never actually comparable to the IMAP
+side's own arrival count, a gap this closes.
 
 ### One broken folder or message never blocks the rest (BUZON-IMAP-MENSAJE-AISLADO-1)
 
@@ -1359,8 +1371,13 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
    had, for its own transient class (a reset, EOF, timeout, BYE, or `NO`/`BAD [UNAVAILABLE]`/`[INUSE]`).
 7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
-8. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
-   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+8. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` (named by `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`).
+   **Closed 2026-12-04, see "Telling apart no mail from mail piling up somewhere we never look" above:**
+   `carpetas-graph <id>`'s Junk Email row now also prints the actual `ultimos_7_dias` ARRIVAL count (one
+   extra, paginated `$filter=receivedDateTime ge ...` GET, the exact shape the sync path already proves),
+   never just `total_junk`'s own running total. The Gmail-and-Zoho `carpetas` gap (also named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`) stays open, untouched by this slice: neither provider has a
+   `carpetas`-style operator diagnostic at all yet, read or unread.
 9. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
    untouched by this slice. **Closed 2026-12-04, see this file's own section below.**
 10. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /

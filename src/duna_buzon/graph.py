@@ -148,8 +148,11 @@ _CARPETAS_BIEN_CONOCIDAS: tuple[str, ...] = (
 
 # BUZON-CARPETAS-CONTEO-NO-LEIDAS-1 -- the one well-known name above whose
 # probe also asks for `totalItemCount`, so `carpetas-graph` can tell the
-# operator how much mail sits in Junk Email, the Microsoft twin of the IMAP
-# report's own Junk/Spam 7-day count.
+# operator how much mail sits in Junk Email overall. BUZON-CARPETAS-CONTEO-
+# NO-LEIDAS-GRAPH-7-DIAS-1 adds the actual Microsoft twin of the IMAP
+# report's own Junk/Spam 7-day ARRIVAL count (`listar_carpetas`'s own
+# `desde_7_dias`) -- `totalItemCount` alone was a running total, never
+# comparable to it.
 _CARPETA_JUNK = "junkemail"
 
 # BUZON-GRAPH-502-1 -- the page-size ladder a persistently failing LIST page
@@ -306,6 +309,19 @@ class CarpetaGraph:
     # already issues for it, never an extra call. `None` for every other
     # row, and for Junk Email itself when this mailbox has none.
     total_junk: int | None = None
+    # BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1 -- the Microsoft twin
+    # of the IMAP report's own Junk/Spam `ultimos_7_dias`: how many
+    # messages this folder actually RECEIVED in the last 7 days, never a
+    # running total. `None` for every row but Junk Email, and for Junk
+    # Email itself when `listar_carpetas`'s own caller passed no
+    # `desde_7_dias` at all (every call before this slice). Mutually
+    # exclusive with `ultimos_7_dias_error` below -- never both set.
+    ultimos_7_dias: int | None = None
+    # The count's own failure (a transient Graph error on the extra GET
+    # this costs) -- `total_junk`/`mensajes`/`uidnext` stay good either
+    # way, since this is a second, independent call. `None` when the count
+    # was not attempted at all, or succeeded.
+    ultimos_7_dias_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -653,7 +669,36 @@ class GraphClient:
             self.carpetas_uidnext = {}
             self.marca_buzon_fallo = 1
 
-    def listar_carpetas(self) -> list[CarpetaGraph]:
+    def _contar_mensajes_desde(self, id_carpeta: str, desde: datetime.datetime) -> int:
+        """`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` -- counts-only,
+        for `listar_carpetas`'s own Junk Email probe: every message in
+        `id_carpeta` with a `receivedDateTime` at or after `desde`,
+        paginating through every page this folder has, never stopping at
+        the first. Reuses the EXACT request shape `_listar_mensajes_de`
+        already proves against a real mailbox (`$filter=receivedDateTime
+        ge ...`, `$select`, `@odata.nextLink` pagination) -- never a new,
+        unconfirmed `$count` query this repository has no live Graph
+        account to verify against. `$select=id` only: this is a count, it
+        never reads a message's own content."""
+        parametros: dict[str, str] | None = {
+            "$filter": f"receivedDateTime ge {_formato_fecha_filtro(desde)}",
+            "$select": "id",
+            "$top": _TAMANO_PAGINA,
+        }
+        url = f"/me/mailFolders/{id_carpeta}/messages"
+        total = 0
+        while True:
+            respuesta = self._get(url, params=parametros, paso="carpetas")
+            self._exigir_ok(respuesta, paso="carpetas")
+            cuerpo = respuesta.json()
+            total += len(cuerpo.get("value") or [])
+            siguiente = cuerpo.get("@odata.nextLink")
+            if not siguiente:
+                return total
+            url = siguiente
+            parametros = None  # the nextLink already carries its own query
+
+    def listar_carpetas(self, *, desde_7_dias: datetime.datetime | None = None) -> list[CarpetaGraph]:
         """Read-only, for the `carpetas-graph` operator command
         (`BUZON-CARPETAS-MICROSOFT-CLI-1`): every TOP-LEVEL mail folder
         this mailbox has -- display name, id, and the well-known name
@@ -667,7 +712,20 @@ class GraphClient:
         (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`) also asks for
         `totalItemCount` on that SAME GET -- no extra call -- carried on
         its own row as `CarpetaGraph.total_junk`, `None` for every other
-        row and for Junk Email itself when this mailbox has none."""
+        row and for Junk Email itself when this mailbox has none.
+
+        `desde_7_dias`, when given, also counts how many of Junk Email's
+        own messages actually arrived at or after it
+        (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1`,
+        `_contar_mensajes_desde`, one EXTRA paginated GET, unlike
+        `total_junk` above) -- carried as `CarpetaGraph.ultimos_7_dias`,
+        the Microsoft twin of the IMAP report's own Junk/Spam 7-day
+        count. `None` (the default, and every call before this slice)
+        skips that extra call entirely -- today's behaviour, byte for
+        byte. The count's own failure never drops this row or any other
+        field on it: `ultimos_7_dias_error` carries the reason instead,
+        the same split `cliente_imap.diagnosticar_carpeta_no_leida`
+        already gives its own `ultimos_7_dias_error`."""
         respuesta = self._get(
             "/me/mailFolders", params={"$top": "250", "$select": "displayName,id"}, paso="carpetas"
         )
@@ -676,6 +734,8 @@ class GraphClient:
 
         id_a_bien_conocida: dict[str, str] = {}
         total_junk: int | None = None
+        ultimos_7_dias: int | None = None
+        ultimos_7_dias_error: str | None = None
         for nombre_bk in _CARPETAS_BIEN_CONOCIDAS:
             select = "id,totalItemCount" if nombre_bk == _CARPETA_JUNK else "id"
             respuesta_bk = self._get(
@@ -686,6 +746,13 @@ class GraphClient:
                 id_a_bien_conocida[cuerpo_bk["id"]] = nombre_bk
                 if nombre_bk == _CARPETA_JUNK:
                     total_junk = cuerpo_bk.get("totalItemCount")
+                    if desde_7_dias is not None:
+                        try:
+                            ultimos_7_dias = self._contar_mensajes_desde(
+                                cuerpo_bk["id"], desde_7_dias
+                            )
+                        except GraphError as exc:
+                            ultimos_7_dias_error = exc.motivo
 
         return sorted(
             (
@@ -695,6 +762,16 @@ class GraphClient:
                     bien_conocida=id_a_bien_conocida.get(fila["id"]),
                     total_junk=(
                         total_junk if id_a_bien_conocida.get(fila["id"]) == _CARPETA_JUNK else None
+                    ),
+                    ultimos_7_dias=(
+                        ultimos_7_dias
+                        if id_a_bien_conocida.get(fila["id"]) == _CARPETA_JUNK
+                        else None
+                    ),
+                    ultimos_7_dias_error=(
+                        ultimos_7_dias_error
+                        if id_a_bien_conocida.get(fila["id"]) == _CARPETA_JUNK
+                        else None
                     ),
                 )
                 for fila in filas
