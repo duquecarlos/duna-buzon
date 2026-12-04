@@ -54,6 +54,13 @@ class _MensajeFalso:
     internaldate: str
     headers: bytes
     partes: list[_ParteFalsa]
+    # Overrides the FETCH response's own BODYSTRUCTURE text, in place of
+    # `_bodystructure_mensaje(partes)` -- `None` (every message before this
+    # slice) means today's behaviour exactly. Lets a test hand the fake
+    # server a BODYSTRUCTURE shape `_bodystructure_mensaje`'s own one-level
+    # nesting cannot build, such as a hostile, hundreds-deep multipart
+    # nesting (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T).
+    bodystructure_cruda: str | None = None
 
 
 def _mensaje_simple(
@@ -505,7 +512,7 @@ class _ServidorImapFalso:
             enviar_bytes(prefijo.encode("utf-8") + b"\r\n")
             enviar_bytes(literal)
             sufijo = (
-                f" BODYSTRUCTURE {_bodystructure_mensaje(mensaje.partes)})"
+                f" BODYSTRUCTURE {mensaje.bodystructure_cruda or _bodystructure_mensaje(mensaje.partes)})"
                 if quiere_bodystructure
                 else ")"
             )
@@ -522,7 +529,7 @@ class _ServidorImapFalso:
             if quiere_bodystructure:
                 if prefijo_partes:
                     prefijo += " "
-                prefijo += f"BODYSTRUCTURE {_bodystructure_mensaje(mensaje.partes)}"
+                prefijo += f"BODYSTRUCTURE {mensaje.bodystructure_cruda or _bodystructure_mensaje(mensaje.partes)}"
             enviar_bytes((prefijo + ")").encode("utf-8") + b"\r\n")
 
         enviar_texto(f"{tag} OK UID FETCH completed")
@@ -1659,6 +1666,49 @@ def test_bodystructure_ilegible_se_omite_y_no_bloquea_el_resto() -> None:
     mensajes = [
         _mensaje_simple(1, internaldate="01-Mar-2026 10:00:00 +0000"),
         roto,
+        _mensaje_simple(3, internaldate="03-Mar-2026 10:00:00 +0000", asunto="buena"),
+    ]
+    with _ServidorImapFalso(mensajes, uidvalidity=1000, uidnext=4) as servidor:
+        cliente = _cliente(servidor, cursor_proveedor_inicial="1000:1")
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        cliente.cerrar()
+
+    assert {m.id for m in resultado} == {"3"}
+    assert cliente.omitidos_por_error_proveedor == 1
+
+
+def _bodystructure_bomba(profundidad: int) -> str:
+    """A BODYSTRUCTURE nesting `multipart/mixed` `profundidad` levels deep
+    -- a shape `_bodystructure_mensaje`'s own one-level nesting cannot
+    build (it only ever wraps a flat list of leaves once), but nothing
+    IMAP's own grammar forbids a real server from reporting for a message
+    whose actual MIME structure nests that deep."""
+    hoja = _bodystructure_parte(_ParteFalsa("TEXT", "PLAIN", b"x", parametros={"CHARSET": "utf-8"}))
+    anidado = hoja
+    for _ in range(profundidad):
+        anidado = f'({anidado} "MIXED")'
+    return anidado
+
+
+def test_bodystructure_con_anidamiento_extremo_se_omite_y_no_bloquea_el_resto() -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T -- a hostile message whose
+    # MIME structure nests multipart/mixed hundreds of levels deep makes
+    # this provider's own hand-written recursive-descent BODYSTRUCTURE
+    # parser raise `RecursionError`. Before this slice that was NOT one of
+    # `_ERRORES_DE_CONTENIDO_AISLABLES`'s own isolable errors: it escaped
+    # `listar_mensajes` entirely, stopping this whole pass -- UID 3 (newer,
+    # perfectly fine) would never even be attempted, and the SAME crash
+    # would repeat identically on every future pass since the watermark
+    # never advances past a message that failed. Confirmed uncaught before
+    # this slice's own fix (`RecursionError` not yet in the tuple):
+    # `_particionar_bodystructure(_parsear_bodystructure("BODYSTRUCTURE " +
+    # _bodystructure_bomba(800)))` raised `RecursionError` directly, not
+    # caught by the OLD tuple.
+    hostil = _mensaje_simple(2, internaldate="02-Mar-2026 10:00:00 +0000", asunto="bomba")
+    hostil.bodystructure_cruda = _bodystructure_bomba(800)
+    mensajes = [
+        _mensaje_simple(1, internaldate="01-Mar-2026 10:00:00 +0000"),
+        hostil,
         _mensaje_simple(3, internaldate="03-Mar-2026 10:00:00 +0000", asunto="buena"),
     ]
     with _ServidorImapFalso(mensajes, uidvalidity=1000, uidnext=4) as servidor:

@@ -1576,6 +1576,41 @@ access in this slice to check it against a real account or Google's own docs) --
 other, with a live account, could let Gmail regain the full incremental-checkpoint benefit if it turns
 out to be ascending -- or would simply confirm today's conservative cap is the correct permanent answer.
 
+### A hostile email's own MIME nesting could permanently wedge a whole IMAP mailbox (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T, 2026-12-04)
+
+Named by this dispatch's own "fresh lens": one crafted, hostile email per source kind -- a zip bomb, a
+50 MB body, malformed MIME boundaries, a header with CRLF injection, a path-separator attachment name,
+HTML with scripts and tracking pixels. Of the six, five were already safe by construction or by a
+library this connector already depends on (see `DECISIONS.md`'s own entry for the full census: no
+decompression ever happens here, `httpx`'s own multipart encoder already percent-escapes a hostile
+filename's quotes and control characters, no attachment name is ever turned into a local path, no HTML
+is ever rendered or its resources fetched). The sixth -- malformed MIME nesting -- found a real one.
+
+`cliente_imap.py`'s own hand-written BODYSTRUCTURE parser (`_parsear_valor`/`_parsear_lista`,
+`_particionar_bodystructure`) recurses once per level of parenthesized/multipart nesting, with no depth
+cap. A message whose MIME structure nests `multipart/mixed` a few hundred levels deep -- nothing a real
+mail client would send, but nothing IMAP's own grammar forbids a server from reporting -- raised
+`RecursionError` straight out of that parser, and `RecursionError` was not one of the content-level
+errors `listar_mensajes`'s own per-message isolation (`BUZON-IMAP-MENSAJE-AISLADO-1`) already caught.
+It escaped uncaught past every generic `except Exception:` this codebase otherwise relies on (those all
+sit AFTER a message is already known-good), stopping this IMAP source's whole pass -- and because the
+UID watermark can only advance past a message that finished, one hostile email would wedge EVERY message
+behind it, in that folder and every folder after it, identically on every future pass, forever, with no
+counter anywhere ever naming why.
+
+**Fixed here**: `RecursionError` joins `_ERRORES_DE_CONTENIDO_AISLABLES`, so this one hostile message is
+now skipped and counted (`omitidos_por_error_proveedor`) exactly like any other unparseable message or
+folder, and the rest of the mailbox keeps flowing. Proven end to end against the real `ClienteImap`
+(`test_bodystructure_con_anidamiento_extremo_se_omite_y_no_bloquea_el_resto`, `tests/
+test_cliente_imap.py`): a folder with three messages, the middle one hostile, now yields the third
+(newer, ordinary) message with the hostile one counted, never blocking it -- confirmed failing with the
+exact uncaught `RecursionError` before this slice's own one-line fix.
+
+**Open follow-up, named here**: a 50 MB body is never capped before this connector fetches and decodes
+it -- reasoned to be a bandwidth/memory cost rather than a crash (`html.parser` is linear-time, never
+recursive), but never actually measured end to end against this connector's own code. Worth a real
+measurement, not a guess, before being called safe outright.
+
 ## Gate
 
 ```

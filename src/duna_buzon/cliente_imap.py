@@ -369,12 +369,35 @@ class ClienteImapConexionError(ClienteImapError, ProveedorErrorTransitorio):
 # same pass (BUZON-IMAP-MENSAJE-AISLADO-1) -- the same "one odd entry must
 # never stop every other one from being read" principle `_listar_carpetas_crudo`
 # already applies to a single unparseable `LIST` line.
+#
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T -- `RecursionError` added: both
+# `_parsear_valor`/`_parsear_lista` (this module's own recursive-descent
+# grammar) and `_particionar_bodystructure` (which recurses once per nested
+# multipart) walk a BODYSTRUCTURE's own parenthesized nesting one stack
+# frame per level, with no depth cap of their own. A hostile message whose
+# MIME structure nests multipart/mixed a few hundred levels deep -- nothing
+# any real mail client would ever produce, but nothing IMAP's grammar
+# forbids either -- makes the server's own FETCH response carry a
+# BODYSTRUCTURE just as deeply nested, and raises `RecursionError` here.
+# Before this slice that was NOT one of the isolable errors above: it
+# escaped `listar_mensajes` entirely, uncaught by `sincronizar.
+# ejecutar_pasada`'s own per-message try (which only wraps what happens
+# AFTER a `MensajeResumen` already exists) and by `cli.py`'s own per-source
+# catch-all, stopping this source's WHOLE pass on the spot -- and because
+# the UID watermark can only advance past a message that finished, the
+# exact same crash repeated on every future pass, forever, wedging every
+# message behind the hostile one, in this folder and every folder after it,
+# with no counter anywhere ever naming why. Caught here exactly like any
+# other content-level problem this provider already isolates: skipped,
+# counted, and the SAME hostile UID is retried (and re-skipped, harmlessly)
+# next pass, never blocking a genuinely newer message behind it.
 _ERRORES_DE_CONTENIDO_AISLABLES = (
     ClienteImapErrorTransitorio,
     ValueError,
     IndexError,
     LookupError,
     UnicodeError,
+    RecursionError,
     email.errors.MessageError,
 )
 
