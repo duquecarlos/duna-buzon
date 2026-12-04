@@ -322,6 +322,75 @@ def test_adjunto_en_linea_no_se_descarga() -> None:
     assert completo.cuerpo_html == "<p>hola</p>"
 
 
+def test_adjunto_en_linea_con_nombre_financiero_se_descarga_de_todos_modos() -> None:
+    """A bank that marks a real PDF statement `Content-Disposition: inline`
+    must not have it silently dropped -- that same filename is exactly why
+    `reglas.coincide` matched the message in the first place
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)."""
+    contenido = b"%PDF-extracto"
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_cuerpo("text/html", b"<p>hola</p>"),
+            _parte_adjunto(nombre="extracto.pdf", id_adjunto="a1", en_linea=True),
+        ],
+    }
+    llamadas_adjunto: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m1/attachments/a1"):
+            llamadas_adjunto.append(request)
+            return httpx.Response(200, json={"size": len(contenido), "data": _b64url(contenido)})
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    assert metadatos[0].es_en_linea is True
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(llamadas_adjunto) == 1
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "extracto.pdf"
+    assert completo.adjuntos[0].contenido == contenido
+    assert completo.adjuntos_en_linea_incluidos == 1
+
+
+def test_adjunto_en_linea_embebido_con_nombre_financiero_se_incluye() -> None:
+    """Same rescue, for an inline attachment Gmail also embedded directly
+    (no real `attachmentId` at all) -- the OTHER shape BUZON-GMAIL-ADJUNTO-
+    SIN-ID-1 already handles."""
+    contenido = b"%PDF-chico"
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [_parte_adjunto_en_linea_api(nombre="recibo.pdf", contenido=contenido, en_linea=True)],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/attachments/" in request.url.path:
+            raise AssertionError("no attachment call expected: the bytes are already embedded")
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]})
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    assert metadatos[0].es_en_linea is True
+
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "recibo.pdf"
+    assert completo.adjuntos[0].contenido == contenido
+    assert completo.adjuntos_en_linea_incluidos == 1
+
+
 def test_adjunto_sin_attachment_id_se_usa_desde_la_respuesta_embebida() -> None:
     """BUZON-GMAIL-ADJUNTO-SIN-ID-1: Gmail embedded this attachment's own
     bytes directly in the SAME `format=full` fetch (no `attachmentId` at

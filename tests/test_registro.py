@@ -105,6 +105,22 @@ def test_coincididos_por_remitente_original_aparece_cuando_no_es_cero() -> None:
     )
 
 
+def test_adjuntos_en_linea_incluidos_ausente_cuando_es_cero() -> None:
+    # Every pass where every inline part was a decorative image, and every
+    # pass before BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G, never had
+    # anything to report here.
+    linea = linea_resumen(Contadores())
+    assert "adjuntos_en_linea_incluidos" not in linea
+
+
+def test_adjuntos_en_linea_incluidos_aparece_cuando_no_es_cero() -> None:
+    linea = linea_resumen(Contadores(reenviados=1, adjuntos_en_linea_incluidos=1))
+    assert linea == (
+        "vistos=0 reenviados=1 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 adjuntos_en_linea_incluidos=1"
+    )
+
+
 def test_marca_buzon_fallo_ausente_cuando_es_cero() -> None:
     # Every pass that measured its marker fine, and every pass before
     # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1, never had anything to report here.

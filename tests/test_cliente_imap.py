@@ -602,6 +602,33 @@ def test_adjunto_en_linea_se_lista_pero_nunca_se_descarga() -> None:
     assert not comandos_fetch_seccion
 
 
+def test_adjunto_en_linea_con_nombre_financiero_se_descarga_de_todos_modos() -> None:
+    """A bank that marks a real PDF/XML/ZIP statement `Content-Disposition:
+    inline` must not have it silently dropped -- that same filename is
+    exactly why `reglas.coincide` matched the message in the first place
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)."""
+    mensajes = [
+        _mensaje_con_adjunto(
+            1,
+            nombre_adjunto="extracto.pdf",
+            contenido_adjunto=b"%PDF-extracto",
+            adjunto_en_linea=True,
+        )
+    ]
+    with _ServidorImapFalso(mensajes) as servidor:
+        cliente = _cliente(servidor)
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        assert metadatos[0].es_en_linea is True
+
+        completo = cliente.obtener_mensaje_completo("1", metadatos)
+        cliente.cerrar()
+
+    assert len(completo.adjuntos) == 1
+    assert completo.adjuntos[0].nombre == "extracto.pdf"
+    assert completo.adjuntos[0].contenido == b"%PDF-extracto"
+    assert completo.adjuntos_en_linea_incluidos == 1
+
+
 def test_listar_mensajes_seguido_de_metadata_y_completo_no_repite_bodystructure() -> None:
     """BUZON-IMAP-BODYSTRUCTURE-CACHE-1: the real flow (`sincronizar.
     ejecutar_pasada`) always calls `listar_adjuntos_metadata`/

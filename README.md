@@ -905,6 +905,35 @@ interruption NOTHING here caught before: the cursor on disk now reflects progres
 rather than staying frozen at the start of the whole pass, so a recovery that keeps getting interrupted
 makes bounded, monotonic progress across attempts instead of restarting from the same point forever.
 
+### Attachments: what gets fetched, what gets dropped, and one silent drop fixed (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)
+
+A fresh census, by reader, against the failure that matters most for an attachment: a real bank
+statement or receipt silently never reaching Finanzas, or an attachment kept on disk longer or more
+openly than it needs to be.
+
+| Area censused | Found |
+|---|---|
+| Which attachment types are fetched/forwarded, per reader | Graph/Gmail/IMAP all fetch every non-inline `fileAttachment`-shaped part regardless of its own content-type -- what actually gets KEPT is decided once, downstream, by `adjuntos.sniff_tipo_contenido` (PDF/JPEG/PNG/WEBP/XML/ZIP by magic bytes), never by this connector guessing from a filename or a declared MIME type. Graph also skips an `itemAttachment`/`referenceAttachment` (no `contentBytes` to fetch at all) -- counted, never raised. |
+| Size limits, and what happens above them | `adjuntos.py`: 10 MiB per file (`LIMITE_TAMANO_ARCHIVO_BYTES`), the whole multipart REQUEST capped at 12,582,912 bytes (`LIMITE_CUERPO_BYTES`, Finanzas' own ceiling), 10 attachments per entry (`LIMITE_ADJUNTOS_POR_ENTRADA`). Every cap is checked against the body `empacar` actually MEASURES (`httpx.Request.read()`), never estimated. Over any cap: counted (`adjuntos_descartados`), never raised -- the body and every attachment that DOES fit are still sent, and packing keeps trying the rest of the candidates rather than giving up at the first one that doesn't fit. No mismatch. |
+| An encrypted (password-protected) PDF | Its own file STILL starts with the plain `%PDF-` signature `sniff_tipo_contenido` checks -- encryption in the PDF format applies to the document's own internal streams, never its header -- so this connector forwards it exactly like any other PDF. Whether Finanzas' own parser can read TEXT out of an encrypted PDF is a separate, cross-repo question this connector has no way to answer or fix (named below). |
+| Inline image vs a real attachment | **Found and fixed here.** Graph/Gmail/IMAP (and Zoho, named below) each drop EVERY `Content-Disposition: inline` attachment unconditionally, regardless of what it actually is -- correct for a signature or logo image referenced by `cid:` from the HTML body, but a sender that marks a real PDF/XML/ZIP statement that way too (some banks' own export tooling does) had it dropped SILENTLY, never even counted, even though that exact filename is what made `reglas.coincide` match the message in the first place -- `sincronizar.py`'s own `nombres_adjuntos` already reads every attachment's name, inline or not, through `listar_adjuntos_metadata`, so the message's TEXT still posts to Finanzas with no error at all, missing the one attachment that was the whole reason it matched. |
+| A filename with accents or slashes | Graph/Gmail carry the sender's own `name`/`filename` field verbatim, already Unicode-decoded by each API. IMAP's own BODYSTRUCTURE `FILENAME` parameter is read LITERALLY, with no RFC 2231 (`filename*=UTF-8''...`) continuation decoding -- a sender that encodes an accented name that way (rather than inside the plain `FILENAME` value, which most IMAP servers already decode before reporting it) falls back to the Content-Type `NAME` parameter or, failing that, to the literal string `"adjunto"`. The attachment's own BYTES are never lost either way -- only its real name can be, a cosmetic gap, never a silent drop (named below, not built here: lower value than the inline-drop fix above). A slash in a name is passed through unchanged; this connector never builds a filesystem path from it anywhere -- it is held in memory and handed straight to `httpx`'s multipart encoder, never written to disk (see below). Whether Finanzas' own storage layer sanitises a slash before using it in a path is a separate, cross-repo question (named below). |
+| A duplicate attachment across two emails | Each email is its own Finanzas entry; the existing `id_externo` dedup (BUZON-DEDUPE-CUENTA-Y-LOCAL-1) is per MESSAGE, never per attachment, so identical bytes attached to two DIFFERENT emails are sent as two different entries' own attachments -- correct, since they are two different financial events. No mismatch in this connector's own scope. |
+| Storage permissions and retention of anything written to disk | No provider here (Graph/Gmail/IMAP/Zoho) ever writes an attachment's own bytes to disk at all: every one is held in memory for the one pass that fetches it, then handed straight to `httpx` for the POST, never persisted. The ONLY attachment-shaped bytes this connector ever keeps on disk are the dedicated `reenvio` source's own raw `.eml` objects in R2 (`pendientes/`/`procesados/`/`descartados/`) -- already covered by invariant 5 (the data directory and every file in it, 0700/0600) and BUZON-REENVIO-RECEPTOR-1's own retention story. No mismatch found. |
+
+**The fix.** `reglas.nombre_parece_adjunto_financiero` is a new, pure, public function (the SAME
+PDF/XML/ZIP extension set rule (b) already checks, `_EXTENSIONES_REGLA_B` -- one source of truth, never
+a second one risking drift): whether an attachment's own NAME looks like the shape a real bank or
+employer receipt almost always has, by extension alone, before any content is read -- exactly like
+`coincide` itself. `graph.py`/`gmail.py`/`cliente_imap.py`'s own `obtener_mensaje_completo` now call it
+the moment they would otherwise skip an inline attachment: skipped only when it does NOT look financial
+(the ordinary signature-image case, unchanged byte for byte), fetched and forwarded like any other
+attachment when it DOES. Counted separately, never folded into `adjuntos_descartados` (this attachment
+is INCLUDED, not dropped): `MensajeCompleto.adjuntos_en_linea_incluidos` -> `Contadores.
+adjuntos_en_linea_incluidos` -> `registro.linea_resumen`'s own `adjuntos_en_linea_incluidos=<n>`, shown
+only when nonzero, the same "only shown when it found something" rule every other optional counter here
+already follows. Nothing personal -- a count only, never a filename.
+
 ### Open follow-ups this census found, ranked
 
 1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged, and the
@@ -928,17 +957,32 @@ makes bounded, monotonic progress across attempts instead of restarting from the
 6. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
 7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
-   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` /
-   `BUZON-REENVIO-DEDUP-INLINE-1` (all named by earlier entries, unchanged): cross-repo, untested-toolchain
-   or needs-a-live-forward gaps this slice's own diff does not touch.
-8. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of this slice's own fix either:
-   its own tests were never part of this slice's `touches:` scope, which named Graph/IMAP/Gmail only.
-9. **New, named here**: `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` -- a long recovery pass still prints nothing
-   at all until it finishes (or stops): no "catching up: N of M" line, in `estado` or the journal, for an
-   operator watching a pass that has been running for several minutes. Not built here: this slice's own
-   checkpoint fix makes that pass CRASH-SAFE, but giving an operator live visibility into one still running
-   is a separate, smaller follow-up (reading `Contadores.vistos` off the SAME checkpoint callback into one
-   periodic log line) that this slice's own budget did not reach.
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
+   own diff does not touch.
+8. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
+   FUENTES-ORDINARIAS-1`'s own fix either: its own tests were never part of that slice's `touches:` scope,
+   which named Graph/IMAP/Gmail only.
+9. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`, unchanged):
+   a long recovery pass still prints nothing at all until it finishes (or stops) -- that slice's own
+   checkpoint fix makes it CRASH-SAFE, but an operator still has no live "catching up: N of M" visibility
+   into one still running.
+10. **New, named here**: `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` -- Zoho's own `obtener_mensaje_completo`
+    (`zoho.py`) has the IDENTICAL inline-attachment-always-dropped gap this slice fixes for Graph/Gmail/IMAP
+    (`if metadato.es_en_linea or not metadato.id: continue`, no name-based rescue). Not built here: Zoho was
+    never part of this slice's own fresh lens (Graph/Gmail/IMAP only), and `nombre_parece_adjunto_financiero`
+    is a straightforward reuse once it is -- a small, mechanical follow-up, not a design question.
+11. **New, named here**: `BUZON-IMAP-FILENAME-RFC2231-1` -- `cliente_imap.py`'s own BODYSTRUCTURE parsing
+    reads the `FILENAME` disposition parameter literally, with no RFC 2231 (`filename*=UTF-8''...`)
+    continuation decoding; a sender that encodes an accented filename that way falls back to the
+    Content-Type `NAME` parameter or, failing that, to the literal `"adjunto"`. The attachment's own BYTES
+    are never lost, only its real name can be -- a cosmetic gap, lower value than every silent-drop fix
+    this file's own census history has prioritised, which is why it was named rather than built here.
+12. **New, named here**: `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` -- this connector never builds a
+    filesystem path from an attachment's own name (it is held in memory and handed straight to `httpx`'s
+    multipart encoder, never written to disk), so a name with a slash or `..` is not a traversal risk HERE.
+    Whether Finanzas' own storage layer (`duna-finanzas-api`) sanitises that same name before using it in a
+    path it DOES write is a separate, cross-repo question this slice's own `touches:` cannot answer.
 
 ## Gate
 

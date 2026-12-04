@@ -120,6 +120,22 @@ def _tiene_adjunto_con_extension(nombres_adjuntos: Sequence[str], extensiones: f
     return any(_extension(nombre) in extensiones for nombre in nombres_adjuntos)
 
 
+def nombre_parece_adjunto_financiero(nombre: str) -> bool:
+    """Whether `nombre`'s own extension is one rule (b) already treats as
+    attachment-shaped (PDF/XML/ZIP, `_EXTENSIONES_REGLA_B`) -- by name
+    only, before any content is read, exactly like `coincide` itself.
+
+    `graph.py`/`gmail.py`/`cliente_imap.py`'s own `obtener_mensaje_completo`
+    is the one caller, outside this module: Content-Disposition: inline is
+    almost always a decorative image (a signature, a logo) referenced from
+    the HTML body and never worth fetching, but a sender that marks a real
+    PDF/XML/ZIP receipt as inline too would otherwise have that attachment
+    silently dropped -- uncounted, unlike every other skip this connector
+    makes -- even though its own name is exactly why the message matched a
+    rule in the first place (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G)."""
+    return _extension(nombre) in _EXTENSIONES_REGLA_B
+
+
 def _palabra_coincide(texto: str | None, palabras: tuple[str, ...]) -> bool:
     if texto is None:
         return False

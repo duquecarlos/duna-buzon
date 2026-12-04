@@ -16,9 +16,12 @@ when nonzero, for an ordinary source (Graph/Gmail/IMAP) -- how many of
 this pass's own `reenviados` were matched on a forwarded message's
 ORIGINAL sender rather than its outer one
 (`coincididos_por_remitente_original`, a subset of `reenviados`, never a
-second total, BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1) -- never a
-sender, a subject, a body, a filename, a token, a cache or a Graph message
-id."""
+second total, BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1), plus -- only
+when nonzero -- how many INLINE attachments were fetched and forwarded
+anyway because their own name looked PDF/XML/ZIP-shaped
+(`adjuntos_en_linea_incluidos`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G) --
+never a sender, a subject, a body, a filename, a token, a cache or a Graph
+message id."""
 
 from __future__ import annotations
 
@@ -78,6 +81,13 @@ def linea_resumen(
         partes.append(
             f"coincididos_por_remitente_original={contadores.coincididos_por_remitente_original}"
         )
+    # Only shown when a provider actually fetched an INLINE attachment
+    # anyway because its own name looked financial
+    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G) -- a plain pass where
+    # every inline part was a decorative image never had anything to show
+    # here, so no existing line changes.
+    if contadores.adjuntos_en_linea_incluidos:
+        partes.append(f"adjuntos_en_linea_incluidos={contadores.adjuntos_en_linea_incluidos}")
     # Only shown when a provider actually skipped something -- a plain
     # Microsoft/Gmail pass, and every IMAP pass before this one ever
     # existed, never had anything to show here, so no existing line
