@@ -1391,8 +1391,20 @@ def comando_sincronizar(config: Config) -> int:
             print(f"fuente={fuente.id} {linea}")
             if motivo is not None:
                 parada = f"fuente={fuente.id} parada: {motivo}"
-                if fue_fallo_auth and _estado_alerta(config, fuente, _ahora()) is not None:
-                    parada += " alerta=si"
+                if fue_fallo_auth:
+                    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-V -- the FIRST
+                    # pass that stops on auth already names the next step,
+                    # not only once `alerta=si` joins it `BUZON_ALERTA_AUTH_
+                    # HORAS` later: an operator reading ONLY the journal
+                    # (never `estado`/`alertas --json`) used to see a bare
+                    # cause code for up to a full day with nothing telling
+                    # them what to run. `_remedio_credencial` is the SAME
+                    # canned text `estado`/`alertas --json` already print
+                    # for this exact source (`BUZON-REMEDIO-COMANDO-HOST-1`),
+                    # never a new one, so the three can never drift apart.
+                    parada += f" remedio={_remedio_credencial(fuente)}"
+                    if _estado_alerta(config, fuente, _ahora()) is not None:
+                        parada += " alerta=si"
                 print(parada, file=sys.stderr)
                 if not (fue_fallo_auth or fue_rechazo_permanente):
                     algun_fallo_no_alertado = True

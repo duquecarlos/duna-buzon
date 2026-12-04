@@ -788,7 +788,7 @@ class _ProveedorFalsoConMarcaBuzon:
 
 
 @pytest.mark.parametrize(
-    "resultado_falso_kwargs,motivo_esperado,exit_code_esperado",
+    "resultado_falso_kwargs,motivo_esperado,exit_code_esperado,es_auth",
     [
         # BUZON-ESTADO-UNIDAD-HONESTA-1 -- a permanent Finanzas rejection
         # and an auth stop are both already alerted elsewhere, so neither
@@ -797,21 +797,25 @@ class _ProveedorFalsoConMarcaBuzon:
             {"detenida_por_rechazo_permanente": True, "motivo": "finanzas enviar http=403"},
             "finanzas enviar http=403",
             0,
+            False,
         ),
         (
             {"detenida_por_error_transitorio": True, "motivo": "finanzas enviar http=503"},
             "finanzas enviar http=503",
             1,
+            False,
         ),
         (
             {"detenida_por_autenticacion": True, "motivo": "graph listar http=401"},
             "graph listar http=401",
             0,
+            True,
         ),
         (
             {"detenida_por_error_transitorio": True, "motivo": "graph adjuntos error=ConnectError"},
             "graph adjuntos error=ConnectError",
             1,
+            False,
         ),
     ],
 )
@@ -822,6 +826,7 @@ def test_sincronizar_detenida_imprime_el_motivo_en_stderr_y_en_estado(
     resultado_falso_kwargs: dict,
     motivo_esperado: str,
     exit_code_esperado: int,
+    es_auth: bool,
 ) -> None:
     from duna_buzon.sincronizar import Contadores, ResultadoPasada
 
@@ -840,7 +845,17 @@ def test_sincronizar_detenida_imprime_el_motivo_en_stderr_y_en_estado(
     assert cli.comando_sincronizar(config) == exit_code_esperado
 
     salida = capsys.readouterr()
-    assert salida.err.strip() == f"fuente=hotmail-carlos parada: {motivo_esperado}"
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-V -- an auth stop's own stderr
+    # line now carries the same remedy `estado`/`alertas --json` already
+    # print for this source, from the FIRST failure, never gated on the
+    # alert threshold.
+    linea_esperada = f"fuente=hotmail-carlos parada: {motivo_esperado}"
+    if es_auth:
+        linea_esperada += (
+            " remedio=el inicio de sesion expiro: ejecute "
+            "'sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos' para firmar"
+        )
+    assert salida.err.strip() == linea_esperada
     assert f"fuente=hotmail-carlos vistos=2" in salida.out
     assert f"parada={motivo_esperado}" in salida.out
 
@@ -4584,7 +4599,11 @@ def test_parada_de_auth_en_el_journal_lleva_alerta_si_tras_el_umbral(
     # elsewhere (the "alerta=si" line below), so it is not a unit failure.
     assert cli.comando_sincronizar(config) == 0
     salida = capsys.readouterr()
-    assert salida.err.strip() == "fuente=hotmail-carlos parada: graph listar http=401 alerta=si"
+    assert salida.err.strip() == (
+        "fuente=hotmail-carlos parada: graph listar http=401 remedio=el inicio de sesion expiro: "
+        "ejecute 'sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos' para firmar "
+        "alerta=si"
+    )
 
 
 def test_parada_de_auth_sin_pasar_el_umbral_no_lleva_alerta_si(
@@ -4605,7 +4624,13 @@ def test_parada_de_auth_sin_pasar_el_umbral_no_lleva_alerta_si(
 
     assert cli.comando_sincronizar(config) == 0
     salida = capsys.readouterr()
-    assert salida.err.strip() == "fuente=hotmail-carlos parada: graph listar http=401"
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-V -- the remedy appears from
+    # the FIRST auth failure, well before the alert threshold; only
+    # `alerta=si` itself is gated on it, proven by its absence here.
+    assert salida.err.strip() == (
+        "fuente=hotmail-carlos parada: graph listar http=401 remedio=el inicio de sesion expiro: "
+        "ejecute 'sudo -n /usr/local/sbin/duna-deploy-buzon entrar hotmail-carlos' para firmar"
+    )
 
 
 def test_parada_no_auth_nunca_lleva_alerta_si_aunque_haya_alerta_vieja(
