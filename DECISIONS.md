@@ -8495,3 +8495,188 @@ rather than through another fresh census.
    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
    diff does not touch.
+
+## BUZON-ESTADO-UNIDAD-HONESTA-1 -- an alerted stop is not a unit failure; read-only confirmed per source (2026-12-04)
+
+### Why
+
+Main's own live checks on 4 Dec (Buzon at `7afd477`) found two gaps between what the connector already
+knows and what it shows. (1) Every pass of `hotmail-carlos` ends `duna-buzon.service: Failed (exit 1)`,
+because that source is stopped on `auth` (token refresh failed: run `entrar`) -- a state this connector
+already alerts correctly, with its own remedy, in `alertas --json` and the Cuenta heartbeat
+(`alerta="reingreso_requerido"`, no threshold). A unit that fails on EVERY pass for a condition that is
+already fully surfaced elsewhere looks exactly like a unit that fails on every pass for a condition nobody
+has noticed yet -- the two are indistinguishable from `systemctl is-active`/journald alone, so a real new
+failure (a bug, a network outage, a Finanzas 5xx) would hide behind the noise of the permanently-expected
+one. (2) `BUZON-PERMISOS-EXISTENTES-1` prints `permisos: directorios=N archivos=M` only on the ONE pass
+that actually tightened something, and `estado`/`status` show only the top data directory's own mode --
+nobody on the host can confirm, on an ordinary day when nothing needed tightening, that each
+`fuentes/<id>/` is actually still 0700 and every file under it 0600 (invariant 5).
+
+### What changed
+
+**Exit code (`comando_sincronizar`, `src/duna_buzon/cli.py`).** `_ejecutar_una_fuente` and
+`_ejecutar_una_fuente_reenvio` now each return a 4-tuple -- `(linea, motivo, fue_fallo_auth,
+fue_rechazo_permanente)` -- instead of 3; the 4th element is this pass's own
+`ResultadoPasada.detenida_por_rechazo_permanente` / `ResultadoPasadaReenvio.detenida_por_rechazo_permanente`,
+read straight off the result, never re-derived from `motivo`'s own text. `comando_sincronizar`'s per-source
+loop tracks a NEW `algun_fallo_no_alertado` (replacing the old blanket `algun_fallo`): a stopped source sets
+it UNLESS its own stop is one of the two kinds already alerted elsewhere with a remedy the operator must
+act on -- `fue_fallo_auth` (an auth stop that needs `entrar`, already `alerta="auth"`/`"reingreso_requerido"`
+on `alertas --json`/the Cuenta heartbeat) or `fue_rechazo_permanente` (a permanent Finanzas rejection,
+already `alerta="error"`/`"rechazo_permanente"` the same two places). The per-source catchall
+(`BUZON-CLI-PER-SOURCE-CATCHALL-1`, an unexpected exception) explicitly sets both flags `False` -- "a bug"
+is never one of the two alerted kinds, by construction, not by omission. Printing and alerting
+(`parada: ... alerta=si`, the `estado.json`/`historial.jsonl` writes) are UNCHANGED for every stop reason;
+only the function's own return value changes.
+
+| Failure kind | `fue_fallo_auth` | `fue_rechazo_permanente` | Exit |
+|---|---|---|---|
+| Clean pass (`motivo is None`) | -- | -- | 0 |
+| Auth stop (initial token, or mid-pass Finanzas 401) | `True` | `False` | 0 |
+| Permanent Finanzas rejection (400/403/404/405) | `False` | `True` | 0 |
+| Transient error (Finanzas 5xx/network, Graph retry exhausted) | `False` | `False` | 1 |
+| `reglas.json` invalid, or `r2 error=no_configurado` | `False` | `False` | 1 |
+| Unexpected exception (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) | `False` | `False` | 1 |
+| No active sources configured at all | (returns `1` directly, before the per-source loop) | | 1 |
+
+**Permissions (`estado`, `src/duna_buzon/cli.py` + `cripto.info_permisos_fuente`,
+`src/duna_buzon/cripto.py`).** A new read-only `cripto.info_permisos_fuente(directorio) ->
+InfoPermisosFuente(modo, propietario, archivos_no_0600)`: `modo`/`propietario` are `None` on Windows
+(the same `_asegurar_permisos_soportados` seam `reparar_permisos_datos` already uses) or when the
+directory does not exist; `propietario` is the POSIX owning username (`pwd.getpwuid`, lazily imported,
+`None` on any lookup failure); `archivos_no_0600` walks the tree (never following a symlink out of it,
+same rule as `reparar_permisos_datos`) and counts every file whose mode is not exactly 0600 -- a file this
+cannot even `stat` counts as NOT at 0600, "could not verify" never reads as "fine". Never chmods, never
+chowns -- purely a read. `cli._imprimir_permisos_fuente` prints one line per source in `comando_estado`'s
+own per-source loop, right after the existing `estado.json` line: `fuente=<id> permisos directorio=<modo o
+-> propietario=<nombre o -> archivos_no_0600=<n>` -- never a mailbox address beyond the source id already
+printed (invariant 2), never which file. `duna-deploy-buzon status` needed NO change of its own: its
+health check already runs `python -m duna_buzon estado` via `systemd-run --pipe` (stdout passed through,
+never captured into a variable), so this new line surfaces there automatically, the same free-ride
+`BUZON-PERMISOS-EXISTENTES-1` already noted for its own two lines.
+
+**`registros` bare unit name (`deploy/host/duna-deploy-buzon`).** A new `_normaliza_unidad` maps the bare
+repo name `"duna-buzon"` to `$SERVICIO` (`duna-buzon.service`) before `_unidad_permitida`'s own allowlist
+check; every other string (including `duna-buzon.timer`) passes through unchanged. `registros duna-buzon`
+and `registros duna-buzon.service` are now the same call; the timer still needs its full name.
+
+### Tests
+
+`tests/test_cli.py`: the parametrized `test_sincronizar_detenida_imprime_el_motivo_en_stderr_y_en_estado`
+gained an `exit_code_esperado` column (0 for the rechazo-permanente and auth cases, 1 for both transient
+cases) instead of a single hard-coded `== 1`. New: `test_todas_las_fuentes_sanas_sale_cero` (all healthy ->
+0), `test_una_fuente_auth_y_otra_con_error_inesperado_falla_el_pase` (one auth-stopped source alongside one
+raising an unexpected exception -> 1 -- the spec's own three required cases: only-auth-stopped,
+auth-stopped-plus-one-unexpected-error, all-healthy, the first and third already covered by
+`test_sincronizar_sin_cuenta_no_es_fallo_del_pase_y_nunca_toca_graph`/`test_una_fuente_fallando_no_detiene_a_
+las_demas` below and the parametrized test above). Eleven PRE-EXISTING tests whose assertion was a
+now-stale `== 1` for a purely auth-stopped or purely rechazo-permanente pass were corrected to `== 0`
+(renaming `test_sincronizar_sin_cuenta_retorna_1_y_nunca_toca_graph` to `..._no_es_fallo_del_pase_...` since
+its own name asserted the old behaviour): `test_sincronizar_sin_cuenta_...`,
+`test_una_fuente_fallando_no_detiene_a_las_demas`, `test_fallo_de_auth_temprano_marca_la_alerta`,
+`test_fallo_de_auth_repetido_conserva_el_primer_momento` (both calls),
+`test_fallo_de_auth_durante_la_pasada_marca_la_alerta`, `test_rechazo_permanente_limpia_la_alerta`,
+`test_rechazo_permanente_persistido_en_el_historial_tras_una_pasada_real`,
+`test_parada_de_auth_en_el_journal_lleva_alerta_si_tras_el_umbral`,
+`test_parada_de_auth_sin_pasar_el_umbral_no_lleva_alerta_si`, and
+`test_parada_nunca_imprime_el_token_el_remitente_ni_el_asunto` (end-to-end through a real Finanzas 403).
+Every test asserting `== 1` for a genuinely unalerted stop (an unexpected exception, a transient error, no
+active sources, a bad `reglas.json`) was left untouched -- checked by hand against every remaining
+`comando_sincronizar(config) == 1` in the file. New `test_estado_imprime_permisos_por_fuente` (POSIX-only,
+gated by the existing `no_es_windows` fixture: a loose file is counted, the mode/owner line matches) and
+`test_estado_imprime_permisos_por_fuente_en_windows_no_revienta` (runs on every platform, loose on the
+exact values, proving the call never raises).
+
+`tests/test_cripto.py`: five new for `info_permisos_fuente` -- a correctly-moded tree reports zero loose
+files (`no_es_windows`); a loose file is counted (`no_es_windows`); a symlink pointing outside the source
+directory is never followed and its target is never counted (`no_es_windows`); a directory that does not
+exist returns `InfoPermisosFuente(None, None, 0)` (every platform); and a call against a real empty
+directory never raises on any platform, with the None-on-Windows shape asserted only there.
+
+`tests/test_host_deploy_entry_script.py`: `test_normaliza_unidad_acepta_el_nombre_desnudo_del_repo` (the
+bare name resolves to `duna-buzon.service`; every other string, including the timer's own name and the
+empty string, passes through unchanged); the existing `test_registros_forma_valida_pasa_el_chequeo_de_
+forma_y_solo_falla_por_euid` parametrize gained `("registros", "duna-buzon")` and `("registros",
+"duna-buzon", "40")`; `test_registros_es_subcomando_reconocido` now also asserts `_normaliza_unidad` is
+present in the script.
+
+### Gate, measured
+
+Collected on `main` at this slice's own base (`7afd47766b31ff50f25afc1c10337be4c8c71cef` --
+`BUZON-PERMISOS-EXISTENTES-1`'s own ledger-entry commit) before any change:
+
+    uv run pytest -q
+    1110 passed, 16 skipped in 223.18s (0:03:43)
+
+(1126 collected, measured separately with `--collect-only` before this run, matching the sum exactly.)
+
+Collected and run once on this slice's own final tree (the slice branch, before the merge):
+
+    uv run pytest -q --collect-only
+    1138 tests collected in 3.47s
+
+    uv run pytest -q
+    1118 passed, 20 skipped in 139.22s (0:02:19)
+
+1118 + 20 = 1138, matching the collected count exactly. Reconciled against the base above: 1138 - 1126 =
+12 new collected, 1118 - 1110 = 8 new passed, 20 - 16 = 4 new skipped -- matching exactly 10 new `def test_`
+functions (6 running everywhere + 4 gated by `no_es_windows`, all 4 of which skip on this Windows runner)
+plus 2 new parametrize cases on an existing test (`registros duna-buzon[ 40]`, both running, no skip) -- 0
+new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit `0c54dd6aa02b2131baae268c0f5dc2631a6186d9` on `feat/buzon-estado-unidad-honesta-1`, branched
+from `main` at `7afd47766b31ff50f25afc1c10337be4c8c71cef` (confirmed: `git merge-base
+feat/buzon-estado-unidad-honesta-1 main` equalled that same sha exactly, before the merge, so the branch
+carried no other change). Merged `--no-ff` into `main` as `9048bde96f32171277e8fbaed1156b60bae6d209`;
+`git rev-parse HEAD^{tree}` on both the slice branch and the merge commit equal
+`1da2b506ed9b47d58d17ba7333b0bdf08eb34f63` exactly (`git diff HEAD feat/buzon-estado-unidad-honesta-1 --stat`
+against the merge commit is empty) -- proven tree-identical, so the gate measured above on the branch is
+the gate of the merge commit's own tree, not a re-citation of a different one.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed: `estado.
+json`/`historial.jsonl`/`cursor.json`/`fuente.json` all keep their existing fields and format; only a NEW
+read-only permissions report and a changed exit-code RULE are added. No cross-repo contract or DTO change
+-- `finanzas.py`/`limites.py`/`cuenta.py` are untouched, and no wire this repository sends or receives
+changed shape; `alertas --json`'s own existing `"auth"`/`"rechazo_permanente"` entries and the Cuenta
+heartbeat's existing `alerta` values are READ by the new exit-code logic, never changed. Customer-facing
+bytes -- same basis `BUZON-PERMISOS-EXISTENTES-1` already established and this slice's own spec approval
+restates verbatim (`approved: yes`, approval-reason `ORCH-CARLOS-DELEGATES-TIER-1-1`: "Operator-facing exit
+code and diagnostics, reversible, tested; operator text approved here. Decided by Main: an ALERTED,
+operator-actionable stop is not a unit failure; every other failure still is."): this repository has no
+product, no UI, and no customer or operator other than Carlos acting as this system's own administrator;
+the new `permisos` console line and the changed exit code are exactly the operator-facing surface this
+slice's own spec approved in advance. All three conditions clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Deviations
+
+None. The spec's own `writes: yes` and `touches:` (`src/`, `tests/`, `deploy/`, `runbooks/`, `README.md`,
+`DECISIONS.md`) were followed exactly; `runbooks/` was found to need no change (grepped for any mention of
+`duna-buzon.service`'s exit code or `registros` -- none).
+
+### Open follow-ups, ranked
+
+1. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   cross-repo, outside this repository's own `touches:`.
+2. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+3. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   RULING for whoever owns `deploy/` next, untouched by this slice.
+4. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
+5. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
+   diff does not touch.
+6. **New, named here**: `estado`'s own `permisos` line reports `archivos_no_0600` for every file under a
+   source's directory, including non-sensitive ones (`fuente.json`, `historial.jsonl` -- already written at
+   0600 by `cripto.escribir_archivo_sensible`, so this is not a gap today, only a note): if a future write
+   path ever adds a file that is INTENTIONALLY not 0600, this count would flag it as loose with no way to
+   tell the two apart from the number alone. Not a problem yet -- every file this connector writes under
+   `fuentes/<id>/` is sensitive by this repository's own convention -- but worth a line in a future slice's
+   own spec if that ever changes.
