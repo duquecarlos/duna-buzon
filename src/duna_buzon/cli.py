@@ -397,6 +397,23 @@ def _migrar_si_necesario(config: Config) -> None:
     modulo_fuentes.migrar_fuente_unica_si_necesario(config.directorio_datos, config.clave_cifrado)
 
 
+def _reparar_permisos_si_necesario(config: Config) -> None:
+    """BUZON-PERMISOS-EXISTENTES-1 -- run at the start of every `sincronizar`
+    pass and also by `estado` (which `deploy`'s own health check already
+    runs as `duna`, `cli.py`'s own module docstring / `deploy/host/
+    duna-deploy-buzon`'s `_chequear_salud`), so a directory or file left
+    loose by a write that predates this discipline -- or by anything
+    outside this program's own writers -- gets tightened without a
+    separate hand step. Prints a count-only line ONLY when something was
+    actually tightened (never on an already-repaired tree, invariant 2:
+    counts, never a path)."""
+    resultado = cripto.reparar_permisos_datos(Path(config.directorio_datos))
+    if resultado.directorios or resultado.archivos:
+        print(f"permisos: directorios={resultado.directorios} archivos={resultado.archivos}")
+    if resultado.fallos:
+        print(f"permisos: fallos={resultado.fallos}", file=sys.stderr)
+
+
 def _construir_cliente_cuenta(config: Config) -> CuentaClient:
     """The one shared construction every Cuenta Duna call this module
     makes uses -- the pull, the heartbeat, and (BUZON-REENVIO-RECEPTOR-1)
@@ -1210,6 +1227,7 @@ def _fallo_inesperado_fuente(directorio: str, exc: Exception) -> tuple[str, str]
 
 def comando_sincronizar(config: Config) -> int:
     _migrar_si_necesario(config)
+    _reparar_permisos_si_necesario(config)
     tokens_cuenta = _pull_fuentes_cuenta(config)
 
     activas = modulo_fuentes.fuentes_activas(config.directorio_datos)
@@ -1306,6 +1324,7 @@ def _imprimir_historial(id_fuente: str, directorio: str, limite: int) -> None:
 
 def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
     _migrar_si_necesario(config)
+    _reparar_permisos_si_necesario(config)
     _imprimir_estado_cuenta(config)
     todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
     if not todas:

@@ -66,3 +66,97 @@ def test_archivo_sensible_nunca_tiene_una_ventana_con_modo_amplio(
         os.open = descriptor_original  # type: ignore[assignment]
 
     assert modos_vistos == [0o600]
+
+
+def _preparar_arbol_suelto(directorio_datos: Path) -> tuple[Path, Path, Path, Path]:
+    """A data directory, its `fuentes/` subdirectory, one source directory
+    under it, and one file inside -- all left at loose OS-default-ish
+    modes, the shape `reparar_permisos_datos` is meant to repair."""
+    directorio_datos.mkdir()
+    os.chmod(directorio_datos, 0o755)
+    directorio_fuentes = directorio_datos / "fuentes"
+    directorio_fuentes.mkdir()
+    os.chmod(directorio_fuentes, 0o755)
+    directorio_fuente = directorio_fuentes / "abc"
+    directorio_fuente.mkdir()
+    os.chmod(directorio_fuente, 0o755)
+    archivo = directorio_fuente / "credencial.bin"
+    archivo.write_bytes(b"contenido")
+    os.chmod(archivo, 0o644)
+    return directorio_datos, directorio_fuentes, directorio_fuente, archivo
+
+
+def test_reparar_permisos_datos_endurece_un_arbol_suelto(tmp_path: Path, no_es_windows: None) -> None:
+    directorio_datos, directorio_fuentes, directorio_fuente, archivo = _preparar_arbol_suelto(
+        tmp_path / "datos"
+    )
+
+    resultado = cripto.reparar_permisos_datos(directorio_datos)
+
+    assert resultado.directorios == 3
+    assert resultado.archivos == 1
+    assert resultado.fallos == 0
+    assert cripto.modo_octal(directorio_datos) == 0o700
+    assert cripto.modo_octal(directorio_fuentes) == 0o700
+    assert cripto.modo_octal(directorio_fuente) == 0o700
+    assert cripto.modo_octal(archivo) == 0o600
+
+
+def test_reparar_permisos_datos_segunda_pasada_no_cambia_nada(
+    tmp_path: Path, no_es_windows: None
+) -> None:
+    directorio_datos, _, _, _ = _preparar_arbol_suelto(tmp_path / "datos")
+
+    primera = cripto.reparar_permisos_datos(directorio_datos)
+    segunda = cripto.reparar_permisos_datos(directorio_datos)
+
+    assert primera.directorios == 3
+    assert primera.archivos == 1
+    assert segunda == cripto.ResultadoReparacionPermisos(directorios=0, archivos=0, fallos=0)
+
+
+def test_reparar_permisos_datos_no_sigue_un_enlace_simbolico_hacia_afuera(
+    tmp_path: Path, no_es_windows: None
+) -> None:
+    externo = tmp_path / "externo"
+    externo.mkdir()
+    os.chmod(externo, 0o777)
+
+    directorio_datos = tmp_path / "datos"
+    directorio_datos.mkdir()
+    os.chmod(directorio_datos, 0o700)
+    enlace = directorio_datos / "enlace"
+    os.symlink(externo, enlace, target_is_directory=True)
+
+    resultado = cripto.reparar_permisos_datos(directorio_datos)
+
+    assert cripto.modo_octal(externo) == 0o777
+    assert resultado.fallos == 0
+
+
+def test_reparar_permisos_datos_una_falla_de_chmod_no_detiene_la_pasada(
+    tmp_path: Path, no_es_windows: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directorio_datos = tmp_path / "datos"
+    directorio_datos.mkdir()
+    os.chmod(directorio_datos, 0o700)
+    archivo_que_falla = directorio_datos / "a.bin"
+    archivo_que_falla.write_bytes(b"1")
+    os.chmod(archivo_que_falla, 0o644)
+    archivo_ok = directorio_datos / "b.bin"
+    archivo_ok.write_bytes(b"2")
+    os.chmod(archivo_ok, 0o644)
+
+    chmod_original = os.chmod
+
+    def chmod_que_falla(ruta, modo, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if Path(ruta) == archivo_que_falla:
+            raise OSError("permiso denegado simulado")
+        return chmod_original(ruta, modo, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod_que_falla)
+
+    resultado = cripto.reparar_permisos_datos(directorio_datos)
+
+    assert resultado.fallos == 1
+    assert cripto.modo_octal(archivo_ok) == 0o600
