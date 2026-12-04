@@ -11169,3 +11169,128 @@ mirrored, with a test that keeps the two from drifting apart, the same disciplin
     when it hits a loose permission under this slice's own `ReadOnlyPaths=$DATOS_DIR`, since the scheduled
     pass already repairs the same tree every `sincronizar` pass. Not a defect: named here only so a future
     reader of `estado`'s own `fallos` count under this sandbox knows why, rather than guessing.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N -- the wire to Finanzas censused end to end; one silent drop fixed (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: keep every queue moving, let nothing get caught, put work in
+every queue (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec set a FRESH lens: what Finanzas
+receives. Census the wire from Buzón to Finanzas against the code that sends it -- the fields posted per
+email and per attachment, `id_externo` stability, a retry after Finanzas answers 5xx or times out, a 4xx
+from Finanzas (quarantined, retried forever, or dropped), the size of what is posted, and what happens to
+an attachment Finanzas refuses. The failure named as the one that matters: an email marked forwarded that
+Finanzas never stored.
+
+### Census, against this repository's own client code (never the other side guessed)
+
+| Area censused | Found |
+|---|---|
+| Fields posted per entry | `MetaEntrada.como_json` sends exactly `fuente` (always `"correo"`), `id_externo`, `remitente`, `asunto`, `recibido_en`, `cuerpo_texto`, and `origen` only when `Config.enviar_origen` is set -- verbatim from `finanzas.py`'s own module docstring (`EntradaBuzonMeta`, `extra="forbid"`). No mismatch. |
+| `id_externo` stability | Real RFC822 `Message-ID` for Graph/Gmail/IMAP, SHA-256 content-hash fallback (`identidad.identidad_de_contenido`) only when a provider flags `es_identidad_de_contenido`. Zoho has neither the fallback nor a real `Message-ID` -- `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1`, re-confirmed open, unchanged. |
+| A retry after 5xx/timeout | `enviar_entrada` -> `estado="retry"` for a transport failure, 408, 429 or any 5xx (`finanzas.py:139-141`); the whole pass stops with the cursor left exactly where it was BEFORE this message (`debe_persistir_cursor` is `False`) -- the next timer run re-posts the same message. `reenviados`/`duplicados` -- the only states this connector treats as "done" -- are set ONLY on a definitive `200`/`201`. **The failure this slice's own spec named does not exist in this code today**, confirmed by reading every branch of `sincronizar.ejecutar_pasada`/`reenvio.ejecutar_pasada_reenvio` that follows `cliente_finanzas.enviar_entrada`. |
+| A 4xx (validation) | `413`/`422` -> `estado="rejected"`, counted (`omitidos_por_413_422`), cursor advances past it permanently. Any other 4xx (`400`/`403`/`404`/`405`) -> `estado="rechazo_permanente"`: pass STOPS, cursor UNMOVED, retried (and rejected again) forever until something changes -- by design (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A`), already surfaced in `estado`/`alertas --json`. No mismatch. |
+| Size of what is posted | `adjuntos.empacar` MEASURES the real encoded multipart body (`httpx.Request.read()`) against Finanzas' own 12,582,912-byte ceiling, never estimates it -- already covered by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`'s own census. No new finding. |
+| **What happens to an attachment Finanzas refuses** | **Found, and the real defect this slice fixes.** Finanzas' own `200`/`201` response carries `adjuntos_omitidos`: how many attachments IT dropped from an entry it otherwise stored. `finanzas.enviar_entrada` already parsed this into `ResultadoEnvio.adjuntos_omitidos` -- grep across `src/duna_buzon/` found it read nowhere downstream, in either `sincronizar.py` or `reenvio.py`. An email could be marked `reenviados`, cursor advanced, every record this connector keeps calling it a success, while the one attachment that made it a receipt was silently gone on Finanzas' own side -- not in a log line, not in `estado`, not in `alertas --json`. |
+
+### What changed
+
+`Contadores` (`sincronizar.py`) gains `adjuntos_omitidos_por_finanzas`, accumulated from `resultado.
+adjuntos_omitidos` on both the `"forwarded"` and `"duplicated"` branches -- in `sincronizar.ejecutar_pasada`
+AND `reenvio.ejecutar_pasada_reenvio` (the dedicated `reenvio` source posts through the same
+`FinanzasClient`, so it can report the identical thing; both guarded with `if resultado.adjuntos_omitidos:`
+so a `0`/`None` never adds anything). `registro.linea_resumen` prints it as
+`adjuntos_omitidos_por_finanzas=<n>`, only when nonzero -- the same "only shown when it found something"
+rule every other optional counter already follows, so a pass where every posted attachment survived has a
+byte-identical line to before this slice. A sum across this pass's own entries, never a filename, an entry
+id or which attachment -- the same content-free discipline every counter here keeps (invariant 2).
+`README.md` gains a matching census section and two new ranked follow-ups (`FIN-API-BUZON-ADJUNTO-OMITIDO-
+RAZON-1`, cross-repo; `BUZON-ADJUNTO-DESCARTADO-RAZON-1`, a reporting-shape RULING for this connector's own
+pre-POST `adjuntos_descartados`).
+
+### Tests, measured
+
+6 new `def test_` (counted directly from the diff): `tests/test_sincronizar.py` gains 3
+(`test_finanzas_reporta_adjunto_omitido_en_entrada_reenviada_se_cuenta`,
+`test_finanzas_reporta_adjunto_omitido_en_entrada_duplicada_se_cuenta`,
+`test_finanzas_sin_adjuntos_omitidos_no_se_cuenta_nada` -- proving the counter accumulates on both
+`forwarded` and `duplicated`, and stays `0` when Finanzas reports nothing dropped); `tests/test_reenvio.py`
+gains 1 (`test_finanzas_reporta_adjunto_omitido_en_reenvio_se_cuenta` -- the same wire field through the
+`reenvio` source); `tests/test_registro.py` gains 2 (the "absent when zero" / "present when nonzero" pair
+every other optional counter already has). All through `httpx.MockTransport`, never a real Finanzas.
+
+### Gate, measured
+
+    uv run pytest -q --collect-only
+    1271 tests collected
+
+    uv run pytest -q
+    1250 passed, 21 skipped in 148.99s (0:02:28)
+
+1250 + 21 = 1271, matching. 1271 is exactly the prior floor (`BUZON-SYSTEMD-RUN-ENDURECIMIENTO-1`'s own
+measured 1265) plus the 6 new tests this slice adds. 21 skipped, unchanged -- the same pre-existing
+Windows file-mode skips. Run once on the merge commit (`5f03954138c38fa1800b6df2719652e2ac2a28aa`); the
+merge introduced no further change (tree identity below), so this one run covers both the branch tip and
+the merge.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-n` tip `73a17766da9595d061fa06cc9e3778e1aa0adfd4`, tree
+`167c7f92b9fce1577c024fab08c20ab76be345e8`. Merge commit `5f03954138c38fa1800b6df2719652e2ac2a28aa`, tree
+`167c7f92b9fce1577c024fab08c20ab76be345e8` -- the exact same tree sha; `git diff` between them is empty.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the wire ITSELF gains no new field: this
+slice only reads a response field `finanzas.py` already parsed (`adjuntos_omitidos`, documented since
+`BUZON-CONECTOR-1`) and never sent before. No cross-repo contract or DTO change -- nothing posted to
+Finanzas changes shape; `limites.py` and the multipart build (`adjuntos.py`) are untouched. No
+customer-facing bytes -- this repository has no product, no UI and no customer or operator other than
+Carlos acting as this system's own administrator; `adjuntos_omitidos_por_finanzas` is an operator
+diagnostic in `estado.json`'s own summary line, the same category every other counter in `registro.
+linea_resumen` already is (`adjuntos_en_linea_incluidos`, `omitidos_por_reglas_con_adjunto_financiero`,
+...), never a byte any person reads as product output. All three conditions clear, so this slice merges on
+green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by this slice's own spec (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N`), under the standing
+instruction to keep every queue moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). The census also re-verified,
+against the code rather than the sentence, that two previously-named open follow-ups are still genuinely
+open: `BUZON-TIMER-TIMEOUTSTARTSEC-1` (`grep -r TimeoutStartSec deploy/` -- no match) and
+`BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (no provider checks `AdjuntoMetadata.tamano` before fetching, unchanged).
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (unchanged, re-verified against the code this slice): still a RULING for
+   whoever owns `deploy/` next.
+2. **New, named here**: `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1` -- Finanzas' own `adjuntos_omitidos` is an
+   integer with no reason attached; this connector cannot tell its own dedup apart from a type/size rule
+   Finanzas enforces independently from that count alone. Cross-repo, outside this repository's own
+   `touches:`.
+3. **New, named here**: `BUZON-ADJUNTO-DESCARTADO-RAZON-1` -- `adjuntos.empacar`'s own `adjuntos_descartados`
+   folds four different drop reasons (size, type, count, whole-body budget) into one count; a reporting-
+   shape RULING for whoever next touches `adjuntos.py`, not a mechanical reuse of this slice's own fix.
+4. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` (unchanged): Graph's `itemAttachment` path is
+   unconfirmed against a real mailbox.
+5. `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (unchanged): no evidence Gmail ever omits a filename for an attached
+   `.eml`, so not narrowed.
+6. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (unchanged): a cadence/opt-in design question.
+7. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (unchanged): IMAP has no HTTP status/`Retry-After` concept to retry
+   against.
+8. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (re-verified open, unchanged) / `BUZON-ALERTA-CONSOLE-LINE-1` / the
+   cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` /
+   `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (unchanged): cross-repo, untested-toolchain, needs-a-live-forward, or
+   out-of-`touches:` gaps.
+9. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (unchanged): no live "catching up: N of M" signal.
+10. `BUZON-IMAP-FILENAME-RFC2231-1` / `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (unchanged): a
+    cosmetic name-only gap and a cross-repo storage-sanitisation question, respectively.
+11. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged).
+12. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (re-verified open, unchanged): a RULING if Carlos wants Zoho's own
+    `id_externo` on the content-hash fallback too.
+13. `BUZON-ESTADO-REPARAR-PERMISOS-BAJO-READONLY-1` (unchanged): not a defect, named for a future reader.
