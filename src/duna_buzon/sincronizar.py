@@ -149,6 +149,18 @@ class Contadores:
     # never a filename -- a count only, same as every other counter here
     # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G).
     adjuntos_en_linea_incluidos: int = 0
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N -- Finanzas' own 200/201
+    # response body carries `adjuntos_omitidos`: how many of the attachments
+    # THIS entry's multipart POST included were themselves dropped on
+    # Finanzas' own side (its own dedup, type or storage rule -- never
+    # guessed here, only read off the wire; see `finanzas.ResultadoEnvio`).
+    # Before this slice that field was parsed and then discarded -- an email
+    # Finanzas stored (`reenviados`/`duplicados`) could still be missing the
+    # one attachment that made it a receipt, with nothing anywhere saying
+    # so. A SUBSET of neither `reenviados` nor `adjuntos_descartados` (this
+    # connector's own pre-POST drops) -- a sum across every entry this pass
+    # posted, never a filename or an entry id.
+    adjuntos_omitidos_por_finanzas: int = 0
 
 
 @dataclass(frozen=True)
@@ -501,9 +513,13 @@ def ejecutar_pasada(
 
             if resultado.estado == "forwarded":
                 contadores.reenviados += 1
+                if resultado.adjuntos_omitidos:
+                    contadores.adjuntos_omitidos_por_finanzas += resultado.adjuntos_omitidos
                 _avanzar(mensaje)
             elif resultado.estado == "duplicated":
                 contadores.duplicados += 1
+                if resultado.adjuntos_omitidos:
+                    contadores.adjuntos_omitidos_por_finanzas += resultado.adjuntos_omitidos
                 _avanzar(mensaje)
             elif resultado.estado == "rejected":
                 contadores.omitidos_por_413_422 += 1

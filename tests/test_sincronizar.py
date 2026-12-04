@@ -491,6 +491,71 @@ def test_regla_c_con_adjunto_zip_en_linea_se_reenvia_con_el_adjunto(tmp_path) ->
     assert b"factura.zip" in capturado["cuerpo"]
 
 
+def test_finanzas_reporta_adjunto_omitido_en_entrada_reenviada_se_cuenta(tmp_path) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N -- Finanzas' own `201`
+    response can report `adjuntos_omitidos > 0` even for an entry it
+    otherwise STORED: before this slice, that count was parsed and then
+    thrown away, so an email marked `reenviados` could be missing the one
+    attachment that made it a receipt with nothing anywhere saying so."""
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    def finanzas_omite_un_adjunto(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 1})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_omite_un_adjunto)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.adjuntos_omitidos_por_finanzas == 1
+
+
+def test_finanzas_reporta_adjunto_omitido_en_entrada_duplicada_se_cuenta(tmp_path) -> None:
+    """Same wire field, on the `200 duplicated` path -- the overlap case
+    (`BUZON-DEDUPE-CUENTA-Y-LOCAL-1`) where the SAME physical message
+    arrives through two sources and Finanzas answers the second with its
+    own dedup-time `adjuntos_omitidos`."""
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    def finanzas_duplicada_con_adjunto_omitido(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "e1", "duplicada": True, "adjuntos_omitidos": 1})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_duplicada_con_adjunto_omitido)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.duplicados == 1
+    assert resultado.contadores.adjuntos_omitidos_por_finanzas == 1
+
+
+def test_finanzas_sin_adjuntos_omitidos_no_se_cuenta_nada(tmp_path) -> None:
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.adjuntos_omitidos_por_finanzas == 0
+
+
 def _sufijo_internet_message_id() -> str:
     return "<@mail.example>"  # the template `_transporte_graph` fills with `m.id`
 

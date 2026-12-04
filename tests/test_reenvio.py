@@ -443,6 +443,25 @@ def test_un_mensaje_duplicado_tambien_se_mueve_a_procesados(tmp_path) -> None:
     assert r2.movimientos == [(clave, f"procesados/{_TOKEN}/1.eml")]
 
 
+def test_finanzas_reporta_adjunto_omitido_en_reenvio_se_cuenta(tmp_path) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N -- same wire field,
+    `reenvio`'s own twin of the ordinary-source test: Finanzas' `201` can
+    report `adjuntos_omitidos > 0` for an entry it still stored."""
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico()})
+    cuenta = FakeCuenta()
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 1}), tmp_path
+    )
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2, cliente_finanzas=finanzas, cliente_cuenta=cuenta, reglas=_reglas(), token=_TOKEN
+    )
+    finanzas.cerrar()
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.adjuntos_omitidos_por_finanzas == 1
+
+
 def test_un_mensaje_que_no_coincide_se_descarta_sin_llamar_a_finanzas(tmp_path) -> None:
     clave = f"pendientes/{_TOKEN}/1.eml"
     mensaje = MIMEText("cuerpo")
