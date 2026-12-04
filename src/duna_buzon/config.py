@@ -261,7 +261,19 @@ class Config:
         graph_client_id = _requerido(entorno, _VAR_CLIENT_ID)
         clave_cifrado = _decodificar_clave(_requerido(entorno, _VAR_CLAVE_CIFRADO))
         finanzas_token = _requerido(entorno, _VAR_FINANZAS_TOKEN)
-        directorio_datos = entorno.get(_VAR_DATOS, _DATOS_PREDETERMINADO)
+        # An explicitly empty BUZON_DATOS (a blank EnvironmentFile line, a
+        # templating bug) must fall back to the default exactly like an
+        # absent one, the same "empty counts as unset" convention every
+        # other optional-with-default variable in this module already
+        # follows (`_horas_positivas_desde_entorno`). `dict.get(key,
+        # default)` alone only substitutes the default when the key is
+        # MISSING, never when it is present and empty -- left as `""`, this
+        # silently became `Path("")`, which resolves to the process's own
+        # current working directory (the repository checkout itself, under
+        # this service's `WorkingDirectory=`), writing the encrypted token
+        # cache, the cursor and every other sensitive state file there
+        # instead of refusing or using the documented default.
+        directorio_datos = entorno.get(_VAR_DATOS) or _DATOS_PREDETERMINADO
         url_finanzas = _validar_url_finanzas(
             entorno.get(_VAR_FINANZAS_URL, _FINANZAS_URL_PREDETERMINADA)
         )

@@ -59,6 +59,16 @@ def test_directorio_datos_usa_el_valor_predeterminado(entorno_valido: dict[str, 
     assert config.directorio_datos == "/srv/duna/data/buzon"
 
 
+def test_directorio_datos_vacio_usa_el_valor_predeterminado(entorno_valido: dict[str, str]) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-X -- an explicitly empty
+    BUZON_DATOS (set, but blank) must fall back to the default exactly like
+    an absent one, never silently become `Path("")` (the process's own
+    current working directory)."""
+    entorno_valido["BUZON_DATOS"] = ""
+    config = Config.desde_entorno(entorno_valido)
+    assert config.directorio_datos == "/srv/duna/data/buzon"
+
+
 def test_url_finanzas_usa_el_valor_predeterminado(entorno_valido: dict[str, str]) -> None:
     del entorno_valido["BUZON_FINANZAS_URL"]
     config = Config.desde_entorno(entorno_valido)
