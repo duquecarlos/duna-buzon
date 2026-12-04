@@ -8680,3 +8680,145 @@ None. The spec's own `writes: yes` and `touches:` (`src/`, `tests/`, `deploy/`, 
    tell the two apart from the number alone. Not a problem yet -- every file this connector writes under
    `fuentes/<id>/` is sensitive by this repository's own convention -- but worth a line in a future slice's
    own spec if that ever changes.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-E -- a rule-skip with a financial-looking attachment counts separately (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov: "please keep everything moving ... don't let anyone to get caught, and put
+work in every queue." This slice's own spec asked for a FRESH lens, never a pick from the shipped list: the
+RULES that decide which emails ever reach Finanzas (`reglas.py`), censused specifically against the failure
+that matters most -- a real bank movement silently dropped by a rule -- and the two concrete questions "can
+the operator see what was dropped and why, in counts, never content?" and "is there a safe default for an
+unknown bank sender?"
+
+### Census, against the failure that matters
+
+| Scenario | What happens today | Found |
+|---|---|---|
+| Sender/subject case and accents | `_normalizar` casefolds and strips combining accents before every `palabras` comparison; `_remitente_coincide` casefolds the address and its domain (`tests/test_reglas.py::test_regla_a_dominio_es_insensible_a_mayusculas`, `::test_regla_b_es_insensible_a_mayusculas_y_acentos`, both pre-existing, re-read and re-run) | No mismatch |
+| A bank that changes its sender address, or widens to a new subdomain | A `remitentes` domain entry already matches any subdomain one level or more down (`hetzner.com` matches `mail.hetzner.com` and `billing.notificaciones.hetzner.com`); a genuinely NEW address or domain correctly has no rule and is skipped -- `reglas.json` needing an update is a data-maintenance fact, not a code gap | No mismatch -- a data problem, not a code one |
+| A forwarded email whose sender is the forwarder | For the dedicated `reenvio` source kind, `reenvio.extraer_origen` already reads the ORIGINAL sender out of a nested `message/rfc822` attachment or a quoted plain-text block, never the forwarding mailbox (`BUZON-REENVIO-RECEPTOR-1`). An ordinary source (Microsoft/IMAP/Gmail) has no such extraction at all: `sincronizar.ejecutar_pasada`'s own `candidato.remitente` is always `mensaje.remitente`, the `From` header the provider itself reports -- read at `src/duna_buzon/sincronizar.py:172-178` (current line numbers, re-read on this slice's own final tree). A bank email a THIRD PARTY auto-forwarded into one of Carlos's own mailboxes (never through the dedicated forwarding address) would match on the forwarder's own address, not the bank's | **Found, real, not fixed here** -- named as the ranked follow-up below |
+| A new bank Carlos has not configured at all | Rule (c), `reglas.coincide`'s third branch, already matches ANY XML/ZIP attachment unconditionally regardless of sender or subject -- already a safe default for that shape. A PDF-only receipt from an unconfigured sender has no such default: rule (b) also needs a `palabras` hit, so it is skipped, correctly, until `reglas.json` names it | A real gap in VISIBILITY, not in the rule itself (loosening rule (b) to match on PDF alone would forward every unrelated PDF a customer, vendor or personal contact ever sends -- a louder failure than the one being fixed) |
+| Can the operator see what was dropped and why, in counts, never content? | Before this slice: `Contadores.omitidos_por_reglas` (`src/duna_buzon/sincronizar.py:57`, pre-existing) was a single total, read the same whether every skip was an ordinary newsletter or every skip was a PDF receipt from an unconfigured bank | **The gap this slice fixes** |
+
+### What changed
+
+**`reglas.parece_financiero_sin_coincidir`** (`src/duna_buzon/reglas.py`), new: a pure, diagnostic-only
+predicate, never part of the matching decision `coincide` itself makes -- does a message carry a PDF/XML/ZIP
+attachment (`_EXTENSIONES_REGLA_B`, the same set rule (b) already checks)? Meant to be called only on a
+message `coincide` already returned `False` for. An XML/ZIP attachment can never make this `True` in
+practice, since rule (c) would have already matched it first (`coincide` is checked first at every call
+site) -- so this only ever fires on a PDF in this version of `reglas.py`; the broader set is kept so the
+predicate stays correct if rule (c) ever narrows, rather than silently stopping mid-migration.
+
+**`Contadores.omitidos_por_reglas_con_adjunto_financiero`** (`src/duna_buzon/sincronizar.py`), new field,
+default `0`: a SUBSET of the pre-existing `omitidos_por_reglas`, never a second total -- `cli.
+_agregar_historial`'s own `omitidos` sum (`src/duna_buzon/cli.py:594-600`) is untouched, so
+`historial.jsonl`'s own shape gains nothing and no existing reader of it changes behaviour.
+`sincronizar.ejecutar_pasada` and `reenvio.ejecutar_pasada_reenvio` both call the new predicate the moment
+they already increment `omitidos_por_reglas`, at their own pre-existing `if not coincide(...)` branch --
+no new call site, no new place a message's own data is read.
+
+**`registro.linea_resumen`** (`src/duna_buzon/registro.py`): prints
+`omitidos_por_reglas_con_adjunto_financiero=<n>`, only when nonzero, the same "only shown when it found
+something" rule every other optional counter in this function already follows
+(`omitidos_por_error_proveedor`, `omitidos_por_fecha_proveedor`, `marca_buzon_fallo`,
+`omitidos_por_confirmar`). This is the ONE place the number surfaces -- `estado`'s own per-source line
+(`fuente=<id> {linea}`, `src/duna_buzon/cli.py:1331`) and `estado.json` (`cli.py:826`, the same `linea`
+string written verbatim) both read it for free, no separate wiring needed in either.
+
+**README.md**: a new "Telling a rule gap apart from ordinary mail" section carries the census table and the
+fix, and names the forwarded-sender gap as a ranked follow-up; the top summary paragraph and the `estado`
+command's own description each gained one sentence.
+
+### Deviations
+
+None. The spec's own `writes: yes` and `touches:` (`src/`, `tests/`, `README.md`, `DECISIONS.md`) were
+followed exactly. Rule (c)'s own XML/ZIP unconditional match means the new predicate can only ever fire on a
+PDF in practice -- noted in both the code's own docstring and this entry, rather than silently narrowing the
+implementation to PDF-only and losing the documented intent if rule (c) ever changes.
+
+### Tests
+
+New: `tests/test_reglas.py` (3 -- the predicate `True` on an unconfigured sender's PDF, `False` with a
+non-financial attachment, `False` with none at all); `tests/test_sincronizar.py` (2 -- the new counter set
+on a PDF rule-skip, left at 0 on an ordinary rule-skip with no attachment); `tests/test_reenvio.py` (1 --
+the same, through `ejecutar_pasada_reenvio`); `tests/test_registro.py` (2 -- absent at 0, present and in the
+documented position when nonzero); `tests/test_registro_marcador.py` (1 -- the SAME four-places marker
+proof `BUZON-ESTADO-UNIDAD-HONESTA-1`'s own invariant test already uses, re-run here against a message that
+specifically trips the NEW counter, proving invariant 2 holds for this new surface too, not only for the
+pre-existing ones).
+
+### Gate, measured
+
+Base floor, cited from this repository's own immediately prior ledger entry (`BUZON-ESTADO-UNIDAD-HONESTA-1`,
+merge commit `9048bde96f32171277e8fbaed1156b60bae6d209`, ledger-entry commit `066631ade6d83d8caa21e160b669af7300fc5487`
+-- this slice's own branch point, confirmed by `git merge-base` below -- never re-run, since the ledger entry
+itself touches no test file):
+
+    uv run pytest -q --collect-only
+    1138 tests collected
+
+    uv run pytest -q
+    1118 passed, 20 skipped in 139.22s (0:02:19)
+
+Collected and run once on this slice's own final tree, before the merge:
+
+    uv run pytest -q --collect-only
+    1147 tests collected in 4.38s
+
+    uv run pytest -q
+    1127 passed, 20 skipped in 85.31s (0:01:25)
+
+Reconciled against the base floor above: 1147 - 1138 = 9 new collected, 1127 - 1118 = 9 new passed, 20 - 20
+= 0 new skipped -- matching exactly the 9 new `def test_` functions named above (3 + 2 + 1 + 2 + 1), every
+one running (none gated by `no_es_windows` or any other skip marker), 0 new failures, nothing pre-existing
+broke.
+
+### Tree identity
+
+Branched from `main` at `066631ade6d83d8caa21e160b669af7300fc5487` (`git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-04-e main` equalled that same sha exactly, before the merge, so the
+branch carried no other change). Slice commit `57a91190df81dd24920dbc336c875d9907619ee2` on
+`feat/buzon-siguiente-seguimiento-2026-12-04-e`.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's SHAPE changed:
+`Contadores.omitidos_por_reglas_con_adjunto_financiero` is a new in-memory field never persisted to
+`historial.jsonl` at all (deliberately -- see "What changed" above); `estado.json` keeps carrying whatever
+`registro.linea_resumen` already produced, just with one more optional token. No cross-repo contract or DTO
+change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched, and no wire this repository sends or
+receives (buzon-v1, the Cuenta heartbeat, the Cuenta pull) gained, lost or renamed a field. No
+customer-facing bytes, for the same reasoning `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A` already recorded
+and this slice re-applies rather than re-arguing: this repository has no product, no UI and no customer or
+operator other than Carlos acting as this system's own administrator -- the new `estado`/`estado.json`
+token is an operator diagnostic, the same category a tool's log output already is, never a product surface
+a customer, operator-app or owner-app user reads inside a Duna product. All three conditions clear, so this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. **An ordinary source's own forwarded-sender gap** (named above): give Microsoft/IMAP/Gmail sources the
+   same original-sender extraction `reenvio.extraer_origen` already has for the dedicated forwarding
+   address, so a bank email a third party auto-forwarded into one of Carlos's own mailboxes matches on the
+   bank's own address, not the forwarder's. Real, but reading and parsing a message's own body for a nested
+   or quoted original is a bigger change than this slice's own budget -- these providers' own
+   `listar_mensajes` never does that today, for any provider.
+2. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+   cross-repo, outside this repository's own `touches:`.
+3. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+   `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
+4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
+   RULING for whoever owns `deploy/` next, untouched by this slice.
+5. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
+6. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
+   diff does not touch.
+7. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (its own `permisos`
+   line's `archivos_no_0600` count not distinguishing an intentionally-non-0600 file, should one ever be
+   added): still not a problem today, unchanged by this slice.
