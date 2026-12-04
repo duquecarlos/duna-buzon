@@ -108,6 +108,37 @@ def _mensaje_con_adjunto(
     )
 
 
+def _mensaje_con_rfc822_anidado(
+    uid: int,
+    *,
+    internaldate: str = "01-Mar-2026 10:00:00 +0000",
+    remitente_exterior: str = "carlos@gmail.com",
+    asunto_exterior: str = "FW: factura",
+    rfc822_anidado: bytes,
+    cuerpo_exterior: bytes = b"",
+) -> _MensajeFalso:
+    """BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- Outlook's own "forward
+    as attachment": the outer message carries an ordinary `TEXT/PLAIN`
+    body (often empty) plus one `MESSAGE/RFC822` part whose own raw
+    content (`rfc822_anidado`) IS a complete, standalone RFC822 message --
+    exactly what `BODY.PEEK[<n>]` on that part's own number returns over
+    the wire (RFC 3501 S6.4.5: a message/rfc822 part's content is the
+    entire encapsulated message)."""
+    headers = (
+        f"From: {remitente_exterior}\r\nSubject: {asunto_exterior}\r\n"
+        f"Message-Id: <m{uid}@mail.example>\r\n\r\n"
+    ).encode("utf-8")
+    return _MensajeFalso(
+        uid=uid,
+        internaldate=internaldate,
+        headers=headers,
+        partes=[
+            _ParteFalsa("TEXT", "PLAIN", cuerpo_exterior, parametros={"CHARSET": "utf-8"}),
+            _ParteFalsa("MESSAGE", "RFC822", rfc822_anidado, codificacion="7BIT"),
+        ],
+    )
+
+
 def _bodystructure_parte(parte: _ParteFalsa) -> str:
     if parte.parametros:
         params_str = "(" + " ".join(f'"{k}" "{v}"' for k, v in parte.parametros.items()) + ")"
@@ -118,10 +149,19 @@ def _bodystructure_parte(parte: _ParteFalsa) -> str:
         disp_tipo, disp_params = parte.disposicion
         disp_params_str = " ".join(f'"{k}" "{v}"' for k, v in disp_params.items())
         disp_str = f'("{disp_tipo}" ({disp_params_str}))'
-    lineas = " 1" if parte.tipo.upper() == "TEXT" else ""
+    if parte.tipo.upper() == "TEXT":
+        extra = " 1"
+    elif parte.tipo.upper() == "MESSAGE" and parte.subtipo.upper() == "RFC822":
+        # ENVELOPE, (nested) BODYSTRUCTURE, LINES -- three more fields
+        # `_particionar_bodystructure`'s own `idx += 3` for this type
+        # skips past (RFC 3501 S7.4.2); their own content is never read
+        # for THIS leaf, only skipped over, so placeholder NILs suffice.
+        extra = " NIL NIL 1"
+    else:
+        extra = ""
     return (
         f'("{parte.tipo}" "{parte.subtipo}" {params_str} NIL NIL "{parte.codificacion}" '
-        f"{len(parte.contenido)}{lineas} NIL {disp_str} NIL NIL)"
+        f"{len(parte.contenido)}{extra} NIL {disp_str} NIL NIL)"
     )
 
 
@@ -1591,3 +1631,61 @@ def test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_toda_la_pasada(
     assert cliente.omitidos_por_error_proveedor == 0
     assert cliente.omitidos_por_fecha_proveedor == 0
     cliente.cerrar()
+
+
+# ---------------------------------------------------------------------------
+# BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- the nested `message/rfc822`
+# "forward as attachment" shape: `es_mensaje_anidado` detection and
+# `obtener_adjunto_crudo`'s own safe-failure contract.
+# ---------------------------------------------------------------------------
+
+_RFC822_ANIDADO = b"From: banco@ejemplo.com\r\nSubject: hola\r\n\r\ncuerpo"
+
+
+def test_listar_adjuntos_metadata_marca_mensaje_anidado() -> None:
+    mensaje = _mensaje_con_rfc822_anidado(1, rfc822_anidado=_RFC822_ANIDADO)
+    with _ServidorImapFalso([mensaje]) as servidor:
+        cliente = _cliente(servidor)
+        list(cliente.listar_mensajes(_DESDE))
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        cliente.cerrar()
+
+    assert len(metadatos) == 1
+    assert metadatos[0].es_mensaje_anidado is True
+
+
+def test_obtener_adjunto_crudo_devuelve_el_mensaje_completo_sin_segunda_bodystructure() -> None:
+    mensaje = _mensaje_con_rfc822_anidado(1, rfc822_anidado=_RFC822_ANIDADO)
+    with _ServidorImapFalso([mensaje]) as servidor:
+        cliente = _cliente(servidor)
+        list(cliente.listar_mensajes(_DESDE))
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        metadato = next(m for m in metadatos if m.es_mensaje_anidado)
+
+        comandos_antes = len(servidor.comandos)
+        crudo = cliente.obtener_adjunto_crudo("1", metadato)
+        comandos_bodystructure_extra = [
+            c for c in servidor.comandos[comandos_antes:] if "BODYSTRUCTURE" in c
+        ]
+        cliente.cerrar()
+
+    assert crudo == _RFC822_ANIDADO
+    # BUZON-IMAP-BODYSTRUCTURE-CACHE-1's own cache is reused -- no second
+    # BODYSTRUCTURE round trip just to find this leaf again.
+    assert not comandos_bodystructure_extra
+
+
+def test_obtener_adjunto_crudo_fetch_fallido_devuelve_none_nunca_lanza() -> None:
+    mensaje = _mensaje_con_rfc822_anidado(1, rfc822_anidado=_RFC822_ANIDADO)
+    with _ServidorImapFalso([mensaje], uids_fetch_falla=frozenset({1})) as servidor:
+        cliente = _cliente(servidor)
+        from duna_buzon.graph import AdjuntoMetadata
+
+        metadato = AdjuntoMetadata(
+            id="2", nombre="mensaje.eml", tamano=0, es_en_linea=False, tipo_odata="message/rfc822",
+            es_mensaje_anidado=True,
+        )
+        crudo = cliente.obtener_adjunto_crudo("1", metadato)
+        cliente.cerrar()
+
+    assert crudo is None

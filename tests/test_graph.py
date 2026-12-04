@@ -278,7 +278,7 @@ def test_graph_error_en_adjunto_individual_nombra_el_paso() -> None:
 def test_listar_adjuntos_metadata_no_trae_contenido() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert "contentBytes" not in str(request.url)
-        assert request.url.params.get("$select") == "name,size,isInline"
+        assert request.url.params.get("$select") == "name,size,isInline,contentType"
         return httpx.Response(
             200,
             json={
@@ -289,6 +289,7 @@ def test_listar_adjuntos_metadata_no_trae_contenido() -> None:
                         "size": 123,
                         "isInline": False,
                         "@odata.type": "#microsoft.graph.fileAttachment",
+                        "contentType": "application/pdf",
                     }
                 ]
             },
@@ -302,6 +303,7 @@ def test_listar_adjuntos_metadata_no_trae_contenido() -> None:
     assert metadatos[0].nombre == "factura.pdf"
     assert metadatos[0].tamano == 123
     assert metadatos[0].es_en_linea is False
+    assert metadatos[0].es_mensaje_anidado is False
     assert metadatos[0].tipo_odata == "#microsoft.graph.fileAttachment"
 
 
@@ -1099,3 +1101,129 @@ def test_medir_marca_buzon_no_se_llama_desde_listar_mensajes() -> None:
 
     assert cliente.carpetas_uidnext == {}
     assert cliente.marca_buzon_fallo == 0
+
+
+# ---------------------------------------------------------------------------
+# BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- the nested `message/rfc822`
+# "forward as attachment" shape: `es_mensaje_anidado` detection and
+# `obtener_adjunto_crudo`'s two distinct wire paths (`fileAttachment`,
+# `itemAttachment`), plus its own safe-failure contract.
+# ---------------------------------------------------------------------------
+
+
+def test_listar_adjuntos_metadata_marca_mensaje_anidado_por_content_type() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "id": "a1",
+                        "name": "mensaje.eml",
+                        "size": 10,
+                        "isInline": False,
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "contentType": "message/rfc822",
+                    },
+                    {
+                        "id": "a2",
+                        "name": "factura.pdf",
+                        "size": 5,
+                        "isInline": False,
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "contentType": "application/pdf",
+                    },
+                ]
+            },
+        )
+
+    cliente = _cliente_con(handler)
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    cliente.cerrar()
+
+    assert metadatos[0].es_mensaje_anidado is True
+    assert metadatos[1].es_mensaje_anidado is False
+
+
+def test_obtener_adjunto_crudo_file_attachment_decodifica_contentbytes() -> None:
+    crudo_esperado = b"From: banco@ejemplo.com\r\nSubject: hola\r\n\r\ncuerpo"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"contentBytes": base64.b64encode(crudo_esperado).decode("ascii")})
+
+    cliente = _cliente_con(handler)
+    metadato = _metadato(tipo_odata="#microsoft.graph.fileAttachment")
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo == crudo_esperado
+
+
+def test_obtener_adjunto_crudo_item_attachment_construye_rfc822_sintetico() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params.get("$expand") == "microsoft.graph.itemAttachment/item($expand=attachments)"
+        return httpx.Response(
+            200,
+            json={
+                "item": {
+                    "from": {"emailAddress": {"address": "banco@ejemplo.com"}},
+                    "subject": "Aviso",
+                    "body": {"contentType": "text", "content": "hola"},
+                    "attachments": [
+                        {
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "name": "estado.pdf",
+                            "contentBytes": base64.b64encode(b"%PDF-1.4").decode("ascii"),
+                        }
+                    ],
+                }
+            },
+        )
+
+    cliente = _cliente_con(handler)
+    metadato = _metadato(tipo_odata="#microsoft.graph.itemAttachment")
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo is not None
+    import email
+
+    mensaje = email.message_from_bytes(crudo)
+    assert mensaje.get("From") == "banco@ejemplo.com"
+    assert mensaje.get("Subject") == "Aviso"
+    nombres = [p.get_filename() for p in mensaje.walk() if p.get_filename()]
+    assert nombres == ["estado.pdf"]
+
+
+def test_obtener_adjunto_crudo_item_attachment_sin_from_devuelve_none() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"item": {"subject": "sin remitente"}})
+
+    cliente = _cliente_con(handler)
+    metadato = _metadato(tipo_odata="#microsoft.graph.itemAttachment")
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo is None
+
+
+def test_obtener_adjunto_crudo_error_transitorio_devuelve_none_nunca_lanza() -> None:
+    """A wrong, unconfirmed assumption about this endpoint's own shape
+    must never stop a whole pass -- `None` back, exactly like "no such
+    shape here", never a propagated `GraphErrorTransitorio`."""
+    cliente = _cliente_con(lambda request: httpx.Response(500, text="boom"))
+    metadato = _metadato(tipo_odata="#microsoft.graph.itemAttachment")
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo is None
+
+
+def test_obtener_adjunto_crudo_401_propaga_autenticacion() -> None:
+    """A dead token still stops the whole pass, unchanged -- this is the
+    ONE failure `obtener_adjunto_crudo` never swallows."""
+    cliente = _cliente_con(lambda request: httpx.Response(401))
+    metadato = _metadato(tipo_odata="#microsoft.graph.fileAttachment")
+    with pytest.raises(GraphAutenticacionError):
+        cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()

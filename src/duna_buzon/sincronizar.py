@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import datetime
 import email.message
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
@@ -131,6 +131,15 @@ class Contadores:
     # sender or a subject -- a count only, same as every other counter
     # here.
     coincididos_por_remitente_original: int = 0
+    # BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- a SUBSET of `reenviados`
+    # (never a second total, and never double-counted with `coincididos_
+    # por_remitente_original` above -- the two tiers are mutually
+    # exclusive per message, see `ejecutar_pasada`): how many were matched
+    # on the ORIGINAL sender/subject recovered from a NESTED `message/
+    # rfc822` attachment (Outlook's/Gmail's own "forward as attachment"),
+    # never the outer wrapper's own fields. Never a sender or a subject --
+    # a count only, same as every other counter here.
+    coincididos_por_mensaje_anidado: int = 0
     # How many INLINE attachments (Graph/Gmail/IMAP's own `es_en_linea`)
     # were fetched and forwarded ANYWAY, because their own name looked
     # PDF/XML/ZIP-shaped (`reglas.nombre_parece_adjunto_financiero`) rather
@@ -227,6 +236,60 @@ def _candidato_por_remitente_original(
     if not coincide(candidato_original, reglas):
         return None
     return candidato_original
+
+
+def _candidato_por_mensaje_anidado(
+    proveedor: Proveedor, mensaje: MensajeResumen, metadatos_adjuntos: Sequence[AdjuntoMetadata], reglas: Reglas
+) -> tuple[MensajeCandidato | None, tuple[AdjuntoCandidato, ...], str | None]:
+    """`BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the OTHER forwarded
+    shape `_candidato_por_remitente_original` above explicitly declines
+    (its own docstring's "tier 1"): Outlook's/Gmail's own "forward as
+    attachment", where the real bank's own From/Subject/attachments sit on
+    a NESTED `message/rfc822` entity, never anywhere in this outer
+    message's own fields or quoted body text. Gated on `metadatos_adjuntos`
+    already in hand (`es_mensaje_anidado`, each provider's own cheap,
+    already-fetched metadata) -- never a subject-prefix guess: a message
+    with no such attachment costs nothing beyond today's `omitidos_por_
+    reglas` skip, exactly like `_candidato_por_remitente_original`'s own
+    gate.
+
+    `proveedor.obtener_adjunto_crudo` is reached via `getattr` (`None` for
+    a provider that does not implement it at all -- the `reenvio`/Zoho
+    sources never call this function; every ordinary source's own client
+    does) and never raises: `None` back means "no usable shape here",
+    never a whole-pass stop over one unverified provider detail. The raw
+    bytes it returns ARE a complete RFC822 message by MIME's own
+    definition of what a `message/rfc822` part's content is -- so
+    `reenvio.extraer_origen`, the SAME stdlib parser the dedicated
+    `reenvio` source already uses for its own identical tier 1, reads them
+    uniformly across every provider, with no second parser for this
+    shape. `(None, (), None)` for every one of: no nested attachment, the
+    fetch failing, or a genuine non-match on the recovered sender/subject/
+    attachment names -- the outer message is then handled exactly as
+    before this slice."""
+    from duna_buzon import reenvio
+
+    metadato_anidado = next((m for m in metadatos_adjuntos if m.es_mensaje_anidado), None)
+    if metadato_anidado is None:
+        return None, (), None
+
+    obtener_adjunto_crudo = getattr(proveedor, "obtener_adjunto_crudo", None)
+    if obtener_adjunto_crudo is None:
+        return None, (), None
+
+    crudo = obtener_adjunto_crudo(mensaje.id, metadato_anidado)
+    if crudo is None:
+        return None, (), None
+
+    origen = reenvio.extraer_origen(crudo, clave_objeto=mensaje.internet_message_id)
+    candidato_anidado = MensajeCandidato(
+        remitente=origen.remitente,
+        asunto=origen.asunto,
+        nombres_adjuntos=[a.nombre for a in origen.adjuntos],
+    )
+    if not coincide(candidato_anidado, reglas):
+        return None, (), None
+    return candidato_anidado, origen.adjuntos, origen.cuerpo_texto
 
 
 def ejecutar_pasada(
@@ -338,31 +401,59 @@ def ejecutar_pasada(
                 )
                 remitente_entrada = mensaje.remitente
                 asunto_entrada = mensaje.asunto
+                # Set only when this message matched via the NESTED
+                # `message/rfc822` tier below -- its own adjuntos/cuerpo_
+                # texto, already extracted, replace the outer message's
+                # own `obtener_mensaje_completo` fetch entirely, since the
+                # real financial attachments live one level down, never on
+                # this outer wrapper (BUZON-REMITENTE-ORIGINAL-
+                # ADJUNTO-RFC822-1).
+                adjuntos_anidados: tuple[AdjuntoCandidato, ...] | None = None
+                cuerpo_texto_anidado: str | None = None
 
                 if not coincide(candidato, reglas):
-                    # BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 -- the
-                    # outer sender/subject never matched a rule; before
-                    # giving up, see if the ORIGINAL (bank) sender inside a
-                    # forwarded message's own body would have -- gated by
-                    # `asunto_parece_reenviado` so a message that is plainly
-                    # not a forward pays nothing extra (no body fetch) and
-                    # behaves byte for byte as it did before this slice.
-                    from duna_buzon import reenvio
-
-                    candidato_original = (
-                        _candidato_por_remitente_original(proveedor, mensaje, candidato, reglas)
-                        if reenvio.asunto_parece_reenviado(mensaje.asunto)
-                        else None
+                    # BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- tried
+                    # FIRST (mirrors `reenvio.py`'s own tier ordering, 1
+                    # before 2): Outlook's/Gmail's own "forward as
+                    # attachment", the real bank's own From/Subject/
+                    # attachments sitting on a NESTED `message/rfc822`
+                    # entity. Gated on already-fetched metadata
+                    # (`es_mensaje_anidado`) -- never an extra call for a
+                    # message that carries no such attachment.
+                    candidato_anidado, adjuntos_anidados_candidatos, cuerpo_texto_candidato = (
+                        _candidato_por_mensaje_anidado(proveedor, mensaje, metadatos_adjuntos, reglas)
                     )
-                    if candidato_original is None:
-                        contadores.omitidos_por_reglas += 1
-                        if parece_financiero_sin_coincidir(candidato):
-                            contadores.omitidos_por_reglas_con_adjunto_financiero += 1
-                        _avanzar(mensaje)
-                        continue
-                    contadores.coincididos_por_remitente_original += 1
-                    remitente_entrada = candidato_original.remitente
-                    asunto_entrada = candidato_original.asunto
+                    if candidato_anidado is not None:
+                        contadores.coincididos_por_mensaje_anidado += 1
+                        remitente_entrada = candidato_anidado.remitente
+                        asunto_entrada = candidato_anidado.asunto
+                        adjuntos_anidados = adjuntos_anidados_candidatos
+                        cuerpo_texto_anidado = cuerpo_texto_candidato
+                    else:
+                        # BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1 --
+                        # no nested-attachment shape (or it did not match);
+                        # see if the ORIGINAL (bank) sender inside a
+                        # forwarded message's own quoted body would have --
+                        # gated by `asunto_parece_reenviado` so a message
+                        # that is plainly not a forward pays nothing extra
+                        # (no body fetch) and behaves byte for byte as it
+                        # did before this slice.
+                        from duna_buzon import reenvio
+
+                        candidato_original = (
+                            _candidato_por_remitente_original(proveedor, mensaje, candidato, reglas)
+                            if reenvio.asunto_parece_reenviado(mensaje.asunto)
+                            else None
+                        )
+                        if candidato_original is None:
+                            contadores.omitidos_por_reglas += 1
+                            if parece_financiero_sin_coincidir(candidato):
+                                contadores.omitidos_por_reglas_con_adjunto_financiero += 1
+                            _avanzar(mensaje)
+                            continue
+                        contadores.coincididos_por_remitente_original += 1
+                        remitente_entrada = candidato_original.remitente
+                        asunto_entrada = candidato_original.asunto
 
                 if excede_limites_no_truncables(
                     id_externo=id_externo, remitente=remitente_entrada
@@ -371,8 +462,19 @@ def ejecutar_pasada(
                     _avanzar(mensaje)
                     continue
 
-                completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
-                cuerpo_texto = html_a_texto(completo.cuerpo_html) if completo.cuerpo_html else None
+                if adjuntos_anidados is not None:
+                    cuerpo_texto = cuerpo_texto_anidado
+                    candidatos_adjuntos = list(adjuntos_anidados)
+                    adjuntos_descartados_proveedor = 0
+                    adjuntos_en_linea_incluidos_proveedor = 0
+                else:
+                    completo = proveedor.obtener_mensaje_completo(mensaje.id, metadatos_adjuntos)
+                    cuerpo_texto = html_a_texto(completo.cuerpo_html) if completo.cuerpo_html else None
+                    candidatos_adjuntos = [
+                        AdjuntoCandidato(nombre=a.nombre, contenido=a.contenido) for a in completo.adjuntos
+                    ]
+                    adjuntos_descartados_proveedor = completo.adjuntos_descartados
+                    adjuntos_en_linea_incluidos_proveedor = completo.adjuntos_en_linea_incluidos
                 asunto = truncar_asunto(asunto_entrada) if asunto_entrada is not None else None
 
                 meta = MetaEntrada(
@@ -384,10 +486,7 @@ def ejecutar_pasada(
                     cuerpo_texto=cuerpo_texto,
                     origen=etiqueta_origen,
                 )
-                empaque = empacar(
-                    meta.como_json(),
-                    [AdjuntoCandidato(nombre=a.nombre, contenido=a.contenido) for a in completo.adjuntos],
-                )
+                empaque = empacar(meta.como_json(), candidatos_adjuntos)
             except (ProveedorAutenticacionError, ProveedorErrorTransitorio):
                 raise
             except Exception:
@@ -395,8 +494,8 @@ def ejecutar_pasada(
                 _avanzar(mensaje)
                 continue
 
-            contadores.adjuntos_descartados += completo.adjuntos_descartados + empaque.descartados
-            contadores.adjuntos_en_linea_incluidos += completo.adjuntos_en_linea_incluidos
+            contadores.adjuntos_descartados += adjuntos_descartados_proveedor + empaque.descartados
+            contadores.adjuntos_en_linea_incluidos += adjuntos_en_linea_incluidos_proveedor
 
             resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
 
