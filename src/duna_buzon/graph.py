@@ -111,6 +111,7 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime
+import email.message
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -275,6 +276,17 @@ class AdjuntoMetadata:
     tamano: int
     es_en_linea: bool
     tipo_odata: str
+    # BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- whether this attachment
+    # IS a nested `message/rfc822` entity: Outlook's/Gmail's own "forward
+    # as attachment", which carries the real bank's own From/Subject/
+    # attachments one level down, never on this outer message's own
+    # fields. `sincronizar._candidato_por_mensaje_anidado` is the only
+    # reader -- it is the gate that decides whether `obtener_adjunto_crudo`
+    # is ever called for this attachment at all, so a message with no such
+    # part pays nothing extra, exactly as before this slice. `False` for
+    # every attachment of every provider before this slice, and for every
+    # ordinary file/inline attachment after it.
+    es_mensaje_anidado: bool = False
 
 
 @dataclass(frozen=True)
@@ -371,6 +383,43 @@ def _mensaje_resumen_desde_json(fila: dict) -> MensajeResumen:
         tiene_adjuntos=bool(fila.get("hasAttachments")),
         es_identidad_de_contenido=not message_id_real,
     )
+
+
+def _mensaje_item_a_rfc822(item: dict) -> bytes | None:
+    """BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- one `itemAttachment`'s
+    own expanded `item` (a Graph message resource, read via `$expand=
+    microsoft.graph.itemAttachment/item($expand=attachments)`) turned into
+    a SYNTHETIC raw RFC822 message, so `reenvio.extraer_origen` -- the
+    SAME stdlib parser every other reader's own nested-message path already
+    uses -- can read it uniformly, rather than a second, Graph-only parser
+    for structured JSON. `None` when `item` carries no usable `from`
+    address at all (nothing this caller could match a rule against
+    anyway)."""
+    remitente = ((item.get("from") or {}).get("emailAddress") or {}).get("address") or ""
+    if not remitente:
+        return None
+    sintetico = email.message.EmailMessage()
+    sintetico["From"] = remitente
+    asunto = item.get("subject")
+    if asunto is not None:
+        sintetico["Subject"] = asunto
+    cuerpo_body = item.get("body") or {}
+    subtipo = "plain" if cuerpo_body.get("contentType") == "text" else "html"
+    sintetico.set_content(cuerpo_body.get("content") or "", subtype=subtipo)
+    for adjunto in item.get("attachments") or []:
+        if adjunto.get("@odata.type") != _TIPO_ODATA_ADJUNTO_ARCHIVO:
+            continue
+        contenido_b64 = adjunto.get("contentBytes")
+        if not contenido_b64:
+            continue
+        try:
+            datos = base64.b64decode(contenido_b64)
+        except (binascii.Error, ValueError):
+            continue
+        sintetico.add_attachment(
+            datos, maintype="application", subtype="octet-stream", filename=adjunto.get("name") or "adjunto"
+        )
+    return sintetico.as_bytes()
 
 
 class GraphClient:
@@ -650,7 +699,13 @@ class GraphClient:
         properties and `@odata.type` is not one."""
         respuesta = self._get(
             f"/me/messages/{id_mensaje}/attachments",
-            params={"$select": "name,size,isInline"},
+            # `contentType` (BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1) is
+            # the base `attachment` resource's own documented MIME-type
+            # field -- populated for a `fileAttachment` (the file's real
+            # type) and, Graph's own documented behaviour, for an
+            # `itemAttachment` whose underlying item is a message
+            # (`"message/rfc822"`), never guessed from `@odata.type` alone.
+            params={"$select": "name,size,isInline,contentType"},
             paso="adjuntos",
         )
         self._exigir_ok(respuesta, paso="adjuntos")
@@ -662,6 +717,7 @@ class GraphClient:
                 tamano=fila.get("size", 0),
                 es_en_linea=bool(fila.get("isInline")),
                 tipo_odata=fila.get("@odata.type") or "",
+                es_mensaje_anidado=(fila.get("contentType") or "").casefold() == "message/rfc822",
             )
             for fila in cuerpo.get("value", [])
         ]
@@ -755,3 +811,62 @@ class GraphClient:
             adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
         )
+
+    def obtener_adjunto_crudo(self, id_mensaje: str, metadato: AdjuntoMetadata) -> bytes | None:
+        """BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- raw RFC822 bytes of
+        ONE attachment, for a nested `message/rfc822` forward
+        (`metadato.es_mensaje_anidado`) ONLY -- never called for an
+        ordinary attachment, which `obtener_mensaje_completo` already
+        fetches its own way. `None` whenever this attachment's own bytes
+        cannot be recovered at all -- never raises on a transient failure
+        (a 401 still raises `GraphAutenticacionError` unchanged, since a
+        dead token stops every other call this pass would make too, not
+        just this one) -- so the caller treats an unconfirmed edge of this
+        shape exactly like "no such shape here", never a whole-pass stop
+        over one unverified Graph detail.
+
+        A `fileAttachment` (a real `.eml` FILE attached, e.g. "save as
+        .eml then attach") already has `contentBytes` -- those raw bytes
+        ARE the complete nested RFC822 message, headers included (MIME's
+        own definition of a `message/rfc822` entity's body), fetched the
+        identical way `obtener_mensaje_completo` fetches any other file
+        attachment's bytes.
+
+        An `itemAttachment` (Outlook's own "Forward as Attachment": the
+        attached item stored as a structured Outlook message, not a raw
+        file) has no `contentBytes` at all. Graph's own documented way to
+        read a message ITEM attachment's fields is `$expand=microsoft.
+        graph.itemAttachment/item`, nested one level further
+        (`$expand=attachments`) for the attached message's OWN attachments
+        -- UNCONFIRMED against a real mailbox, see this slice's own ledger
+        entry. `_mensaje_item_a_rfc822` turns that structured JSON into a
+        synthetic raw message so the SAME stdlib extraction every other
+        reader's nested-message path uses is reused here too."""
+        try:
+            if metadato.tipo_odata == _TIPO_ODATA_ADJUNTO_ARCHIVO:
+                respuesta = self._get(
+                    f"/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"
+                )
+                self._exigir_ok(respuesta, paso="adjunto")
+                contenido_b64 = respuesta.json().get("contentBytes")
+                if not contenido_b64:
+                    return None
+                return base64.b64decode(contenido_b64)
+
+            respuesta = self._get(
+                f"/me/messages/{id_mensaje}/attachments/{metadato.id}",
+                params={"$expand": "microsoft.graph.itemAttachment/item($expand=attachments)"},
+                paso="adjunto",
+            )
+            self._exigir_ok(respuesta, paso="adjunto")
+            item = respuesta.json().get("item") or {}
+            return _mensaje_item_a_rfc822(item)
+        except GraphErrorTransitorio:
+            return None
+        except (binascii.Error, ValueError, TypeError, AttributeError, LookupError):
+            # The response was not the shape this method assumes (an
+            # unexpected JSON structure, a malformed `contentBytes`) --
+            # exactly the same "treat it like no shape here" fallback as a
+            # transient HTTP failure above, never a crash over one
+            # unverified Graph detail.
+            return None

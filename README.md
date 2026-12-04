@@ -878,12 +878,59 @@ SECOND `$select=body` GET for the real post that follows -- `GraphClient` caches
 IMAP pays one extra `BODY.PEEK[<n>]` FETCH the same way, and a second one on a real match, for the same
 reason. None of the three ever fetches an attachment for this check.
 
-Deliberately NOT covered: a forward built the OTHER way reenvio's own extractor also recognises -- a real
-nested `message/rfc822` MIME part ("forward as attachment", rather than a quoted plain-text block).
+Deliberately NOT covered here: a forward built the OTHER way reenvio's own extractor also recognises -- a
+real nested `message/rfc822` MIME part ("forward as attachment", rather than a quoted plain-text block).
 Recognising that shape for Graph/Gmail/IMAP without ever fetching a real attachment's own bytes needs a
 provider-specific peek (Graph's own item-attachment `$expand`, Gmail's own nested-payload walk, IMAP's own
 `MESSAGE/RFC822` BODYSTRUCTURE leaf) whose cost model differs enough per provider to deserve its own slice
--- `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, left open below.
+-- **closed by `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, see below.**
+
+### The OTHER forwarded shape: "forward as attachment" (BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1)
+
+The gap the section above named and declined: Outlook's own "Reenviar como adjunto" command (and Gmail's
+equivalent) wraps the ORIGINAL bank email whole, as a nested `message/rfc822` attachment, rather than
+quoting it as text. The outer message Graph/Gmail/IMAP actually see carries Carlos's own address as its
+`From`, often an empty or near-empty body, and exactly one attachment that is not a PDF/XML/ZIP at all --
+it IS the bank's own original email, headers, body and real attachment together.
+
+| Reader | Does it already SEE this shape, from metadata already in hand? | Can it fetch the nested message's own raw bytes? |
+|---|---|---|
+| IMAP (`cliente_imap.py`) | Yes, for free: `_particionar_bodystructure` already treats a `MESSAGE`/`RFC822` BODYSTRUCTURE leaf as an ordinary attachment leaf (it only ever skipped past the type-specific ENVELOPE/BODYSTRUCTURE/LINES fields, never refused to parse them) | Yes -- `BODY.PEEK[<n>]` on that leaf's own part number already returns that part's COMPLETE content, which for a `MESSAGE/RFC822` part is, by MIME's own definition (RFC 2046 S5.2.1), the entire encapsulated RFC822 message: headers, body and its own real attachment together, in one fetch |
+| Gmail (`gmail.py`) | Yes, from `format=full`'s own leaf list, once that leaf's `mimeType` is checked for `"message/rfc822"` | Yes, via the SAME generic per-leaf fetch every other attachment already uses (`body.data` already embedded, BUZON-GMAIL-ADJUNTO-SIN-ID-1, or `attachments.get`) -- those bytes are, again by MIME's own definition, the complete nested message |
+| Microsoft Graph (`graph.py`) | Only once `$select` is widened to ask for `contentType` too (the base `attachment` resource's own documented MIME-type field) -- `@odata.type` alone cannot tell a message `itemAttachment` apart from an event or contact one | **Two different shapes, UNCONFIRMED against a real mailbox for the second:** a `fileAttachment` (the original saved as a raw `.eml` FILE, then attached) already has `contentBytes` -- the same raw-message case as the other two readers. An `itemAttachment` (Outlook's own "Forward as Attachment" command specifically) has NO `contentBytes` at all; Graph's documented way to read it is `$expand=microsoft.graph.itemAttachment/item`, nested once more (`$expand=attachments`) for the attached message's own attachments |
+
+**The fix.** Each reader gets a new `AdjuntoMetadata.es_mensaje_anidado` flag, set from metadata it already
+fetches whenever a message carries any attachment at all -- never an extra call just to find out. A new,
+optional provider method, `obtener_adjunto_crudo(id_mensaje, metadato)`, reached through `getattr` (so
+`reenvio`'s own dedicated source, and Zoho, which implements neither this method nor this census, are
+untouched), returns that ONE attachment's raw bytes or `None` -- IMAP and Gmail hand back the complete
+nested RFC822 message directly; Graph's `fileAttachment` case does too, and its `itemAttachment` case
+builds a SYNTHETIC raw message (`graph._mensaje_item_a_rfc822`, a plain `email.message.EmailMessage`) from
+the expanded structured JSON, so every reader feeds the exact same, already-proven stdlib parser --
+`reenvio.extraer_origen`, the dedicated `reenvio` source's own tier-1 extractor, reused UNCHANGED -- rather
+than a second parser for this shape. `sincronizar._candidato_por_mensaje_anidado` is the new caller: tried
+FIRST, before the quoted-block tier above (mirroring `reenvio.py`'s own tier order), gated purely on
+`es_mensaje_anidado` already being `True` somewhere in that message's own attachment list -- a message
+with no such attachment never calls `obtener_adjunto_crudo` at all. A match replaces BOTH the sender/
+subject AND the attachments/body used to build the Finanzas entry with the NESTED message's own --
+`sincronizar.ejecutar_pasada` no longer calls `obtener_mensaje_completo` on the outer message for a match
+found this way, since the real statement lives one level down, never on the outer wrapper (which
+`adjuntos.sniff_tipo_contenido` would not even recognise as a file in the first place). A nested message
+whose own sender is not a bank is skipped exactly like `omitidos_por_reglas` -- never posted, counted in
+the new `Contadores.coincididos_por_mensaje_anidado` only on a MATCH, a subset of `reenviados`, mutually
+exclusive with `coincididos_por_remitente_original` (the quoted-block tier) per message.
+
+`obtener_adjunto_crudo` never raises on its own provider-specific failure -- a 401 still propagates
+(`GraphAutenticacionError`/`GmailAutenticacionError`, a dead token stops every other call this pass would
+make too), but any other failure, including Graph's own UNCONFIRMED `itemAttachment` expand returning an
+unexpected shape, returns `None` instead: the caller then treats it exactly like "no such shape here,"
+falling through to the quoted-block tier or the plain omit, never a whole-pass stop over one unverified
+wire detail. Synthetic fixtures, built from each provider's own documented wire shape, prove every path in
+this repository's own test suite (`tests/test_graph.py`, `tests/test_gmail.py`,
+`tests/test_cliente_imap.py`, `tests/test_sincronizar_remitente_original_adjunto_rfc822.py`) -- never a
+live mailbox, per this slice's own scope. Graph's `itemAttachment` expand path stays UNCONFIRMED against a
+real mailbox; its safe-failure design above means a wrong assumption there degrades to "not recognised,"
+never a stop, so the risk is bounded to missing a real match, not breaking one.
 
 ### Recovering from a long outage: what a first pass after a multi-day gap actually does (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F)
 
@@ -1099,10 +1146,6 @@ either. See `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy
    `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=`, so a `oneshot` pass recovering a
    genuinely large backlog can still be killed by systemd itself mid-pass -- still a RULING for whoever
    owns `deploy/` next.
-3. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
-   shape, for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
-   quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
-   ever fetching a real attachment's own bytes needs its own, provider-specific design.
 5. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
    `status` (`comando_estado`) never folds the unread-backlog count `carpetas`/`carpetas-graph` already
    know how to compute into its own output; an operator has to think to run a second, separate command to
@@ -1144,6 +1187,18 @@ either. See `runbooks/systemd-endurecimiento.md` for the desk's own after-deploy
     reads the SAME Zoho mailbox a second way) than that slice's own narrow fix. A RULING if Carlos wants
     Zoho included, given Zoho sources are, today, not known to overlap with any other source the way the
     real `cuenta-<id>`-plus-local case does.
+16. **New, named here**: `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` -- `graph.obtener_adjunto_crudo`'s
+    `itemAttachment` path (`$expand=microsoft.graph.itemAttachment/item($expand=attachments)`) is built from
+    Graph's own documented pattern, UNCONFIRMED against a real mailbox (this slice had no live Microsoft
+    account to verify against, same constraint `BUZON-REENVIO-REMITENTE-1`'s own `Return-Path` guess
+    named). The safe-failure design bounds the risk to "this one forward-as-attachment shape is not
+    recognised," never a stop, so this is a follow-up to VERIFY, not a known defect.
+17. `BUZON-GMAIL-RFC822-SIN-FILENAME-1` -- `gmail.listar_adjuntos_metadata` filters out any leaf with no
+    `filename` at all (`if hoja.nombre`, unchanged by this slice); a `message/rfc822` leaf Gmail's API
+    happens to return with no filename would never even be OFFERED to `_candidato_por_mensaje_anidado`'s
+    own gate. Not built here: this slice found no evidence Gmail ever omits a filename for an attached
+    `.eml` specifically (unlike a tiny embedded inline image, which commonly has none), so narrowing the
+    existing filter would be guessed, not measured.
 
 ## Gate
 

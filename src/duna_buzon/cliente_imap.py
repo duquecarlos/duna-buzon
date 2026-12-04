@@ -1200,6 +1200,7 @@ class ClienteImap:
                 # outside this module's own `obtener_mensaje_completo`
                 # reads this field for an IMAP-built `AdjuntoMetadata`.
                 tipo_odata=f"{hoja.tipo.lower()}/{hoja.subtipo.lower()}",
+                es_mensaje_anidado=hoja.tipo == "MESSAGE" and hoja.subtipo == "RFC822",
             )
             for hoja in hojas
             if hoja.es_adjunto
@@ -1257,3 +1258,31 @@ class ClienteImap:
             adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
         )
+
+    def obtener_adjunto_crudo(self, id_mensaje: str, metadato: AdjuntoMetadata) -> bytes | None:
+        """BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- raw bytes of ONE
+        leaf, for a nested `message/rfc822` forward (`metadato.
+        es_mensaje_anidado`) ONLY. `BODY.PEEK[<n>]` on a MESSAGE/RFC822
+        leaf's own part number already returns that part's COMPLETE
+        content -- the nested message's own headers and body together,
+        exactly as RFC 3501 S6.4.5 defines a message/rfc822 part's content
+        to be (the entire encapsulated RFC822 message) -- so no
+        provider-specific structural parse is needed here at all;
+        `reenvio.extraer_origen` reads the SAME raw bytes any other
+        reader's fetch of this shape produces. Reuses `_obtener_hojas`'s
+        own cache -- no extra BODYSTRUCTURE round trip. Never raises on a
+        transient failure: `None` instead (a genuine connection failure
+        still raises `ClienteImapConexionError` unchanged, since every
+        later folder and message in this pass would fail identically)."""
+        uid = int(id_mensaje)
+        try:
+            hojas = {hoja.numero: hoja for hoja in self._obtener_hojas(uid)}
+            hoja = hojas.get(metadato.id)
+            if hoja is None:
+                return None
+            _, literal = self._fetch_uno(uid, f"BODY.PEEK[{hoja.numero}]")
+        except _ERRORES_DE_CONTENIDO_AISLABLES:
+            return None
+        if literal is None:
+            return None
+        return _decodificar_contenido(literal, hoja.codificacion)

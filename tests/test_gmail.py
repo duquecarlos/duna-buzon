@@ -890,3 +890,105 @@ def test_medir_marca_buzon_sin_historyid_no_lanza_y_marca_el_fallo() -> None:
 
     assert cliente.carpetas_uidnext == {}
     assert cliente.marca_buzon_fallo == 1
+
+
+# ---------------------------------------------------------------------------
+# BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- the nested `message/rfc822`
+# "forward as attachment" shape: `es_mensaje_anidado` detection and
+# `obtener_adjunto_crudo`'s own safe-failure contract.
+# ---------------------------------------------------------------------------
+
+
+def _parte_mensaje_anidado(*, nombre: str = "mensaje.eml", contenido: bytes, con_attachment_id: bool = False) -> dict:
+    body: dict = {"size": len(contenido)}
+    if con_attachment_id:
+        body["attachmentId"] = "rfc822-1"
+    else:
+        body["data"] = _b64url(contenido)
+    return {"mimeType": "message/rfc822", "filename": nombre, "headers": [], "body": body}
+
+
+_RFC822_ANIDADO = b"From: banco@ejemplo.com\r\nSubject: hola\r\n\r\ncuerpo"
+
+
+def test_listar_adjuntos_metadata_marca_mensaje_anidado_por_mime_type() -> None:
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [_parte_cuerpo("text/plain", b""), _parte_mensaje_anidado(contenido=_RFC822_ANIDADO)],
+    }
+    cliente = _cliente_con(lambda request: httpx.Response(200, json=_mensaje_json("m1", payload=payload)))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    cliente.cerrar()
+
+    assert len(metadatos) == 1
+    assert metadatos[0].es_mensaje_anidado is True
+
+
+def test_obtener_adjunto_crudo_bytes_ya_embebidos_sin_llamada_extra() -> None:
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [_parte_cuerpo("text/plain", b""), _parte_mensaje_anidado(contenido=_RFC822_ANIDADO)],
+    }
+    llamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        llamadas.append(str(request.url))
+        return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+
+    cliente = _cliente_con(handler)
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    metadato = next(m for m in metadatos if m.es_mensaje_anidado)
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo == _RFC822_ANIDADO
+    # One `format=full` fetch for `listar_adjuntos_metadata`, reused (the
+    # same cache `obtener_mensaje_completo` already relies on) -- never a
+    # second call for `obtener_adjunto_crudo` to fetch bytes already in hand.
+    assert len(llamadas) == 1
+
+
+def test_obtener_adjunto_crudo_sin_bytes_embebidos_llama_attachments_get() -> None:
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_cuerpo("text/plain", b""),
+            _parte_mensaje_anidado(contenido=b"", con_attachment_id=True),
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/attachments/rfc822-1"):
+            return httpx.Response(200, json={"data": _b64url(_RFC822_ANIDADO)})
+        return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+
+    cliente = _cliente_con(handler)
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    metadato = next(m for m in metadatos if m.es_mensaje_anidado)
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo == _RFC822_ANIDADO
+
+
+def test_obtener_adjunto_crudo_error_transitorio_devuelve_none_nunca_lanza() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(500, text="boom"))
+    metadato = AdjuntoMetadata(
+        id="rfc822-1", nombre="mensaje.eml", tamano=0, es_en_linea=False, tipo_odata="message/rfc822",
+        es_mensaje_anidado=True,
+    )
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo is None
+
+
+def test_obtener_adjunto_crudo_401_propaga_autenticacion() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(401))
+    metadato = AdjuntoMetadata(
+        id="rfc822-1", nombre="mensaje.eml", tamano=0, es_en_linea=False, tipo_odata="message/rfc822",
+        es_mensaje_anidado=True,
+    )
+    with pytest.raises(GmailAutenticacionError):
+        cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()

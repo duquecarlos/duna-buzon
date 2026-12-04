@@ -565,6 +565,7 @@ class GmailClient:
                 # module's own `obtener_mensaje_completo` reads this field
                 # for a Gmail-built `AdjuntoMetadata`.
                 tipo_odata=hoja.tipo_mime,
+                es_mensaje_anidado=hoja.tipo_mime.casefold() == "message/rfc822",
             )
             for hoja in hojas
             if hoja.nombre
@@ -635,3 +636,43 @@ class GmailClient:
             adjuntos_en_linea_incluidos=en_linea_incluidos,
             es_html=es_html,
         )
+
+    def obtener_adjunto_crudo(self, id_mensaje: str, metadato: AdjuntoMetadata) -> bytes | None:
+        """BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1 -- raw bytes of ONE
+        leaf, for a nested `message/rfc822` forward (`metadato.
+        es_mensaje_anidado`) ONLY. A MIME `message/rfc822` part's own body
+        IS, by definition (RFC 2046 S5.2.1), the complete encapsulated
+        RFC822 message -- so whichever way Gmail hands this leaf's bytes
+        back (`body.data` already embedded, BUZON-GMAIL-ADJUNTO-SIN-ID-1,
+        or a dedicated `attachments.get` call when it did not), those bytes
+        are already the raw nested message `reenvio.extraer_origen` reads,
+        with no provider-specific structural parse needed here at all.
+        Reuses `_mensaje_completo_crudo`'s own cache -- no extra fetch of
+        the outer message. Never raises on a transient failure: `None`
+        instead (a 401 still raises `GmailAutenticacionError` unchanged,
+        since a dead token stops every other call this pass would make
+        too)."""
+        try:
+            _, hojas = self._mensaje_completo_crudo(id_mensaje)
+        except GmailErrorTransitorio:
+            return None
+        hoja = next((h for h in hojas if h.id_adjunto == metadato.id), None)
+        if hoja is None:
+            return None
+        if hoja.datos is not None:
+            return hoja.datos
+        if not metadato.id or metadato.id.startswith(_PREFIJO_ID_EN_LINEA):
+            # A synthetic id this module itself minted for a leaf Gmail
+            # embedded with no real `attachmentId` (BUZON-GMAIL-ADJUNTO-
+            # SIN-ID-1) -- `hoja.datos is not None` above already covers
+            # that case; reaching here with this prefix means the data was
+            # unexpectedly absent, never a real Gmail attachment to fetch.
+            return None
+        try:
+            respuesta = self._get(
+                f"/users/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"
+            )
+            self._exigir_ok(respuesta, paso="adjunto")
+        except GmailErrorTransitorio:
+            return None
+        return _decodificar_base64url(respuesta.json().get("data"))
