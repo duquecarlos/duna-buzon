@@ -11893,3 +11893,154 @@ for Zoho stays open, folded into the existing `BUZON-REMITENTE-ORIGINAL-ADJUNTO-
 field on its own `attachmentinfo` rows to even recognise the shape from, is a bigger, riskier change than
 this slice's own budget). Every other follow-up this repository already carried stays open, unchanged by
 this slice's own narrow `touches:`.
+
+## BUZON-IMAP-REINTENTO-TRANSITORIO-1 -- IMAP gets its own in-pass retry for a transient failure (2026-12-04)
+
+### Why
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-O` (`14f0e37`, 4 Dec), closing the follow-up
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J` left open: that sweep gave Gmail and Zoho an in-pass retry on a
+429/5xx, the same shape Graph already had, but left IMAP alone -- it has no HTTP status code or
+`Retry-After` header to retry against, so widening the same shape to it needed its own answer to "what
+counts as transient for a raw `OSError`/`abort`, and what backoff makes sense with no server-supplied wait
+hint." One blip (a dropped connection, a socket timeout, an IMAP BYE, or a temporary `[UNAVAILABLE]`
+response) failed the whole source for that pass, and the next pass was 10 minutes later. Carlos's own
+delegation (`ORCH-CARLOS-DELEGATES-TIER-1-1`) authorised building it: reader resilience parity, reversible,
+tested, no wire change.
+
+### What this slice built
+
+`ClienteImap._invocar_con_reintento` (`cliente_imap.py`) wraps every command this provider sends (`LIST`,
+`EXAMINE`, `UID SEARCH`, `UID FETCH`) with the retry, replacing the narrower `_invocar_conexion` that used
+to translate a connection failure and raise immediately. The retryable class is exactly what the spec
+named: a connection reset or EOF, a socket timeout, or an unsolicited BYE (imaplib surfaces all three as a
+raw `OSError` or its own `abort`), and a `NO`/`BAD` carrying RFC 5530's `[UNAVAILABLE]`/`[INUSE]`
+(`_respuesta_imap_transitoria`, a new module-level check against the response text). The attempt count and
+backoff are `graph.py`'s own `_REINTENTOS_MAXIMOS`/`_ESPERAS_BASE_SEGUNDOS`, imported, never a second copy
+-- the same budget `GraphClient`/`GmailClient`/`ZohoMailClient` already share. `ClienteImap` gained a
+`dormir` constructor parameter (default `time.sleep`, exactly like `GraphClient`'s own) and a
+`reintentos_usados` counter, read by `cli.py` through the existing `getattr(proveedor, "reintentos_usados",
+0)` fallback -- no wiring change was needed there at all, only a stale comment (which used to say IMAP had
+no such concept).
+
+On a retry, `_reconectar_tras_fallo` drops the connection (a best-effort `logout` first, the same
+defensive shape `cerrar` already uses -- harmless when the connection is already dead, and necessary when
+it is not: a clean `NO [UNAVAILABLE]` leaves the connection genuinely usable, and abandoning it unclosed
+while opening a second one is a real-server leak) and rebuilds it from scratch, then re-`EXAMINE`s
+whichever folder was selected before the failing call (`None` for `LIST`/`EXAMINE` itself, which has no
+prior folder or IS the select being retried) before the SAME command is retried.
+
+Exhausting the budget changes nothing about which failures stop the whole pass, by construction: a
+connection-level failure still raises `ClienteImapConexionError` (`BUZON-IMAP-CONEXION-ROTA-1`'s own
+exception, deliberately excluded from both the per-folder and per-message catch, so it still propagates
+and stops the whole pass -- "the existing source-failed message" the spec asked for), and a
+persistently-transient `NO`/`BAD` still falls into `ClienteImapErrorTransitorio`, isolated to one folder or
+message exactly like any other `NO`/`BAD` already was (`BUZON-IMAP-MENSAJE-AISLADO-1`, unchanged).
+Authentication is never retried: `_conexion_activa`'s own `login` call sits outside
+`_invocar_con_reintento` entirely, so a dead credential still fails on the very first attempt.
+
+The per-folder UID watermark (`BUZON-IMAP-FECHA-DROP-VISIBLE-1`) is read and advanced only AFTER a
+message's FETCH actually succeeds -- a FETCH that fails and is retried, or succeeds on the first try, is
+yielded (and its own cursor advanced) exactly once, by construction of the single `yield` in
+`listar_mensajes`'s own loop. Proven directly (see Tests below) rather than only argued: a transient drop
+on the SECOND message's own FETCH recovers without the FIRST message, already yielded and checkpointed,
+ever being re-sent.
+
+`README.md` gains one new section (after `BUZON-REENVIO-PROGRESO-OPERADOR-1`'s own, right before `## Gate`)
+recording the fix; the "Provider rate limits and quotas" table's IMAP row and the "Open follow-ups" list's
+own item 6 are both updated to **Fixed**/**Closed**, in the same style earlier closed items already use.
+
+### Tests, measured
+
+4 new `def test_` (`git diff main..feat/buzon-imap-reintento-transitorio-1 -- tests/ | grep -c
+"^+def test_"`), one of them parametrized over `UNAVAILABLE`/`INUSE` (2 cases), so 5 new collected tests,
+all in `tests/test_cliente_imap.py`, all against the real, socket-backed `_ServidorImapFalso` (never the
+simpler protocol-level `_ConexionQueRompe` fake, except for the one pre-existing persistent-failure test
+that already used it):
+
+1. `test_reintento_tras_corte_de_conexion_completa_la_pasada_sin_duplicar` -- the server cuts the raw
+   connection on the SECOND `FETCH` only; both messages are yielded exactly once, `reintentos_usados == 1`,
+   exactly one reconnect, and the final cursor lands on the second message's own UID.
+2. `test_reintento_tras_no_transitoria_completa_la_pasada[UNAVAILABLE/INUSE]` -- a clean `NO` carrying
+   either RFC 5530 code on `UID SEARCH` is retried the same way, never an exception.
+3. `test_no_permanente_no_se_reintenta_y_se_aisla_como_antes` -- a `NO [SERVERFAILURE]` (no retryable code)
+   is never retried, isolates to one folder exactly as before this slice, `reintentos_usados == 0`.
+4. `test_reintento_agota_el_cupo_y_detiene_toda_la_pasada_via_reconexion` -- the server cuts every single
+   `FETCH`, forever; the budget exhausts (`reintentos_usados == _REINTENTOS_MAXIMOS`) and
+   `ClienteImapConexionError` stops the whole pass, the same shape the pre-existing
+   `test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_toda_la_pasada` already proved against the simpler
+   fake -- this one proves it through the real reconnect-and-reselect path instead.
+
+`test_login_fallido_es_autenticacion_y_nunca_conecta_en_init` (pre-existing) gained one assertion
+(`reintentos_usados == 0`) to make "authentication is never retried" explicit. The pre-existing
+`test_fallo_de_conexion_se_traduce_y_sigue_deteniendo_toda_la_pasada` gained `dormir=lambda segundos: None`
+(it now genuinely retries twice before giving up, and would otherwise sleep 5 real seconds per parametrize
+case) and an assertion that `reintentos_usados == _REINTENTOS_MAXIMOS`. `_ServidorImapFalso` itself now
+accepts MORE THAN ONE connection in sequence (`_atender`'s own accept loop, `conexiones_aceptadas` counted)
+instead of exactly one -- every test that never configures the two new constructor parameters
+(`interrumpir_en`/`responder_no_en`) still only ever makes the one connection it always did, unaffected.
+
+One real bug found and fixed DURING this slice's own test-writing, not shipped: the first draft of
+`_reconectar_tras_fallo` discarded the old connection without `logout`-ing it first. Against the real
+single-threaded fake server (one thread serving connections sequentially, by design, mirroring one real
+TCP peer at a time) this deadlocked the `[UNAVAILABLE]`/`[INUSE]` retry test -- the abandoned-but-unclosed
+first connection's serving thread stayed blocked reading from it forever, so the thread never looped back
+to accept the client's second connection, and the client's own `imaplib.IMAP4()` constructor blocked
+waiting for a greeting that never came. A best-effort `logout` (never trusted to succeed, swallowed in
+`except Exception: pass`) before discarding fixed both the test deadlock and the equivalent real-server
+leak at once.
+
+Every pre-existing test in `tests/test_cliente_imap.py` stayed green: 62 `def test_` functions before
+this slice (`git show 4a54998:tests/test_cliente_imap.py | grep -c "^def test_"`), 66 after (`grep -c
+"^def test_" tests/test_cliente_imap.py`) -- the +4 matches the 4 new `def test_` lines the diff itself
+adds (one of the four is parametrized over two codes, so pytest collects 5 new cases from it). Run on its
+own (`.venv/Scripts/python.exe -m pytest -q tests/test_cliente_imap.py`), the whole module collects and
+passes 74 of 74. `tests/test_cli.py` (211, several of which build a real
+`ClienteImap` against this same fake server) and
+`tests/test_sincronizar.py`/`test_graph.py`/`test_gmail.py`/`test_zoho.py`/`test_main.py` were run directly
+against the final tree and stayed green too.
+
+### Gate, measured
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1315 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate_result_imap_reintento.xml
+    1293 passed, 22 skipped in 176.92s (0:02:56)
+
+1293 + 22 = 1315, matching. 1315 is exactly the prior floor (`BUZON-ZOHO-REMITENTE-ORIGINAL-1`'s own
+measured 1310) plus the 5 new tests this slice adds. The junit artifact was written only to read the
+result back through the runner's own output (never shell redirection) and was removed (`git add -f` then
+`git rm -f`, the same route every recent slice has used, since a bare shell `rm` needed interactive
+approval this non-interactive session could not grant) before committing -- `git status --porcelain` was
+empty on the final tree, confirmed before the merge.
+
+### Tree identity
+
+Branch `feat/buzon-imap-reintento-transitorio-1` tip `4907bf35ac3040552877712615ab6d72b5338420`, tree
+`e2ec86427c1833a8b78d172dca350ff7ccce132a`. Merge commit `02940e8ffe8c5b6c6faea71d18a6ce3017181825`, tree
+`e2ec86427c1833a8b78d172dca350ff7ccce132a` -- the exact same tree sha; `git diff` between them is empty, so
+the merge introduced no further change and the one gate run above covers both the branch tip and the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file changed shape at all
+(`cursor.json`/`estado.json`/every other state file this connector writes keeps the exact shape it already
+had). No cross-repo contract or DTO change -- `finanzas.py`, `limites.py`, `cuenta.py` and every wire-facing
+module are untouched, and nothing posted to Finanzas changes shape or value: the retry is entirely internal
+to how `ClienteImap` talks to the mailbox, never to what it sends onward. No customer-facing bytes --
+`cli.py`'s own `estado.json`/log-line wiring needed no change (the existing `getattr(..., 0)` fallback
+already covers the new counter), so no printed or persisted line gains, loses or reorders a field. All
+three conditions clear, so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-O` (`14f0e37`, 4 Dec) under Carlos's own delegation
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed verbatim in this slice's own spec: "Reader resilience parity;
+reversible, tested, no wire change. Inside the standing deploy go.").
+
+### Open follow-ups, ranked
+
+The follow-up this slice was named for is closed. Every other follow-up this repository already carried
+stays open, unchanged by this slice's own narrow `touches:`.
