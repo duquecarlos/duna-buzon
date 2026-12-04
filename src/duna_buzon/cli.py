@@ -702,6 +702,19 @@ def _ejecutar_una_fuente(
                 file=sys.stderr,
             )
 
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F -- persists both cursor files
+    # the moment `sincronizar.ejecutar_pasada` reports a safe checkpoint,
+    # not only once this whole pass finishes: a long recovery pass killed
+    # or crashed partway through a large backlog now loses at most the
+    # work since the LAST checkpoint, never the whole pass. Monotonic by
+    # construction (`ejecutar_pasada`'s own `cursor_final`/`cursor_
+    # proveedor_final` never go backwards within one pass), so this never
+    # overwrites a later value with an earlier one.
+    def _punto_de_control(cursor: datetime.datetime, cursor_proveedor: str | None) -> None:
+        modulo_cursor.guardar_cursor(directorio, cursor)
+        if cursor_proveedor is not None:
+            modulo_cursor.guardar_cursor_proveedor(directorio, cursor_proveedor)
+
     proveedor = construir_proveedor(fuente, token, cursor_proveedor_inicial=cursor_proveedor_inicial)
     try:
         resultado = ejecutar_pasada(
@@ -711,6 +724,7 @@ def _ejecutar_una_fuente(
             cursor_inicial=cursor_inicial,
             cursor_proveedor_inicial=cursor_proveedor_inicial,
             etiqueta_origen=etiqueta_origen,
+            punto_de_control=_punto_de_control,
         )
         # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph have no folder-
         # watermark byproduct of their own listing call the way IMAP's

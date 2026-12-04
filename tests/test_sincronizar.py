@@ -990,6 +990,146 @@ def test_sin_omision_de_proveedor_el_cursor_avanza_normalmente(tmp_path) -> None
 
 
 # ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F -- `punto_de_control` lets a
+# caller (`cli.py`) persist the cursor DURING a pass, not only once it
+# returns, so a recovery pass killed or crashed partway through a large
+# backlog loses at most the work since the LAST checkpoint.
+# ---------------------------------------------------------------------------
+
+
+def test_punto_de_control_se_llama_tras_cada_mensaje_con_el_cursor_que_devolveria_la_pasada(
+    tmp_path,
+) -> None:
+    mensajes = [
+        MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-01T10:00:00Z"),
+        MensajeFalso(id="m2", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-02T10:00:00Z"),
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    puntos_de_control: list[datetime.datetime] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+
+    assert puntos_de_control == [
+        datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+        datetime.datetime(2026, 3, 2, 10, 0, tzinfo=datetime.UTC),
+    ]
+    # The LAST checkpoint always matches the value this function itself
+    # returns when nothing stopped it early -- never a second, diverging
+    # computation.
+    assert puntos_de_control[-1] == resultado.cursor_final
+
+
+def test_punto_de_control_se_congela_tras_una_omision_de_proveedor(tmp_path) -> None:
+    """The exact same cap the end-of-pass return already applies
+    (`test_omision_de_proveedor_sin_cursor_propio_no_avanza_el_cursor_de_
+    fecha` above), now proven to hold at EVERY checkpoint along the way,
+    not only at the final return: a checkpoint taken before the provider
+    ever reported a skip is the real, safe date; one taken after is capped
+    at `cursor_inicial`, exactly like the final value would be."""
+
+    @dataclass
+    class _ProveedorFalsoOmiteEntreMensajes:
+        mensajes: list[MensajeResumen]
+        omitidos_por_error_proveedor: int = 0
+
+        def listar_mensajes(self, desde: datetime.datetime):
+            yield self.mensajes[0]
+            # Stands in for a provider discovering, between these two
+            # messages, that some OTHER row in the same listing could not
+            # be parsed at all (BUZON-GMAIL-MENSAJE-AISLADO-1) -- its own
+            # date is unknown, so nothing from here on may be checkpointed
+            # past `cursor_inicial`.
+            self.omitidos_por_error_proveedor = 1
+            yield self.mensajes[1]
+
+        def listar_adjuntos_metadata(self, id_mensaje: str) -> list:
+            return []
+
+        def obtener_mensaje_completo(self, id_mensaje: str, metadatos_adjuntos) -> MensajeCompleto:
+            return MensajeCompleto(cuerpo_html="", adjuntos=())
+
+        def cerrar(self) -> None:
+            pass
+
+    m1 = MensajeResumen(
+        id="m1",
+        internet_message_id="<m1@mail.example>",
+        remitente="notificaciones@banco-ejemplo.com",
+        asunto="factura",
+        recibido_en=datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+        tiene_adjuntos=False,
+    )
+    m2 = MensajeResumen(
+        id="m2",
+        internet_message_id="<m2@mail.example>",
+        remitente="notificaciones@banco-ejemplo.com",
+        asunto="factura",
+        recibido_en=datetime.datetime(2026, 3, 2, 10, 0, tzinfo=datetime.UTC),
+        tiene_adjuntos=False,
+    )
+    proveedor = _ProveedorFalsoOmiteEntreMensajes(mensajes=[m1, m2])
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    puntos_de_control: list[datetime.datetime] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=proveedor,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+
+    assert puntos_de_control == [m1.recibido_en, _CURSOR_INICIAL]
+    assert resultado.cursor_final == _CURSOR_INICIAL
+
+
+def test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_de_finanzas(
+    tmp_path,
+) -> None:
+    """The pass itself still reports `debe_persistir_cursor=False` for a
+    transient Finanzas stop (`cli.py` never writes the FINAL value for
+    one) -- but the message genuinely forwarded BEFORE that stop already
+    reached its own checkpoint, which `cli.py` persists immediately
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F). A pass that stops this way
+    partway through a large backlog no longer throws away everything it
+    already finished."""
+    mensajes = [
+        MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-01T10:00:00Z"),
+        MensajeFalso(id="m2", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-02T10:00:00Z"),
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    llamadas = {"n": 0}
+
+    def finanzas_falla_en_la_segunda_entrada(request: httpx.Request) -> httpx.Response:
+        llamadas["n"] += 1
+        if llamadas["n"] == 1:
+            return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+        return httpx.Response(503, text="no file store")
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_falla_en_la_segunda_entrada)
+    puntos_de_control: list[datetime.datetime] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+
+    assert resultado.detenida_por_error_transitorio
+    assert not resultado.debe_persistir_cursor
+    assert puntos_de_control == [datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)]
+
+
+# ---------------------------------------------------------------------------
 # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- the structural guarantee: ANY
 # exception raised while turning ONE already-listed message's own data into
 # a postable entry is skipped and counted, the cursor still advances past

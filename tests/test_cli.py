@@ -823,6 +823,48 @@ def test_sincronizar_fallo_inesperado_deja_sin_tocar_el_cursor(
     assert not (directorio / modulo_cursor.NOMBRE_ARCHIVO).exists()
 
 
+def test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de_pasada(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F -- a DIFFERENT boundary
+    from the test above: there, `_ejecutar_una_fuente` itself (every call
+    into `ejecutar_pasada` included) is swapped out wholesale, so there is
+    genuinely nothing to persist. Here `ejecutar_pasada` is left wired
+    exactly as `_ejecutar_una_fuente` calls it -- including its own new
+    `punto_de_control` kwarg -- and the FAKE `ejecutar_pasada` calls that
+    callback with real progress before crashing, standing in for a
+    provider's own generator raising an unanticipated exception partway
+    through a large recovery backlog (never caught by `ejecutar_pasada`'s
+    own two specific `except` clauses, nor by `_ejecutar_una_fuente`'s
+    bare `try/finally`). The checkpoint already written to disk before
+    that crash must survive it."""
+    from duna_buzon import cursor as modulo_cursor
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    momento_checkpoint = datetime.datetime(2026, 12, 3, 9, 0, tzinfo=datetime.UTC)
+
+    def falso_ejecutar_pasada(**kwargs):  # type: ignore[no-untyped-def]
+        kwargs["punto_de_control"](momento_checkpoint, None)
+        raise RuntimeError("fallo inesperado a mitad de la pasada")
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", falso_ejecutar_pasada)
+
+    assert cli.comando_sincronizar(config) == 1
+    salida = capsys.readouterr()
+    assert "error inesperado=RuntimeError" in salida.err
+
+    assert (
+        modulo_cursor.cargar_cursor(str(directorio), valor_inicial=datetime.datetime.min)
+        == momento_checkpoint
+    )
+
+
 def test_sincronizar_registra_finalizado_en_y_reintentos_en_estado(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

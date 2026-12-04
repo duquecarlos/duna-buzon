@@ -862,26 +862,83 @@ provider-specific peek (Graph's own item-attachment `$expand`, Gmail's own neste
 `MESSAGE/RFC822` BODYSTRUCTURE leaf) whose cost model differs enough per provider to deserve its own slice
 -- `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1`, left open below.
 
+### Recovering from a long outage: what a first pass after a multi-day gap actually does (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F)
+
+A fresh census, prompted by `hotmail-carlos` sitting auth-stopped for days: does a first pass after a long
+stop read every message from the gap, or silently skip some (a stuck cursor, an IMAP `UIDVALIDITY` change,
+Gmail's `historyId` expiring after about 7 days, a Microsoft Graph delta token expiring)?
+
+| Reader | Resume mechanism | Found |
+|---|---|---|
+| IMAP (`cliente_imap.py`) | Per-folder `(UIDVALIDITY, UID)` watermark; a UID past it is new BY DEFINITION, whatever its own date says (`BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1`). A changed `UIDVALIDITY` is detected and falls back to the date-bounded `SINCE` search for that folder alone, never silently trusting a watermark the server itself invalidated | No mismatch -- a UID resume has no expiry, however long the gap |
+| Gmail (`gmail.py`) | A plain datetime cursor plus a one-day-earlier `after:` search, filtered exactly in Python -- `historyId` is read ONLY by `medir_marca_buzon`'s own dedicated silence-detection call, never by `listar_mensajes` itself | No mismatch -- `historyId`'s own ~7-day retention cannot affect what mail this provider actually fetches, only the separate "did anything change at all" signal `alertas --json`'s `silencio_info` reads, whose own failure already degrades to "could not measure" (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1), never a guess |
+| Microsoft Graph (`graph.py`) | A plain datetime cursor plus `$filter=receivedDateTime ge <cursor>`, paginated to exhaustion via `@odata.nextLink` -- this provider has no delta-token concept anywhere in its own sync path (`listar_mensajes`); a delta token would need an entirely different endpoint (`/me/mailFolders/.../messages/delta`) this client never calls | No mismatch -- there is no delta token here to expire |
+
+Every provider's own per-row/per-message isolation (`BUZON-IMAP-MENSAJE-AISLADO-1`/`BUZON-GMAIL-MENSAJE-
+AISLADO-1`) already means one unparseable row never hides the rest of a large backlog, and a MATCHED
+message's attachments are always fetched regardless of how old the message is -- nothing here is bounded
+by the message's own age. **The real gap this census found is not in what gets fetched, but in what
+survives an interruption of THAT fetch.**
+
+**The fix.** Before this slice, `cli.py` wrote `cursor.json`/`cursor_proveedor.json` exactly ONCE, after
+`sincronizar.ejecutar_pasada`'s own per-message generator was fully exhausted or stopped on a HANDLED
+condition (auth, a permanent or transient Finanzas rejection). A large backlog recovered in this ONE
+unbounded pass (there is no batching -- see "Open follow-ups" below for the separate, deploy-side
+`TimeoutStartSec` risk this does not fix) that is then interrupted by anything that ends the process
+WITHOUT `ejecutar_pasada` ever returning -- an unanticipated exception from a provider's own listing
+generator, a crash, `kill -9`, systemd killing a `oneshot` unit past its own start timeout -- threw away
+every byte of progress that pass had made, however many messages it had already safely forwarded, because
+nothing was ever persisted until the very end. The next run started the identical scan over again from the
+SAME pre-outage cursor; a fault that recurs partway through on every attempt (an intermittent network blip,
+Finanzas briefly flapping) could keep the connector re-scanning the same prefix forever without ever
+reaching the newer mail behind it.
+
+`ejecutar_pasada` now takes an optional `punto_de_control` callback, called every time a message is fully
+finished with (forwarded, duplicated, rejected, or skipped by rule/limit -- never one left mid-flight),
+with the exact same two cursor values this function would return if it stopped right there -- including
+the SAME safety cap an unparsed provider row already forces on the final return (`cursor_inicial` for as
+long as `omitidos_por_error_proveedor` stays nonzero), so a checkpoint can never advance past a message
+whose own date this pass never learned. `cli.py` wires this to persist both files immediately. A pass that
+runs to completion, or stops on a condition already handled today, ends by writing the exact value this
+module always computed -- byte for byte unchanged from before this slice. The only new effect is on an
+interruption NOTHING here caught before: the cursor on disk now reflects progress up to the LAST checkpoint
+rather than staying frozen at the start of the whole pass, so a recovery that keeps getting interrupted
+makes bounded, monotonic progress across attempts instead of restarting from the same point forever.
+
 ### Open follow-ups this census found, ranked
 
-1. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
-   shape (table above), for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged, and the
+   one item this census's own fresh lens makes sharper): `deploy/systemd/duna-buzon.service` still sets no
+   `TimeoutStartSec=`, so a `oneshot` pass recovering a genuinely large backlog can still be killed by
+   systemd itself mid-pass. The checkpoint fix above now bounds the DAMAGE a kill like that does (at most
+   the work since the last checkpoint, never the whole pass) but does not stop the kill from happening --
+   still a RULING for whoever owns `deploy/` next.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
+   shape, for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
    quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
    ever fetching a real attachment's own bytes needs its own, provider-specific design.
-2. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+3. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): a message with no
+   real `Message-ID` header posts twice across a `cuenta-<id>`-plus-local overlap of the same mailbox --
+   considered for this slice and set aside, since the fresh census above found no silent-read-loss defect
+   ranking above the checkpoint fix built here.
+4. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
-3. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+5. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
    `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
-4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): a
-   RULING for whoever owns `deploy/` next, untouched by this slice.
-5. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
+6. `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (both named by
    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): untouched by this slice.
-6. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
-   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
-   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's own
-   diff does not touch.
-7. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of this slice's own fix either:
+7. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` /
+   `BUZON-REENVIO-DEDUP-INLINE-1` (all named by earlier entries, unchanged): cross-repo, untested-toolchain
+   or needs-a-live-forward gaps this slice's own diff does not touch.
+8. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of this slice's own fix either:
    its own tests were never part of this slice's `touches:` scope, which named Graph/IMAP/Gmail only.
+9. **New, named here**: `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` -- a long recovery pass still prints nothing
+   at all until it finishes (or stops): no "catching up: N of M" line, in `estado` or the journal, for an
+   operator watching a pass that has been running for several minutes. Not built here: this slice's own
+   checkpoint fix makes that pass CRASH-SAFE, but giving an operator live visibility into one still running
+   is a separate, smaller follow-up (reading `Contadores.vistos` off the SAME checkpoint callback into one
+   periodic log line) that this slice's own budget did not reach.
 
 ## Gate
 
