@@ -9437,3 +9437,234 @@ it chose not to build.
    untested-toolchain, needs-a-live-forward, or out-of-`touches:` gaps this slice's own diff does not touch.
 6. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
    slice).
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G -- attachments: an inline PDF/XML/ZIP is no longer silently dropped (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This slice's own FRESH lens was attachments: bank statements and
+receipts arrive as PDF (sometimes password-protected), images, ZIP, or a link; censused, per reader
+(IMAP, Gmail, Graph): which attachment types are fetched and forwarded; size limits and what happens
+above them; an encrypted PDF; an inline image vs a real attachment; a filename with accents or slashes;
+a duplicate attachment across two emails; storage permissions and retention of anything written to disk.
+The failure that matters is a real statement silently not forwarded, or an attachment kept on disk
+longer or more openly than needed. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-
+LOCAL-1`) was to be taken only if it ranked first under this lens.
+
+### Investigation, with file:line
+
+Censused each area the spec named, against the three ordinary readers (Graph `graph.py`, Gmail
+`gmail.py`, IMAP `cliente_imap.py`):
+
+- **Which types are fetched/forwarded, size limits, what happens above them** -- `adjuntos.py:24-26`
+  (`LIMITE_TAMANO_ARCHIVO_BYTES`=10 MiB/file, `LIMITE_CUERPO_BYTES`=12,582,912 bytes/request,
+  `LIMITE_ADJUNTOS_POR_ENTRADA`=10), `adjuntos.py:96-121` (`empacar`): every cap is checked against the
+  REAL encoded multipart body (`httpx.Request.read()`), never estimated; over any cap, counted
+  (`descartados`), never raised, and packing keeps trying the rest of the candidates. No mismatch.
+- **An encrypted (password-protected) PDF** -- `adjuntos.py:33-49` (`sniff_tipo_contenido`): recognises a
+  PDF by its plain `%PDF-` header, which encryption never touches (it applies to the document's own
+  internal streams). Forwarded like any other PDF; whether Finanzas' own parser can read TEXT out of an
+  encrypted PDF is cross-repo, outside this repository's own `touches:`. No mismatch in THIS connector's
+  own scope.
+- **Inline image vs a real attachment** -- `graph.py:684` (pre-slice `if metadato.es_en_linea: continue`),
+  `gmail.py:533` (`if metadato.es_en_linea or not metadato.id: continue`), `cliente_imap.py:1231` (same
+  shape): all three drop EVERY `Content-Disposition: inline` attachment unconditionally, regardless of
+  its own content. `sincronizar.py:300` (`nombres_adjuntos = [metadato.nombre for metadato in
+  metadatos_adjuntos]`) builds the rule-matching name list from EVERY attachment, inline or not -- so an
+  inline PDF/XML/ZIP whose name matches rule (b) or (c) (`reglas.py:134-141`) makes the WHOLE message
+  match and post to Finanzas, with the body and subject forwarded fine, while the one attachment that
+  made it match in the first place is silently dropped, never counted anywhere (neither
+  `adjuntos_descartados` nor any other field). **Found and fixed here** -- see below.
+- **A filename with accents or slashes** -- `cliente_imap.py:587-591`
+  (`_particionar_bodystructure`): reads the BODYSTRUCTURE disposition's `FILENAME` parameter literally,
+  with no RFC 2231 (`FILENAME*=UTF-8''...`) continuation decoding; falls back to the Content-Type `NAME`
+  parameter, then to `"adjunto"`. The attachment's own bytes are never lost, only its real name can be --
+  a cosmetic gap (named below, not built: lower value than the silent-drop fix above). A slash in a name
+  is passed through unchanged; `adjuntos.py`/every provider hand the name straight to `httpx`'s multipart
+  encoder, never to a filesystem path -- no traversal risk in THIS repository (Finanzas' own storage
+  layer is a separate, cross-repo question, named below).
+- **A duplicate attachment across two emails** -- `finanzas.py`'s own `id_externo` dedup
+  (BUZON-DEDUPE-CUENTA-Y-LOCAL-1, re-verified) is per MESSAGE, never per attachment: identical bytes
+  attached to two DIFFERENT emails post as two different entries' own attachments, correctly -- they are
+  two different financial events. No mismatch.
+- **Storage permissions and retention of anything written to disk** -- grepped every provider
+  (`graph.py`, `gmail.py`, `cliente_imap.py`, `zoho.py`) for a file write: none exists. Every attachment
+  is held in memory for the one pass that fetches it, then handed straight to `httpx` for the POST. The
+  ONLY attachment-shaped bytes this connector ever persists are `reenvio.py`'s own raw `.eml` objects in
+  R2 (`pendientes/`/`procesados/`/`descartados/`), already covered by invariant 5 and
+  `BUZON-REENVIO-RECEPTOR-1`'s own retention story. No mismatch.
+
+`BUZON-DEDUPE-SIN-MESSAGE-ID-1` was weighed against the inline-attachment gap and does not rank first:
+it is a narrow, two-sources-configured-at-once overlap with no shared dedupe key, already named with its
+own RULING-shaped options by the entry that found it, while the inline-attachment gap is a plain,
+additive, no-RULING-required fix that applies to every ordinary source, every pass, and matches the
+spec's own "a real statement silently not forwarded" failure exactly.
+
+### What changed
+
+`src/duna_buzon/reglas.py` -- `nombre_parece_adjunto_financiero(nombre: str) -> bool`, a new, pure,
+public function: whether `nombre`'s own extension is PDF/XML/ZIP-shaped, reusing the SAME
+`_EXTENSIONES_REGLA_B` set rule (b) already checks -- one source of truth, never a second one risking
+drift against `coincide` itself.
+
+`src/duna_buzon/graph.py`/`gmail.py`/`cliente_imap.py` -- each provider's own `obtener_mensaje_completo`
+now calls it at the exact point it would otherwise skip an inline attachment: skipped only when the name
+does NOT look financial (every existing test, e.g. a `logo.png`/`en-linea.png`/`firma.png` signature
+image, is unchanged byte for byte), fetched and forwarded like any other attachment when it DOES. A new
+`MensajeCompleto.adjuntos_en_linea_incluidos: int = 0` field (`graph.py`) counts it, separately from
+`adjuntos_descartados` (this attachment is INCLUDED, not dropped) -- populated by all three providers.
+
+`src/duna_buzon/sincronizar.py` -- a new `Contadores.adjuntos_en_linea_incluidos: int = 0` field, summed
+from `completo.adjuntos_en_linea_incluidos` the same place `adjuntos_descartados` already is.
+
+`src/duna_buzon/registro.py` -- `linea_resumen` prints `adjuntos_en_linea_incluidos=<n>` only when
+nonzero, the same "only shown when it found something" rule every other optional counter here already
+follows.
+
+`README.md` gains one new section (between the rule-gap census and the final ranked follow-up list)
+documenting the per-area census table and the fix, and the ranked follow-up list is rewritten: drops
+`BUZON-REENVIO-DEDUP-INLINE-1` (closed, per this dispatch's own instruction, from the live list -- the
+historical entries above that still name it are untouched, append-only), and names three new items (see
+below).
+
+### What was NOT built
+
+- **Zoho's identical gap** (`zoho.py:401`, `if metadato.es_en_linea or not metadato.id: continue`, same
+  shape, no name-based rescue) -- Zoho was never part of this slice's own fresh lens (`IMAP, Gmail,
+  Graph` by name) or `touches:` test scope. Named as `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` below --
+  a small, mechanical follow-up once picked up, not a design question.
+- **IMAP's RFC 2231 filename gap** -- named as `BUZON-IMAP-FILENAME-RFC2231-1` below: cosmetic (the
+  bytes are never lost), lower value than every silent-drop fix this file's census history has
+  prioritised.
+- **Finanzas' own storage-path sanitisation of an attachment name** -- cross-repo, named as
+  `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` below, outside this repository's own `touches:`.
+- **`BUZON-DEDUPE-SIN-MESSAGE-ID-1`** -- considered under point 3 of this slice's own spec ("take it only
+  if it ranks first") and set aside: see Investigation above.
+- A size/content-type pre-filter before fetching an inline candidate's bytes (fetch only when the name
+  looks financial, which this fix already does by construction -- no change needed) and a broader
+  "sniff first, decide inline-ness after" redesign were both considered and rejected as oversized: the
+  name-based gate alone already closes the silent-drop gap with no new network call, no new disk
+  behaviour, and no cross-repo change.
+
+### Tests, full list
+
+`tests/test_reglas.py`, 2 new (7 parametrized cases):
+- `test_nombre_parece_adjunto_financiero_reconoce_pdf_xml_zip` -- `.pdf`/`.PDF`/`.xml`/`.zip` all `True`.
+- `test_nombre_parece_adjunto_financiero_falso_para_imagen_o_vacio` -- `.png`/`.jpg`/`""` all `False`.
+
+`tests/test_graph.py`, 2 new:
+- `test_obtener_mensaje_completo_incluye_adjunto_en_linea_con_nombre_financiero` -- an inline
+  `fileAttachment` named `extracto.pdf` is fetched and included, counted in
+  `adjuntos_en_linea_incluidos`.
+- `test_obtener_mensaje_completo_inline_financiero_que_no_es_fileattachment_sigue_descartado` -- a
+  financial NAME is not enough on its own: an inline `itemAttachment` still has no `contentBytes`, so it
+  stays discarded, never counted as included.
+
+`tests/test_gmail.py`, 2 new:
+- `test_adjunto_en_linea_con_nombre_financiero_se_descarga_de_todos_modos` -- the `attachmentId` path.
+- `test_adjunto_en_linea_embebido_con_nombre_financiero_se_incluye` -- the BUZON-GMAIL-ADJUNTO-SIN-ID-1
+  embedded-bytes path, same rescue.
+
+`tests/test_cliente_imap.py`, 1 new:
+- `test_adjunto_en_linea_con_nombre_financiero_se_descarga_de_todos_modos` -- an inline BODYSTRUCTURE part
+  named `extracto.pdf` is fetched (`BODY.PEEK[2]` now issued, unlike the pre-existing `logo.png` test
+  right above it, which still asserts it is NOT).
+
+`tests/test_sincronizar.py`, 1 new, through a REAL `GraphClient` (not a stub) end to end:
+- `test_regla_c_con_adjunto_zip_en_linea_se_reenvia_con_el_adjunto` -- a message that matches ONLY because
+  of an inline `factura.zip`'s own name (sender and subject are both unrelated) is forwarded WITH that
+  attachment; `resultado.contadores.adjuntos_en_linea_incluidos == 1`; the Finanzas-bound multipart body
+  is captured and asserted to actually contain `factura.zip`. (`MensajeFalso` gained
+  `indices_adjuntos_en_linea`, defaulting to empty -- every pre-existing test using this fixture is
+  unaffected.)
+
+`tests/test_registro.py`, 2 new:
+- `test_adjuntos_en_linea_incluidos_ausente_cuando_es_cero` / `..._aparece_cuando_no_es_cero` -- the same
+  "only shown when nonzero" pair every other optional counter already has.
+
+### Gate, measured
+
+Base floor, cited from this repository's own immediately prior ledger entry
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`, `DECISIONS.md:9379-9385` as of this slice's own branch
+point), the exact tree this slice branched from (`main` at `fa41fbf490c8acf157c127b0e65e926b0c46ff09`,
+confirmed by `git rev-parse`), not re-measured:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1168 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1148 passed, 20 skipped
+
+Collected and run on this slice's own final tree (`main` after the merge, `ccb0084
+7000b425f10e49abbdb8266f2eed37eee`):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1183 tests collected in 5.15s
+
+    .venv/Scripts/python.exe -m pytest -q
+    1163 passed, 20 skipped in 218.64s (0:03:38)
+
+Reconciled against the base floor above: 1183 - 1168 = 15 new collected, 1163 - 1148 = 15 new passed, 20
+- 20 = 0 new skipped -- matching exactly the 15 new `def test_`/parametrized-case instances named above
+(2+2+2+1+1+2 across six files = 7+2+2+1+1+2 = 15), every one running, 0 new failures, nothing
+pre-existing broke.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-g` tip `874e9d8fd170d103483c9957cb0ec7b774590445`,
+tree `ac57241585aa96b2c14435c26c943c943fedd689`. Merge commit
+`ccb00847000b425f10e49abbdb8266f2eed37eee`, tree `ac57241585aa96b2c14435c26c943c943fedd689` -- identical,
+and `git diff --stat HEAD feat/buzon-siguiente-seguimiento-2026-12-04-g` after the merge printed nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk file's own SHAPE changed: no
+new file, no new field in `fuente.json`/`cursor.json`/`estado.json`'s own stored shape (the new counter
+is a LINE in `estado.json`'s own existing free-text summary string, not a new on-disk field). No
+cross-repo contract or DTO change -- `finanzas.py`, `limites.py` and `cuenta.py` are untouched; the wire
+to Finanzas (what gets POSTed) changes only in WHICH attachments are included, never the wire's own
+shape. No customer-facing bytes -- this repository has no product, no UI and no customer or operator
+other than Carlos acting as this system's own administrator; the new `README.md` section and the one new
+`estado` counter are operator documentation/diagnostics, the same category every other paragraph and
+counter in this repository already is. All three conditions clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`), with a
+fresh lens for this repository: attachments. This slice censused every area the spec named, by reader,
+found one real silent-drop defect (an inline-disposition PDF/XML/ZIP attachment, dropped uncounted even
+though its own name is why the message matched a rule at all) across all three ordinary readers, fixed it
+with a single new, reused, pure predicate and five new tests exercising every provider plus one real
+end-to-end path through `GraphClient`, and named the smaller, real, or cross-repo gaps it chose not to
+build.
+
+### Open follow-ups, ranked
+
+1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged): the
+   systemd `TimeoutStartSec=` RULING for whoever owns `deploy/` next.
+2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` (named by `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`,
+   unchanged): the nested `message/rfc822` forward-as-attachment shape, for an ordinary source.
+3. **New, named here**: `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` -- Zoho's own `obtener_mensaje_completo`
+   has the identical inline-attachment-always-dropped gap this slice fixes for Graph/Gmail/IMAP; a small,
+   mechanical reuse of `nombre_parece_adjunto_financiero` once picked up, never attempted here (Zoho was
+   outside this slice's own fresh lens and `touches:` test scope).
+4. `BUZON-DEDUPE-SIN-MESSAGE-ID-1` (named by `BUZON-DEDUPE-CUENTA-Y-LOCAL-1`, unchanged): considered this
+   slice under its own spec's point 3 and did not rank first -- see Investigation above.
+5. **New, named here**: `BUZON-IMAP-FILENAME-RFC2231-1` -- `cliente_imap.py`'s own BODYSTRUCTURE
+   `FILENAME` read has no RFC 2231 continuation decoding; a cosmetic name-only gap, the bytes are never
+   lost.
+6. **New, named here**: `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` -- cross-repo: whether
+   Finanzas' own storage layer sanitises an attachment's name (a slash, `..`) before using it in a path
+   it writes; this connector never builds a path from that name itself, so it is not a risk HERE.
+7. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+   unchanged): no live "catching up: N of M" signal for a long-running pass.
+8. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` / `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` /
+   `BUZON-ZOHO-GMAIL-429-RETRY-1` / `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` / `BUZON-ALERTA-CONSOLE-LINE-1` /
+   the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` / `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/
+   `-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` / `BUZON-ZOHO-REMITENTE-ORIGINAL-1` (all named by
+   earlier entries, unchanged): cross-repo, untested-toolchain, needs-a-live-forward, or
+   out-of-`touches:` gaps this slice's own diff does not touch.
+9. The `estado.json`/`historial.jsonl` note named by `BUZON-ESTADO-UNIDAD-HONESTA-1` (unchanged by this
+   slice).
