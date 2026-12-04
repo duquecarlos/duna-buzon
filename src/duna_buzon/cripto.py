@@ -7,8 +7,10 @@ one rule this module exists to enforce.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,19 +62,31 @@ def asegurar_directorio_datos(ruta: Path) -> None:
 
 
 def escribir_archivo_sensible(ruta: Path, contenido: bytes) -> None:
-    """Writes `contenido` to `ruta`, creating it mode 0600 from the start
-    (never a window where a default-mode file briefly exists) where the OS
-    supports it."""
+    """Writes `contenido` to `ruta` via a temp file in the SAME directory
+    (created mode 0600 from the start, by `tempfile.mkstemp`'s own default
+    -- never a window where a default-mode file briefly exists) followed by
+    `os.replace` -- the same crash-safe pattern `cursor.py`/`historial.py`/
+    `fuentes.py` already use for every OTHER state file this connector
+    writes. Before this, this was the one remaining truncate-in-place
+    writer (`O_TRUNC`, write, done): a process killed mid-write -- systemd's
+    own `TimeoutStartSec`, the OOM killer, a host crash or power loss,
+    exactly the host-runtime failure modes this connector must survive --
+    left `ruta` truncated or half-written, never the previous, still-valid
+    content. Every caller (`auth.py`'s `cache.bin`, `credencial_imap.py`'s
+    `credencial.bin`, `alerta.py`'s five markers, `cli.py`'s `estado.json`)
+    gets this guarantee for free, with no change to its own code."""
     ruta.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(
-        ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _MODO_ARCHIVO if os.name == "posix" else 0o666
-    )
+    descriptor, temporal = tempfile.mkstemp(dir=str(ruta.parent), prefix=".sensible-", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as archivo:
             archivo.write(contenido)
-    finally:
         if _asegurar_permisos_soportados():
-            os.chmod(ruta, _MODO_ARCHIVO)
+            os.chmod(temporal, _MODO_ARCHIVO)
+        os.replace(temporal, ruta)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(temporal)
+        raise
 
 
 def modo_octal(ruta: Path) -> int:

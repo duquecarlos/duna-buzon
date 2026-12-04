@@ -68,6 +68,47 @@ def test_archivo_sensible_nunca_tiene_una_ventana_con_modo_amplio(
     assert modos_vistos == [0o600]
 
 
+def test_archivo_sensible_no_deja_archivo_tmp(tmp_path: Path) -> None:
+    ruta = tmp_path / "datos" / "secreto.bin"
+    cripto.escribir_archivo_sensible(ruta, b"contenido")
+    nombres = [p.name for p in ruta.parent.iterdir()]
+    assert ruta.name in nombres
+    assert not any(n.endswith(".tmp") for n in nombres)
+
+
+def test_archivo_sensible_sobrescribe_sin_dejar_tmp(tmp_path: Path) -> None:
+    ruta = tmp_path / "datos" / "secreto.bin"
+    cripto.escribir_archivo_sensible(ruta, b"primero")
+    cripto.escribir_archivo_sensible(ruta, b"segundo")
+    assert ruta.read_bytes() == b"segundo"
+    nombres = [p.name for p in ruta.parent.iterdir()]
+    assert not any(n.endswith(".tmp") for n in nombres)
+
+
+def test_archivo_sensible_una_escritura_interrumpida_deja_el_archivo_anterior_intacto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-K -- the one property this
+    # slice exists to prove: a process killed mid-write (systemd's own
+    # `TimeoutStartSec`, the OOM killer, a crash) must never leave a
+    # token/credential/alert marker file truncated or half-written.
+    ruta = tmp_path / "datos" / "secreto.bin"
+    cripto.escribir_archivo_sensible(ruta, b"primero")
+
+    def _reemplazo_que_falla(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full, simulated")
+
+    monkeypatch.setattr(cripto.os, "replace", _reemplazo_que_falla)
+    try:
+        cripto.escribir_archivo_sensible(ruta, b"segundo")
+    except OSError:
+        pass
+
+    assert ruta.read_bytes() == b"primero"
+    nombres = [p.name for p in ruta.parent.iterdir()]
+    assert not any(n.endswith(".tmp") for n in nombres)
+
+
 def _preparar_arbol_suelto(directorio_datos: Path) -> tuple[Path, Path, Path, Path]:
     """A data directory, its `fuentes/` subdirectory, one source directory
     under it, and one file inside -- all left at loose OS-default-ish

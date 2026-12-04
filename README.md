@@ -1019,53 +1019,99 @@ read through `getattr(proveedor, "reintentos_usados", 0)`, the same generic fall
 provider-specific counter here already uses, so Gmail/Zoho sources now report real retry counts the
 instant they have any, with zero new wiring.
 
+### The host runtime, fresh: every write this connector makes now survives a kill mid-write (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-K)
+
+Carlos, through the desk, asked again for every queue to keep moving, with a FRESH lens this time: the
+HOST RUNTIME itself -- the systemd timer firing every 10 minutes, and what a kill mid-pass
+(`TimeoutStartSec`, the OOM killer, a crash, a power loss) actually does to the state this connector keeps
+on disk.
+
+| Surface censused | Found |
+|---|---|
+| Two passes overlapping | `duna-buzon.service` is `Type=oneshot`, started only by its own timer -- systemd does not start a second instance of a unit still active, so the timer itself cannot produce two concurrent passes of the same source (already named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census). No mismatch. |
+| A pass longer than `TimeoutStartSec` | Still the known, unbuilt `BUZON-TIMER-TIMEOUTSTARTSEC-1` -- a RULING for whoever owns `deploy/` next (how long is long enough for a mailbox this size). Unchanged by this slice. |
+| A full disk / an unwritable state directory -- does it fail loudly, or corrupt a state file? | `cursor.json`/`cursor_proveedor.json`/`historial.jsonl`/`ultimo_exito.json`/`total_diario.json`/`fuente.json` already write via a temp file plus `os.replace`, so a write that cannot complete leaves the PREVIOUS file in place. But `cache.bin`/`credencial.bin` (`auth.py`/`credencial_imap.py`), `alerta.json`/`visto.json`/`primera_pasada.json`/`carpetas_actual.json`/`carpetas_base.json` (`alerta.py`), and `estado.json` (`cli.py`) -- every one of them written through `cripto.escribir_archivo_sensible` -- were the one remaining truncate-in-place writer: `O_TRUNC`, write, done. A kill mid-write there left the file truncated. **Found and fixed below.** |
+| Clock skew | `_ahora()` (`cli.py`) is the one clock every pass reads, for `total_diario.json`'s own UTC calendar date and the auth/silence alert thresholds -- a skewed host clock could misfile a day's totals or misjudge a threshold, but nothing on this host corrects a clock from software; outside what a code change here can fix. |
+| Log volume and rotation | The systemd journal owns rotation; this connector's own one-line-per-pass summary (invariant 2) is already as small as a useful log line can be. No code-level lever here. |
+| The unit's hardening (`ProtectSystem`, `NoNewPrivileges`, `ReadWritePaths`) | `duna-buzon.service` already runs as `User=duna` (never root) but sets none of these -- a real defense-in-depth gap, smaller and less urgent than the write-corruption gap above. Named as a follow-up below, not built here. |
+
+**The one real, buildable defect this census found, and the one this slice fixes.** `primera_pasada.json`
+is read with a RAW `json.loads`, no `try`/`except` anywhere, at the very FIRST line of every single pass
+this connector runs for every source (`alerta.cargar_primera_pasada_en`, called from
+`alerta.marcar_primera_pasada`, called from `cli._ejecutar_una_fuente` before anything else -- including
+before the token/credential is even read). A kill mid-write to it, during ANY earlier pass, leaves that one
+file truncated; the very next pass for that source then raises a `json.JSONDecodeError` on its own first
+line, caught only by `comando_sincronizar`'s own generic per-source catchall
+(`BUZON-CLI-PER-SOURCE-CATCHALL-1`) -- which reports it as `error inesperado=...` and moves on to the next
+source, but never repairs the corrupt file. That one source then fails, identically, on EVERY future pass
+-- reading nothing, forwarding nothing -- forever, until an operator manually finds and deletes the file.
+`alerta.json`/`visto.json`/`carpetas_actual.json`/`carpetas_base.json` share the identical unwrapped-`json.
+loads` shape. `cache.bin`/`credencial.bin` corrupting the same way is caught more gracefully
+(`cripto.ClaveInvalidaError`, already an explicit `except` in `_ejecutar_una_fuente`) but still forces an
+unnecessary `entrar`/app-password-regeneration cycle for an account whose actual credential was fine all
+along. `estado.json` is read back as plain text, never parsed, so its own corruption is merely cosmetic
+(one garbled `status` line) and self-heals the next successful pass -- the real risk was always the five
+`alerta.py` markers plus the two credential stores.
+
+**The fix.** `cripto.escribir_archivo_sensible` -- the one write path every file above still shared -- now
+writes via a temp file in the SAME directory (mode 0600 from `tempfile.mkstemp`'s own default) followed by
+`os.replace`, the exact pattern `cursor.py`/`historial.py`/`fuentes.py` already use for every other state
+file. Every caller gets this for free, with no change to its own code: the JSON/bytes written, the file's
+final mode (0600), and the directory it lands in are all unchanged -- the only difference is that a write
+which does not complete now leaves the PREVIOUS valid file in place instead of a truncated one.
+
 ### Open follow-ups, ranked
 
 1. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
    `deploy/systemd/duna-buzon.service` still sets no `TimeoutStartSec=`, so a `oneshot` pass recovering a
    genuinely large backlog can still be killed by systemd itself mid-pass -- still a RULING for whoever
    owns `deploy/` next.
-2. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
+2. **New, named here**: `BUZON-SYSTEMD-ENDURECIMIENTO-1` -- `deploy/systemd/duna-buzon.service` runs as
+   `User=duna` but sets none of `NoNewPrivileges=`/`ProtectSystem=`/`ProtectHome=`/`ReadWritePaths=`: a
+   defense-in-depth gap (the process can write anywhere `duna` can, not only its own data directory), not
+   a defect this slice's own census found evidence of being exploited. Smaller and less urgent than the
+   write-corruption fix this slice built; not attempted here.
+3. `BUZON-REMITENTE-ORIGINAL-ADJUNTO-RFC822-1` -- the nested `message/rfc822` "forward as attachment"
    shape, for an ordinary source: `BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1` covers the
    quoted-plain-text-block shape only. Recognising a real nested-message attachment per provider without
    ever fetching a real attachment's own bytes needs its own, provider-specific design.
-3. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
+5. `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H`, unchanged):
    `status` (`comando_estado`) never folds the unread-backlog count `carpetas`/`carpetas-graph` already
    know how to compute into its own output; an operator has to think to run a second, separate command to
    see it. A cadence/opt-in design question, not a plain reuse.
-4. **New, named here**: `BUZON-IMAP-REINTENTO-TRANSITORIO-1` -- `BUZON-ZOHO-GMAIL-429-RETRY-1` (named by
-   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`) is now BUILT for Gmail and Zoho (see the section above) --
-   closed for the two providers its own name actually named. IMAP (`cliente_imap.py`) still stops on the
-   first connection-level failure or transient `NO` response with no in-pass retry: left open because IMAP
-   has no HTTP status code or `Retry-After` header to retry against, so widening the same shape to it is a
-   differently-shaped design question (what counts as "transient" for a raw `OSError`/`abort`, and what
-   backoff makes sense with no server-supplied wait hint), not a mechanical reuse of the fix just built.
-5. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
+6. `BUZON-IMAP-REINTENTO-TRANSITORIO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J`, unchanged):
+   `BUZON-ZOHO-GMAIL-429-RETRY-1` is now BUILT for Gmail and Zoho -- closed for the two providers its own
+   name actually named. IMAP (`cliente_imap.py`) still stops on the first connection-level failure or
+   transient `NO` response with no in-pass retry: left open because IMAP has no HTTP status code or
+   `Retry-After` header to retry against, so widening the same shape to it is a differently-shaped design
+   question (what counts as "transient" for a raw `OSError`/`abort`, and what backoff makes sense with no
+   server-supplied wait hint), not a mechanical reuse of the fix just built.
+7. `FIN-API-BUZON-PARSER-CENSO-FORMATO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-C`, unchanged):
    cross-repo, outside this repository's own `touches:`.
-6. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
+8. `BUZON-CARPETAS-CONTEO-NO-LEIDAS-GRAPH-7-DIAS-1` / the Gmail-and-Zoho `carpetas` gap (both named by
    `BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): untouched by this slice.
-7. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
+9. `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`, unchanged):
    untouched by this slice.
-8. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
-   `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
-   earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
-   own diff does not touch.
-9. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
-   FUENTES-ORDINARIAS-1`'s own fix either: its own tests were never part of that slice's `touches:` scope,
-   which named Graph/IMAP/Gmail only.
-10. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
+10. `BUZON-ALERTA-CONSOLE-LINE-1` / the cuenta-ui half / `CUENTA-BUZON-FUENTE-MATCH-KEY-INV-1` /
+    `BUZON-REENVIO-WORKER-TEST-VERIFY-1`/`-TEST-RUN-1` / `BUZON-REENVIO-REMITENTE-VERIFICAR-1` (all named by
+    earlier entries, unchanged): cross-repo, untested-toolchain or needs-a-live-forward gaps this slice's
+    own diff does not touch.
+11. `BUZON-ZOHO-REMITENTE-ORIGINAL-1` -- Zoho (REST, not IMAP) gets none of `BUZON-REMITENTE-ORIGINAL-
+    FUENTES-ORDINARIAS-1`'s own fix either: its own tests were never part of that slice's `touches:` scope,
+    which named Graph/IMAP/Gmail only.
+12. `BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`,
     unchanged): a long recovery pass still prints nothing at all until it finishes (or stops) -- an
     operator still has no live "catching up: N of M" visibility into one still running.
-11. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+13. `BUZON-ZOHO-ADJUNTO-EN-LINEA-FINANCIERO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
     unchanged): Zoho's own `obtener_mensaje_completo` has the identical inline-attachment-always-dropped
     gap fixed for Graph/Gmail/IMAP.
-12. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
+14. `BUZON-IMAP-FILENAME-RFC2231-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`, unchanged):
     `cliente_imap.py`'s own BODYSTRUCTURE parsing has no RFC 2231 filename-continuation decoding -- a
     cosmetic, name-only gap.
-13. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
+15. `FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`,
     unchanged): cross-repo, whether Finanzas' own storage layer sanitises an attachment name before using
     it in a path it writes -- outside this repository's own `touches:`.
-14. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
+16. `BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I`, unchanged):
     Zoho's own `messages/view` endpoint never returns a real RFC822 `Message-ID` for ANY message (`zoho.py`'s
     own module docstring), so it never got `BUZON-DEDUPE-SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido`
     flag -- doing so would replace EVERY Zoho message's `id_externo` with the content hash, not just the
