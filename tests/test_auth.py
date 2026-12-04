@@ -97,7 +97,7 @@ class _AppMSALFalsa:
     def get_accounts(self) -> list[dict[str, Any]]:
         return self._cuentas
 
-    def acquire_token_silent(
+    def acquire_token_silent_with_error(
         self, scopes: list[str], account: dict[str, Any]
     ) -> dict[str, Any] | None:
         assert scopes == auth.ALCANCES
@@ -366,6 +366,58 @@ def test_obtener_token_sin_resultado_silencioso_pide_entrar(tmp_path: Path) -> N
 
     with pytest.raises(auth.SinCuentaError, match="entrar"):
         auth.obtener_token(config, directorio, construir_app=construir_app_sin_refresh, nueva_cache=_CacheFalsa)
+
+
+def test_obtener_token_invalid_grant_pide_entrar(tmp_path: Path) -> None:
+    """The one error MSAL's own `obtain_token_by_refresh_token` discards the
+    cached refresh token for -- a genuinely expired or revoked account."""
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+    auth.entrar(
+        config,
+        directorio,
+        construir_app=lambda c, cache: _AppMSALFalsa(cache),
+        nueva_cache=_CacheFalsa,
+        imprimir=lambda m: None,
+    )
+
+    def construir_app_invalid_grant(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            cuentas=[{"username": "carlos@hotmail.com"}],
+            resultado_silencioso={"error": "invalid_grant", "error_description": "AADSTS70008"},
+        )
+
+    with pytest.raises(auth.SinCuentaError, match="entrar"):
+        auth.obtener_token(config, directorio, construir_app=construir_app_invalid_grant, nueva_cache=_CacheFalsa)
+
+
+def test_obtener_token_error_transitorio_no_es_sincuentaerror(tmp_path: Path) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z -- Microsoft's token endpoint
+    throttling or erroring on THIS one refresh call, never
+    `invalid_grant`, must not be read the same as a revoked account:
+    `SinCuentaError` is what `cli.py` turns into "run entrar" and Carlos's
+    own `reingreso_requerido` alert with no hour threshold at all. The
+    cached refresh token is still good -- the next pass tries it again."""
+    config = _config(tmp_path)
+    directorio = _directorio_fuente(tmp_path)
+    auth.entrar(
+        config,
+        directorio,
+        construir_app=lambda c, cache: _AppMSALFalsa(cache),
+        nueva_cache=_CacheFalsa,
+        imprimir=lambda m: None,
+    )
+
+    def construir_app_transitorio(_config: Config, cache: _CacheFalsa) -> _AppMSALFalsa:
+        return _AppMSALFalsa(
+            cache,
+            cuentas=[{"username": "carlos@hotmail.com"}],
+            resultado_silencioso={"error": "temporarily_unavailable", "error_description": "AADSTS90033"},
+        )
+
+    with pytest.raises(auth.RenovacionTransitoriaError):
+        auth.obtener_token(config, directorio, construir_app=construir_app_transitorio, nueva_cache=_CacheFalsa)
 
 
 def test_cache_cargable_con_clave_equivocada_es_falso(tmp_path: Path) -> None:

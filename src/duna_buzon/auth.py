@@ -13,8 +13,30 @@ other source's.
 `construir_app` is the ONE seam: production passes the real
 `msal.PublicClientApplication`; tests pass a fake with the same four calls
 this module makes (`initiate_device_flow`, `acquire_token_by_device_flow`,
-`get_accounts`, `acquire_token_silent`) and a `token_cache` carrying
-`has_state_changed`/`serialize` -- never real MSAL reaching the network.
+`get_accounts`, `acquire_token_silent_with_error`) and a `token_cache`
+carrying `has_state_changed`/`serialize` -- never real MSAL reaching the
+network.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z: `obtener_token` calls
+`acquire_token_silent_with_error`, never the plain `acquire_token_silent`.
+MSAL's own docs for the plain method say it outright: it "combine[s] the
+cache empty and refresh error into one return value, `None`" -- so a
+genuinely revoked or expired refresh token (AADSTS70008 `invalid_grant`,
+the one case MSAL's own `obtain_token_by_refresh_token` discards the
+cached refresh token for) and Microsoft's token endpoint merely throttling
+or hiccuping on THIS one call (any other OAuth error -- the refresh token
+itself is untouched, still in the cache, and the very next pass's own
+silent acquisition will try it again) looked IDENTICAL to this module
+before this slice, and both raised `SinCuentaError` -- the "run entrar"
+path that also flips `cli.py`'s own `reingreso_requerido` alert to Carlos
+with no hour threshold at all. A source whose account was never actually
+broken could be told to reconnect over a passing AAD error. `error ==
+"invalid_grant"` is the one signal this module now checks for "run
+entrar"; any other error is `RenovacionTransitoriaError`, never
+`SinCuentaError` -- `cli.py` already treats anything that is not one of
+this module's own auth exceptions as an unexpected, retried-next-pass stop
+(`BUZON-CLI-PER-SOURCE-CATCHALL-1`), never as a reason to ask for a fresh
+sign-in.
 """
 
 from __future__ import annotations
@@ -57,6 +79,16 @@ class FlujoRechazadoError(Exception):
     """Whoever read the device code declined the sign-in request."""
 
 
+class RenovacionTransitoriaError(Exception):
+    """A silent token refresh failed for a reason that is NOT `invalid_grant`
+    -- Microsoft's token endpoint throttling or erroring on this one call,
+    never the account itself. The refresh token already in the cache is
+    untouched (`obtain_token_by_refresh_token` only discards it on
+    `invalid_grant`), so the next pass's own `obtener_token` tries the SAME
+    cached refresh token again. Deliberately never `SinCuentaError`: that
+    one means "run entrar", which this is not."""
+
+
 class AplicacionMSAL(Protocol):
     """The four MSAL calls this module makes -- the seam tests inject a fake
     behind."""
@@ -71,7 +103,7 @@ class AplicacionMSAL(Protocol):
 
     def get_accounts(self) -> list[dict[str, Any]]: ...
 
-    def acquire_token_silent(
+    def acquire_token_silent_with_error(
         self, scopes: list[str], account: dict[str, Any]
     ) -> dict[str, Any] | None: ...
 
@@ -182,8 +214,12 @@ def obtener_token(
 ) -> str:
     """`sincronizar`'s own entry point for ONE source: silent acquisition
     ONLY -- never a flow that could prompt or touch a password. Raises
-    `SinCuentaError` with "run entrar" when no account is cached or the
-    refresh fails."""
+    `SinCuentaError` with "run entrar" when no account is cached, or the
+    refresh fails with `invalid_grant` (the refresh token itself is
+    expired or revoked). Any OTHER refresh failure -- Microsoft's token
+    endpoint throttling or erroring on this one call, the cached refresh
+    token still good -- raises `RenovacionTransitoriaError` instead; see
+    this module's own docstring for why that distinction matters."""
     cache = nueva_cache()
     serializado = _cargar_cache_serializada(config, directorio_fuente)
     if serializado is None:
@@ -195,11 +231,15 @@ def obtener_token(
     if not cuentas:
         raise SinCuentaError("no account is signed in: run entrar")
 
-    resultado = app.acquire_token_silent(ALCANCES, account=cuentas[0])
+    resultado = app.acquire_token_silent_with_error(ALCANCES, account=cuentas[0])
     _guardar_cache_si_cambio(config, directorio_fuente, cache)
-    if resultado is None or "access_token" not in resultado:
+    if resultado is None:
+        raise SinCuentaError("no account is signed in: run entrar")
+    if "access_token" in resultado:
+        return resultado["access_token"]
+    if resultado.get("error") == "invalid_grant":
         raise SinCuentaError("token refresh failed: run entrar")
-    return resultado["access_token"]
+    raise RenovacionTransitoriaError(resultado.get("error") or "desconocido")
 
 
 def cache_cargable(config: Config, directorio_fuente: str) -> bool:
