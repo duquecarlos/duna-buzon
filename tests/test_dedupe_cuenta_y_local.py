@@ -48,6 +48,7 @@ from duna_buzon.graph import GraphClient
 from duna_buzon.identidad import PREFIJO as _PREFIJO_IDENTIDAD_CONTENIDO
 from duna_buzon.reglas import Reglas
 from duna_buzon.sincronizar import ejecutar_pasada
+from duna_buzon.zoho import ZohoMailClient
 
 from .conftest import CLAVE_VALIDA_BASE64
 from .test_cliente_imap import _MensajeFalso, _ParteFalsa, _ServidorImapFalso, _cliente
@@ -475,3 +476,205 @@ def test_correo_sin_message_id_con_adjunto_distinto_no_desduplica(tmp_path) -> N
     assert len(vistos) == 2
     assert resultado_imap.contadores.reenviados == 1
     assert resultado_imap.contadores.duplicados == 0
+
+
+# ---------------------------------------------------------------------------
+# BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 extends this file with Zoho's own
+# version of the same gap: `messages/view` never carries a real RFC822
+# `Message-ID` for ANY message (zoho.py's own module docstring), not just a
+# rare header-less one, so Zoho's `MensajeResumen.es_identidad_de_contenido`
+# is now always `True`. That alone would make Zoho fold onto the SAME
+# content hash another reader of the same mailbox (or a forward) already
+# derives -- proven below -- but it would ALSO re-send, under a brand-new
+# `id_externo`, a message this source had already forwarded under its OLD
+# `messageId`-based one before this slice existed. `corte_identidad_
+# contenido` (`sincronizar.ejecutar_pasada`'s own new parameter, wired by
+# `cli.py` through `cursor.cargar_corte_identidad_zoho`/`guardar_corte_
+# identidad_zoho`) is what keeps a message received before that FIXED
+# boundary on its old identity forever, proven below too.
+# ---------------------------------------------------------------------------
+
+
+def _fila_zoho(
+    *, message_id: str, remitente: str, asunto: str, recibido_en: datetime.datetime
+) -> dict:
+    return {
+        "messageId": message_id,
+        "folderId": "f1",
+        "receivedTime": str(int(recibido_en.timestamp() * 1000)),
+        "subject": asunto,
+        "sender": "Alguien",
+        "fromAddress": remitente,
+        "hasAttachment": "0",
+    }
+
+
+def _transporte_zoho(filas: list[dict]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return httpx.Response(
+                200,
+                json={
+                    "status": {"code": 200, "description": "success"},
+                    "data": [{"accountId": "acc-1"}],
+                },
+            )
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(
+                200, json={"status": {"code": 200, "description": "success"}, "data": filas}
+            )
+        if request.url.path.endswith("/content"):
+            return httpx.Response(
+                200,
+                json={
+                    "status": {"code": 200, "description": "success"},
+                    "data": {"content": "<p>factura</p>"},
+                },
+            )
+        raise AssertionError(f"unexpected Zoho path in this test: {request.url.path}")
+
+    return httpx.MockTransport(handler)
+
+
+def _cliente_zoho(filas: list[dict]) -> ZohoMailClient:
+    return ZohoMailClient(
+        "token-zoho", servidor_cuentas="https://accounts.zoho.eu", transport=_transporte_zoho(filas)
+    )
+
+
+def test_zoho_y_graph_del_mismo_correo_producen_la_misma_identidad_de_contenido(
+    tmp_path,
+) -> None:
+    """The same physical message, read once through Zoho (no real `Message-
+    ID` at all) and once through Graph's own header-less path, folds to ONE
+    `id_externo` -- Finanzas' own idempotency catches it exactly like the
+    Graph/IMAP case above, now across a THIRD reader."""
+    cliente_finanzas, posteados, vistos = _finanzas_dedupe_real(tmp_path)
+
+    recibido_en = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    cliente_zoho = _cliente_zoho(
+        [_fila_zoho(message_id="zoho-id-1", remitente=_REMITENTE, asunto=_ASUNTO, recibido_en=recibido_en)]
+    )
+    resultado_zoho = ejecutar_pasada(
+        proveedor=cliente_zoho,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_zoho.cerrar()
+    assert resultado_zoho.contadores.reenviados == 1
+
+    cliente_graph = GraphClient(
+        "token-cuenta",
+        transport=_transporte_graph_sin_message_id(
+            id_mensaje="graph-id-sin-message-id-zoho",
+            remitente=_REMITENTE,
+            asunto=_ASUNTO,
+            recibido_en="2026-03-01T10:00:00Z",
+            adjuntos=[],
+        ),
+    )
+    resultado_graph = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_graph.cerrar()
+
+    assert posteados[0] == posteados[1]
+    assert posteados[0].startswith(_PREFIJO_IDENTIDAD_CONTENIDO)
+    assert len(vistos) == 1
+    assert resultado_graph.contadores.reenviados == 0
+    assert resultado_graph.contadores.duplicados == 1
+
+
+def test_mensaje_zoho_ya_enviado_bajo_la_identidad_vieja_no_se_reenvia(tmp_path) -> None:
+    """The migration guard's own core claim: a message received BEFORE this
+    source's fixed `corte_identidad_contenido` boundary keeps computing
+    `id_externo` from Zoho's own `messageId` -- the identity it was ALREADY
+    forwarded under, before this slice existed -- on the pass that re-scans
+    it under the new code, not just the one that first sent it. Switching
+    it to the content hash instead would make Finanzas see a second,
+    different `id_externo` for a message it already has on file -- a real
+    duplicate.
+
+    `enviar_entrada` is called directly, with `id_externo="zoho-id-viejo"`,
+    to stand in for that FIRST send: the pre-slice code this repository no
+    longer has (`es_identidad_de_contenido` was unconditionally `False` for
+    Zoho before this slice -- there is nothing left in `zoho.py` to run that
+    would still reproduce it)."""
+    from duna_buzon.finanzas import MetaEntrada
+    from duna_buzon.limites import FUENTE_CORREO
+
+    cliente_finanzas, posteados, vistos = _finanzas_dedupe_real(tmp_path)
+
+    recibido_en = datetime.datetime(2026, 3, 1, 9, 55, tzinfo=datetime.UTC)
+    corte = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)  # fixed AFTER this message
+
+    # Stands in for this source's own pre-slice send, under its OLD
+    # `messageId`-based `id_externo` -- already on file at Finanzas.
+    resultado_historico = cliente_finanzas.enviar_entrada(
+        MetaEntrada(
+            fuente=FUENTE_CORREO,
+            id_externo="zoho-id-viejo",
+            remitente=_REMITENTE,
+            asunto=_ASUNTO,
+            recibido_en=recibido_en,
+            cuerpo_texto="factura",
+        ),
+        [],
+    )
+    assert resultado_historico.estado == "forwarded"
+    assert posteados == ["zoho-id-viejo"]
+
+    # The new code's own first pass for this source, boundary fixed AFTER
+    # this message's own recibido_en -- the ordinary 10-minute overlap
+    # re-scanning it. Must compute the SAME old id_externo, never the
+    # content hash, so Finanzas sees a duplicate, never a second entry.
+    fila = _fila_zoho(message_id="zoho-id-viejo", remitente=_REMITENTE, asunto=_ASUNTO, recibido_en=recibido_en)
+    cliente_zoho = _cliente_zoho([fila])
+    resultado = ejecutar_pasada(
+        proveedor=cliente_zoho,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        corte_identidad_contenido=corte,
+    )
+    cliente_zoho.cerrar()
+
+    assert posteados == ["zoho-id-viejo", "zoho-id-viejo"]
+    assert not posteados[1].startswith(_PREFIJO_IDENTIDAD_CONTENIDO)
+    assert len(vistos) == 1
+    assert resultado.contadores.reenviados == 0
+    assert resultado.contadores.duplicados == 1
+
+
+def test_mensaje_zoho_recibido_tras_el_corte_usa_identidad_de_contenido(tmp_path) -> None:
+    """The other side of the same boundary: a message received AT OR AFTER
+    `corte_identidad_contenido` could never have been forwarded under the
+    old identity in the first place (the boundary is fixed to this
+    source's own `cursor_inicial` the first time this code runs, so
+    anything from then on is new), so it safely gets the new content hash
+    -- the boundary narrows the OLD-identity exception to exactly the
+    messages that need it, rather than freezing Zoho on the old identity
+    forever."""
+    cliente_finanzas, posteados, _vistos = _finanzas_dedupe_real(tmp_path)
+
+    corte = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    recibido_en = corte + datetime.timedelta(minutes=5)
+    fila = _fila_zoho(message_id="zoho-id-nuevo", remitente=_REMITENTE, asunto=_ASUNTO, recibido_en=recibido_en)
+
+    cliente_zoho = _cliente_zoho([fila])
+    resultado = ejecutar_pasada(
+        proveedor=cliente_zoho,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        corte_identidad_contenido=corte,
+    )
+    cliente_zoho.cerrar()
+
+    assert resultado.contadores.reenviados == 1
+    assert posteados[0].startswith(_PREFIJO_IDENTIDAD_CONTENIDO)
+    assert posteados[0] != "zoho-id-nuevo"

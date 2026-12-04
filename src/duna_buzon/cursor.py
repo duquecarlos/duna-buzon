@@ -5,6 +5,46 @@ because of a failure, by simply never being written for a pass that stops
 early. A 10-minute overlap on every read is this module's caller's job
 (`sincronizar.py`), not this one's -- Finanzas is idempotent on
 `id_externo`, so a re-sent overlap message costs nothing.
+
+BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1: that last sentence stops being true the
+ONE time `id_externo`'s own FORMULA changes for a provider already running,
+rather than a message's content being re-sent unchanged -- which is exactly
+what switching Zoho onto `identidad.identidad_de_contenido` does (Zoho's
+`messages/view` never carries a real RFC822 `Message-Id`, so it moves from
+its own internal `messageId` to the content hash for every message, not
+just a rare header-less one). A message already forwarded under the OLD
+`messageId`-based `id_externo`, re-seen in the ordinary 10-minute overlap
+window right after this change deploys, would otherwise compute a brand-new
+content-hash `id_externo` Finanzas has never stored -- a real duplicate,
+not an idempotent re-send. `cargar_corte_identidad_zoho`/`guardar_corte_
+identidad_zoho` below fix a ONE-TIME, IMMUTABLE boundary per source,
+`corte_identidad_zoho.json` (same 0600/atomic-write protection as
+`cursor.json`): the first pass this code ever runs for a given Zoho source
+captures that pass's own `cursor_inicial` (the exact overlap boundary at
+that moment) and never overwrites it again. `sincronizar.ejecutar_pasada`
+then keeps using the OLD identity (`internet_message_id`, Zoho's own
+`messageId`) for any message received BEFORE that fixed boundary -- forever,
+not just on the first pass -- and only ever uses the new content hash for a
+message received AT OR AFTER it, i.e. one this source could never have
+forwarded under the old formula in the first place. Deliberately NOT derived
+from the ordinary MOVING `cursor_inicial` on every pass: that value advances
+every pass, so comparing a message's `recibido_en` against it fresh each
+time would flip the SAME message from "new" (content hash, on the pass that
+first sees it) to "old" (its own `messageId`, on the very next pass's
+ordinary overlap re-scan of that same message) -- manufacturing a brand-new
+duplicate out of the overlap mechanism itself, not fixing one. A fixed
+boundary, read unchanged forever once set, is what keeps a given message's
+own identity decision stable across every pass that ever re-scans it.
+
+This is one more piece of per-source state beyond `cache.bin`/`cursor.json`
+-- the literal text of invariant 5 ("the token cache and the cursor are the
+only state on disk") was already not exhaustive before this slice:
+`historial.jsonl`, `total_diario.json`, `ultimo_exito.json`, `estado.json`,
+`fuente.json`, `reglas.json` and `cursor_proveedor.json` all predate it as
+on-disk, source-scoped state. What that invariant actually enforces, and
+what this file follows exactly, is the PROTECTION every one of those already
+gets: mode 0700 directory, mode 0600 file, atomic temp-file-then-`os.replace`
+writes, counts/timestamps only, never message content.
 """
 
 from __future__ import annotations
@@ -20,6 +60,7 @@ from duna_buzon import cripto
 
 NOMBRE_ARCHIVO = "cursor.json"
 NOMBRE_ARCHIVO_PROVEEDOR = "cursor_proveedor.json"
+NOMBRE_ARCHIVO_CORTE_IDENTIDAD_ZOHO = "corte_identidad_zoho.json"
 
 SOLAPE = datetime.timedelta(minutes=10)
 
@@ -30,6 +71,10 @@ def _ruta(directorio_datos: str) -> Path:
 
 def _ruta_proveedor(directorio_datos: str) -> Path:
     return Path(directorio_datos) / NOMBRE_ARCHIVO_PROVEEDOR
+
+
+def _ruta_corte_identidad_zoho(directorio_datos: str) -> Path:
+    return Path(directorio_datos) / NOMBRE_ARCHIVO_CORTE_IDENTIDAD_ZOHO
 
 
 def cargar_cursor(directorio_datos: str, *, valor_inicial: datetime.datetime) -> datetime.datetime:
@@ -103,6 +148,30 @@ def guardar_cursor_proveedor(directorio_datos: str, valor: str) -> None:
     cripto.asegurar_directorio_datos(Path(directorio_datos))
     contenido = json.dumps({"cursor_proveedor": valor}).encode("utf-8")
     _escribir_json_atomico(_ruta_proveedor(directorio_datos), contenido)
+
+
+def cargar_corte_identidad_zoho(directorio_datos: str) -> datetime.datetime | None:
+    """The fixed, one-time boundary below which a Zoho source keeps using
+    its OLD `messageId`-based `id_externo` -- see this module's own
+    docstring. `None` when this source has never run under this slice's own
+    code, exactly like `cargar_cursor_proveedor`'s `None` for a source with
+    no provider cursor yet."""
+    ruta = _ruta_corte_identidad_zoho(directorio_datos)
+    if not ruta.is_file():
+        return None
+    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    return datetime.datetime.fromisoformat(datos["corte"])
+
+
+def guardar_corte_identidad_zoho(directorio_datos: str, momento: datetime.datetime) -> None:
+    """Writes `corte_identidad_zoho.json` atomically, same as `guardar_
+    cursor` -- called by `cli.py` EXACTLY ONCE per source, only when `cargar_
+    corte_identidad_zoho` first returns `None`; every later pass only reads
+    it, never rewrites it, so the boundary this source's own messages are
+    judged against never moves once set."""
+    cripto.asegurar_directorio_datos(Path(directorio_datos))
+    contenido = json.dumps({"corte": momento.isoformat()}).encode("utf-8")
+    _escribir_json_atomico(_ruta_corte_identidad_zoho(directorio_datos), contenido)
 
 
 def borrar_cursor_proveedor(directorio_datos: str) -> None:

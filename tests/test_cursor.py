@@ -133,3 +133,49 @@ def test_borrar_cursor_proveedor_quita_el_archivo_existente(tmp_path: Path) -> N
     cursor.borrar_cursor_proveedor(str(tmp_path))
     assert cursor.cargar_cursor_proveedor(str(tmp_path)) is None
     assert not (tmp_path / cursor.NOMBRE_ARCHIVO_PROVEEDOR).exists()
+
+
+# ---------------------------------------------------------------------------
+# BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- the fixed, one-time migration
+# boundary for a Zoho source switching its `id_externo` onto the content
+# hash.
+# ---------------------------------------------------------------------------
+
+
+def test_corte_identidad_zoho_sin_archivo_es_none(tmp_path: Path) -> None:
+    assert cursor.cargar_corte_identidad_zoho(str(tmp_path)) is None
+
+
+def test_corte_identidad_zoho_guardar_y_cargar_ida_y_vuelta(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 12, 4, 9, 0, tzinfo=datetime.UTC)
+    cursor.guardar_corte_identidad_zoho(str(tmp_path), momento)
+    assert cursor.cargar_corte_identidad_zoho(str(tmp_path)) == momento
+
+
+def test_corte_identidad_zoho_una_segunda_escritura_sobreescribe(tmp_path: Path) -> None:
+    """Round-trip only -- the ONE-TIME rule (`cli.py` never calling this a
+    second time for the same source) is this module's caller's own
+    contract, not something `guardar_corte_identidad_zoho` enforces
+    itself, exactly like `guardar_cursor`."""
+    primero = datetime.datetime(2026, 12, 4, 9, 0, tzinfo=datetime.UTC)
+    segundo = datetime.datetime(2026, 12, 5, 9, 0, tzinfo=datetime.UTC)
+    cursor.guardar_corte_identidad_zoho(str(tmp_path), primero)
+    cursor.guardar_corte_identidad_zoho(str(tmp_path), segundo)
+    assert cursor.cargar_corte_identidad_zoho(str(tmp_path)) == segundo
+
+
+def test_corte_identidad_zoho_archivo_es_modo_0600(tmp_path: Path, no_es_windows: None) -> None:
+    from duna_buzon import cripto
+
+    momento = datetime.datetime(2026, 12, 4, 9, 0, tzinfo=datetime.UTC)
+    cursor.guardar_corte_identidad_zoho(str(tmp_path), momento)
+    ruta = tmp_path / cursor.NOMBRE_ARCHIVO_CORTE_IDENTIDAD_ZOHO
+    assert cripto.modo_octal(ruta) == 0o600
+
+
+def test_corte_identidad_zoho_no_deja_archivo_tmp(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 12, 4, 9, 0, tzinfo=datetime.UTC)
+    cursor.guardar_corte_identidad_zoho(str(tmp_path), momento)
+    nombres = [p.name for p in tmp_path.iterdir()]
+    assert cursor.NOMBRE_ARCHIVO_CORTE_IDENTIDAD_ZOHO in nombres
+    assert not any(n.endswith(".tmp") for n in nombres)

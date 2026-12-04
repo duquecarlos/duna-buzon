@@ -11410,3 +11410,145 @@ reaches `/etc/systemd/system/duna-buzon.service` (and a `systemctl daemon-reload
 own unit-diff-and-copy step (`BUZON-ENTRADA-UNIDADES-REGISTROS-1`, `deploy/host/duna-deploy-buzon:80-85,
 809`) -- the same step every other slice that touches a unit file already needs, not a new, separate
 one: the desk's normal `duna-deploy-buzon deploy` for this merge already covers it.
+
+---
+
+## BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- Zoho gets the content-hash fallback too, without re-sending anything already forwarded (2026-12-04)
+
+### Why
+
+The RULING named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I` (re-confirmed open by every slice since):
+Zoho's own `messages/view` never returns a real RFC822 `Message-ID` for ANY message, so `BUZON-DEDUPE-
+SIN-MESSAGE-ID-1`'s own `es_identidad_de_contenido` flag was never set for it -- doing so unconditionally
+would replace EVERY Zoho message's `id_externo`, not just a rare header-less one. Carlos's own delegation
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`), relayed as the spec's own approval reason: "Dedupe parity for one
+reader; reversible, tested, no wire change."
+
+### Measured first, per the spec's own instruction
+
+- `zoho.py`'s own `_mensaje_resumen_desde_fila`: `internet_message_id` falls back to Zoho's own
+  `messageId`, and `es_identidad_de_contenido` was never set at all (defaulting `False`, `graph.
+  MensajeResumen`'s own field) -- so `sincronizar.ejecutar_pasada` used that `messageId` as `id_externo`
+  for every Zoho message, unconditionally, before this slice.
+- `identidad.py`'s `identidad_de_contenido` (sweep I, `551d583`): a SHA-256 hash of the From address, the
+  received date/time, the Subject and the attachment (name, size) pairs, already used by `graph.py`/
+  `gmail.py`/`cliente_imap.py` for their own header-less rows.
+- Whether Zoho offers a headers/original-message endpoint that DOES carry a real `Message-ID`: no network
+  access in this slice to check beyond what `BUZON-ZOHO-DOCS-CONFIRMADOS-1` already confirmed against
+  Zoho's own official docs (`get-all-users-accounts`, `get-emails-list`, `get-email-content`, `get-attach-
+  info`, zoho.com/mail/help/api, read 2026-11-30) -- none of those four pages, nor anywhere else in this
+  repository's own Zoho research trail, names such an endpoint. Per the spec's own instruction, absent a
+  confirmed alternative within the existing fetch budget, this reuses the content hash unchanged.
+- The re-send risk: `cursor.py`'s own `SOLAPE` (10-minute overlap) re-scans recent messages on every
+  pass. There is no local per-message dedupe store anywhere in this repository -- `historial.jsonl`/
+  `total_diario.json`/`ultimo_exito.json` are counts-only reporting files, and `cursor.json`/`cursor_
+  proveedor.json` track only a moving position, never which `id_externo` values were already sent
+  (Finanzas alone owns that, over a wire this repository does not read back). So switching Zoho's
+  identity formula outright would make the FIRST pass after this deploys compute a brand-new `id_externo`
+  for whatever fell in that overlap window -- a real duplicate at Finanzas, not an idempotent re-send.
+
+### What this slice built
+
+1. **`zoho.py`**: `_mensaje_resumen_desde_fila` now sets `es_identidad_de_contenido = True`
+   unconditionally (every other provider sets it only for the rare header-less row) -- `internet_
+   message_id` is kept unchanged (Zoho's own `messageId`) so the OLD identity is still there to fall back
+   to. `tests/test_zoho.py::test_listar_mensajes_simple` pins it.
+2. **`cursor.py`**: a new `corte_identidad_zoho.json` (mode 0600, atomic write -- the same
+   `_escribir_json_atomico` every file in this module already uses), with `cargar_corte_identidad_zoho`/
+   `guardar_corte_identidad_zoho`. A FIXED, one-time boundary per source, deliberately NOT the ordinary,
+   moving `cursor_inicial` compared fresh on every pass -- that would flip the SAME message from "new"
+   (content hash, the pass that first sees it) to "old" (its own `messageId`, the very next pass's
+   ordinary overlap re-scan of that same message), manufacturing a duplicate out of the overlap mechanism
+   itself rather than preventing one. 5 new tests in `tests/test_cursor.py` (round-trip, missing-file,
+   a second write overwriting, mode 0600, no leftover temp file -- mirroring `cursor.json`'s own existing
+   tests exactly).
+3. **`sincronizar.py`**: `ejecutar_pasada` gains an optional `corte_identidad_contenido: datetime.datetime
+   | None = None` parameter. `None` for every caller before this slice and every provider but Zoho, so
+   the gate reduces to exactly `mensaje.es_identidad_de_contenido` for Graph/Gmail/IMAP -- byte-for-byte
+   unchanged. When given, a message received BEFORE that boundary keeps its provider's OLD identity
+   (`internet_message_id`) even when `es_identidad_de_contenido` is set.
+4. **`cli.py`**: `_ejecutar_una_fuente` resolves this boundary only for `fuente.proveedor == "zoho"`: if
+   `cargar_corte_identidad_zoho` returns `None` (this source's own first pass under this code), it fixes
+   the boundary to THIS pass's own `cursor_inicial` and persists it; every later pass only reads what is
+   already on disk, never moves it. Passed through to `ejecutar_pasada` as `corte_identidad_contenido`.
+
+This is one more piece of per-source state beyond `cache.bin`/`cursor.json` -- the literal text of
+invariant 5 ("the token cache and the cursor are the only state on disk") was already not exhaustive
+before this slice: `historial.jsonl`, `total_diario.json`, `ultimo_exito.json`, `estado.json`,
+`fuente.json`, `reglas.json` and `cursor_proveedor.json` all predate it as on-disk, source-scoped state.
+What that invariant actually enforces, and what `corte_identidad_zoho.json` follows exactly, is the
+PROTECTION every one of those already gets: mode 0700 directory, mode 0600 file, atomic temp-file-then-
+`os.replace` writes, counts/timestamps only, never message content.
+
+### Tests, measured
+
+10 new `def test_` (counted directly from the diff): `tests/test_cursor.py` gains 5
+(`test_corte_identidad_zoho_sin_archivo_es_none`, `test_corte_identidad_zoho_guardar_y_cargar_ida_y_
+vuelta`, `test_corte_identidad_zoho_una_segunda_escritura_sobreescribe`, `test_corte_identidad_zoho_
+archivo_es_modo_0600`, `test_corte_identidad_zoho_no_deja_archivo_tmp`); `tests/test_dedupe_cuenta_y_
+local.py` gains 3, extending its own "two readers, one identity" pattern to Zoho
+(`test_zoho_y_graph_del_mismo_correo_producen_la_misma_identidad_de_contenido` -- the same physical
+message read once through Zoho and once through Graph's header-less path folds to ONE `id_externo`;
+`test_mensaje_zoho_ya_enviado_bajo_la_identidad_vieja_no_se_reenvia` -- a message simulated as already
+sent under the old `messageId`-based `id_externo` via a direct `FinanzasClient.enviar_entrada` call
+(standing in for the pre-slice send this repository no longer has code to reproduce, since `es_identidad_
+de_contenido` was unconditionally `False` for Zoho before this slice) is NOT sent again when the new
+code's first pass re-scans it inside the overlap window, with the boundary fixed just after it;
+`test_mensaje_zoho_recibido_tras_el_corte_usa_identidad_de_contenido` -- a message received AT OR AFTER
+the boundary safely gets the new content hash instead); `tests/test_cli.py` gains 2
+(`test_fuente_zoho_primera_pasada_fija_el_corte_de_identidad_en_el_cursor_inicial`,
+`test_fuente_zoho_segunda_pasada_reutiliza_el_corte_ya_fijado_sin_moverlo`). All through
+`httpx.MockTransport`, never a real Zoho, Graph or Finanzas. Every existing test in the suite stayed
+green (measured below).
+
+### Gate, measured
+
+    uv run pytest -q --collect-only
+    1288 tests collected
+
+    uv run pytest -q
+    1266 passed, 22 skipped in 289.55s (0:04:49)
+
+1266 + 22 = 1288, matching. 1288 is exactly the prior floor (`BUZON-PASE-LARGO-RECUPERACION-1`'s own
+measured 1278) plus the 10 new tests this slice adds. Skipped went from 21 to 22: one of the 5 new
+`test_cursor.py` tests (`test_corte_identidad_zoho_archivo_es_modo_0600`) uses the existing `no_es_
+windows` fixture, skipped on this Windows dev machine exactly like `cursor.json`'s own equivalent test
+already is -- the same pre-existing Windows file-mode skip category, not a new kind of skip.
+
+### Deliberately NOT done
+
+- **Graph/Gmail/IMAP's own `es_identidad_de_contenido` decision is untouched** -- still exactly "set only
+  when THIS row's own header is missing," per `BUZON-DEDUPE-SIN-MESSAGE-ID-1`. Their own calls into
+  `ejecutar_pasada` still pass no `corte_identidad_contenido` at all, so the new parameter is a pure
+  no-op for them. This is dedupe parity for the one reader the spec named, never a wider identity change.
+- **No attempt to verify, live, whether any Zoho source is actually connected and running on `duna-prod-
+  1` today.** This slice found no repository evidence either way (`deploy/host/README.md`'s own `duna-
+  zoho` is an illustrative source id in its `reglas` subcommand example, not proof of a live source;
+  README's own prior ruling text said Zoho sources were "not known to overlap with any other source"),
+  and the dispatch's own guardrails forbid any live-host or live-mailbox check. The migration boundary
+  this slice built makes the answer not matter: whether or not a real Zoho source has ever run, a message
+  already forwarded keeps its old identity, and nothing is re-sent either way.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; `corte_identidad_zoho.json` is this
+connector's own per-source state file, the same category `cursor.json`/`fuente.json` already are, not a
+schema another system reads. No cross-repo contract or DTO change -- `id_externo` stays the SAME opaque
+string type on Finanzas' own wire; nothing posted to Finanzas changes shape, and `limites.py`/`finanzas.
+py` are untouched. No customer-facing bytes -- this repository has no product, no UI and no customer or
+operator other than Carlos acting as this system's own administrator; every byte this slice adds is
+either internal state (`corte_identidad_zoho.json`) or an internal identity computation, never anything
+printed or logged (invariant 2 holds unchanged -- no new print, no new log line). All three conditions
+clear, so this slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-I` (`846ae11`, 4 Dec), re-confirmed open by every slice
+since; built on Carlos's own delegation to build it (`ORCH-CARLOS-DELEGATES-TIER-1-1`, relayed verbatim by
+the dispatch: "Dedupe parity for one reader; reversible, tested, no wire change").
+
+### Open follow-ups, ranked
+
+Every follow-up this repository already carried stays open, unchanged by this slice's own narrow
+`touches:`. None named here.

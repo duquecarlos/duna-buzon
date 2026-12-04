@@ -2522,6 +2522,102 @@ def test_fuente_zoho_con_servidor_cuentas_eu_se_ejecuta_activa(
     assert fuente.dominio_api == "https://www.zohoapis.eu"
 
 
+def test_fuente_zoho_primera_pasada_fija_el_corte_de_identidad_en_el_cursor_inicial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- the very first pass this code
+    ever runs for a Zoho source has no `corte_identidad_zoho.json` yet
+    (`cargar_corte_identidad_zoho` returns `None`), so `_ejecutar_una_fuente`
+    fixes it to THIS pass's own `cursor_inicial` -- here, `reglas.desde`,
+    since there is no `cursor.json` either -- writes it to disk, and passes
+    that exact value on to `ejecutar_pasada` as `corte_identidad_contenido`."""
+    from duna_buzon import cursor as modulo_cursor
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta(tmp_path)
+    directorio_fuente = tmp_path / "fuentes" / "cuenta-zoho1"
+    _escribir_reglas_vacias_en(directorio_fuente)
+
+    fuente_cuenta = FuenteCuenta(
+        id="zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        access_token="token-zoho-secreto",
+        expira_en_segundos=3600,
+        servidor_cuentas="https://accounts.zoho.eu",
+        dominio_api="https://www.zohoapis.eu",
+    )
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_cuenta]))
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    kwargs_capturados: dict = {}
+
+    def _ejecutar_pasada_falsa(**kwargs):
+        kwargs_capturados.update(kwargs)
+        return ResultadoPasada(contadores=Contadores(vistos=0))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", _ejecutar_pasada_falsa)
+
+    assert cli.comando_sincronizar(config) == 0
+
+    esperado = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)  # reglas.desde, no cursor.json yet
+    assert kwargs_capturados["corte_identidad_contenido"] == esperado
+    assert modulo_cursor.cargar_corte_identidad_zoho(str(directorio_fuente)) == esperado
+
+
+def test_fuente_zoho_segunda_pasada_reutiliza_el_corte_ya_fijado_sin_moverlo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The boundary is read-only from the second pass on, however far
+    `cursor.json` has since advanced -- never re-derived from the current
+    `cursor_inicial`. See `cursor.py`'s own docstring for why a MOVING
+    boundary would manufacture a duplicate out of the ordinary overlap
+    re-scan instead of preventing one."""
+    from duna_buzon import cursor as modulo_cursor
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta(tmp_path)
+    directorio_fuente = tmp_path / "fuentes" / "cuenta-zoho1"
+    _escribir_reglas_vacias_en(directorio_fuente)
+
+    corte_ya_fijado = datetime.datetime(2026, 2, 1, tzinfo=datetime.UTC)
+    modulo_cursor.guardar_corte_identidad_zoho(str(directorio_fuente), corte_ya_fijado)
+    # The cursor has since moved well past the fixed boundary -- an
+    # ordinary later pass, not the first one.
+    modulo_cursor.guardar_cursor(str(directorio_fuente), datetime.datetime(2026, 6, 1, tzinfo=datetime.UTC))
+
+    fuente_cuenta = FuenteCuenta(
+        id="zoho1",
+        proveedor="zoho",
+        direccion="persona@zoho.eu",
+        access_token="token-zoho-secreto",
+        expira_en_segundos=3600,
+        servidor_cuentas="https://accounts.zoho.eu",
+        dominio_api="https://www.zohoapis.eu",
+    )
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_cuenta]))
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    kwargs_capturados: dict = {}
+
+    def _ejecutar_pasada_falsa(**kwargs):
+        kwargs_capturados.update(kwargs)
+        return ResultadoPasada(contadores=Contadores(vistos=0))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", _ejecutar_pasada_falsa)
+
+    assert cli.comando_sincronizar(config) == 0
+
+    assert kwargs_capturados["corte_identidad_contenido"] == corte_ya_fijado
+    assert kwargs_capturados["cursor_inicial"] == datetime.datetime(2026, 6, 1, tzinfo=datetime.UTC)
+    # Still exactly what was there before this pass -- never rewritten.
+    assert modulo_cursor.cargar_corte_identidad_zoho(str(directorio_fuente)) == corte_ya_fijado
+
+
 def test_fuente_de_cuenta_reconectada_reanuda_el_cursor_existente(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

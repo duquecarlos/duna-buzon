@@ -213,6 +213,10 @@ def test_listar_mensajes_simple() -> None:
     # No RFC 822 Message-ID at this level -- falls back to Zoho's own id.
     assert mensajes[0].internet_message_id == "m1"
     assert mensajes[0].tiene_adjuntos is False
+    # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- always `True` for Zoho, never
+    # conditional: no row Zoho returns ever carries a real `Message-ID` to
+    # fall back to instead (see `zoho.py`'s own module docstring).
+    assert mensajes[0].es_identidad_de_contenido is True
 
 
 def test_remitente_viene_de_fromaddress_nunca_del_nombre_de_sender() -> None:
