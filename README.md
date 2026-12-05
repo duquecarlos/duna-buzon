@@ -1934,6 +1934,43 @@ source kind, not guessed:
    VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1`, `BUZON-REENVIO-REMITENTE-VERIFICAR-1`, the cuenta-ui half
    of any Cuenta-facing alert): unchanged, not attempted.
 
+### A renamed or deleted watched folder now warns every pass, not just at `entrar` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AC, 2026-12-04)
+
+Closes item 1 above (`BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1`). `ClienteImap` now caches the raw `LIST`
+response `_carpetas_a_examinar` already issues at the top of every `listar_mensajes` pass -- a free
+byproduct, no second round trip -- and a new method, `carpetas_configuradas_sin_coincidencia()`, checks
+EACH configured `carpetas` entry against it on its own, reusing the same `_carpeta_en_lista` matching
+`_incluida` already applies the other way around. This catches a rename that drops only ONE of several
+watched folders (the real-world shape this follow-up named: a shared mailbox like `legal@duna.solutions`
+watching both `Legal` and `Legal/Facturas`, one of which gets renamed while the other keeps seeing mail),
+not only the degenerate all-or-nothing case `entrar`'s own one-time check already covered.
+
+`_ejecutar_una_fuente` calls it once per pass, right after `ejecutar_pasada` returns (via `getattr`, so a
+provider with no `carpetas` concept is skipped), and prints one loud, content-free warning to stderr naming
+the source id, the missing folder names and the same `fijar-carpetas` remedy `entrar`'s own check already
+prints -- never stopping or failing the pass. The signal is read fresh from the last pass's own `LIST`
+every time, so it clears itself the moment the folder is back or `fijar-carpetas` corrects the filter.
+
+Proven by 5 new tests in `tests/test_cliente_imap.py` (before any pass; no filter configured; every entry
+matching; the exact two-folder rename scenario, returning only the renamed entry; and the signal clearing
+on a later pass once the folder reappears) and 3 new tests in `tests/test_cli.py` (the warning's exact
+text and exit code 0 on a real stop-free pass; nothing printed when nothing is missing; nothing printed and
+nothing raised for a provider with no such concept at all).
+
+#### Open follow-ups, ranked
+
+1. **New, named here**: `carpetas_configuradas_sin_coincidencia` matches a configured entry against every
+   RAW folder name the server's `LIST` returns -- it does not re-check EXCLUSION. A folder that keeps its
+   exact name but gains an excluded SPECIAL-USE flag (or an excluded literal name) after being legitimately
+   watched would still silently narrow `_carpetas_a_examinar`'s own result, with this new warning staying
+   quiet, because the name still "matches" at the raw `LIST` level. Narrower and rarer than the
+   renamed-or-deleted case this slice closes; needs a second signal (comparing INCLUSION against the last
+   pass that DID include it), not built here.
+2. `BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1` (unchanged, item 2 above): whether Gmail's/Zoho's own "message not
+   found" response is also misclassified as that client's transient type.
+3. Every other follow-up listed above (items 3-6): unchanged by this slice -- none touch
+   `cliente_imap.py`'s `_carpetas_a_examinar`/new method or `cli.py`'s `_ejecutar_una_fuente`.
+
 ## Gate
 
 ```

@@ -14280,3 +14280,169 @@ ordinary, everyday action (reading mail on his phone while the connector's own 1
 a stopped pass for every other message queued behind it. Fixed by giving each provider the exception type
 the existing generic per-message isolation was already built to catch, with no change to that isolation
 itself.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AC -- a renamed watched folder now warns every pass, not just at entrar (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving. We have a lot of work to do in each product, each rep. So don't let anyone to get
+caught, and put work in every queue" (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named no
+fresh lens of its own: every later sweep in this file had already named follow-ups it did not take, so this
+slice's own job was to collect every open follow-up named in a 2026-12-04 entry, verify each against the
+code, rank them by what a person would lose (mail lost or duplicated first, a silent stop second, operator
+clarity third), and build the top one.
+
+### Census -- every open follow-up named in a 2026-12-04 entry, verified against the code
+
+Read every 2026-12-04 entry in this file (`-A` through `-AB`) and verified each named follow-up still open
+by reading the file it names, not by trusting the sentence. All of `-AA`'s and `-AB`'s own "carried
+forward, unchanged" lists were re-confirmed unchanged by this slice's own `git diff` (none touch
+`bloqueo.py`, `graph.py`, or any file this slice's own fix reaches, except the one item below). Ranked:
+
+1. **`BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1`, top-ranked by `-AB`'s own census and confirmed still open.**
+   A watched IMAP folder renamed or deleted AFTER a source already synced successfully once was never
+   detected: `cli.py`'s `_verificar_carpetas_tras_entrar` only ever ran ONCE, at `entrar` time
+   (confirmed: its only caller is `comando_entrar`, line 547). `cliente_imap.py`'s own `_carpetas_a_examinar`
+   silently narrows to fewer folders on every LATER pass with no signal at all, and the whole-source
+   silence alert (`BUZON-ALERTA-SILENCIO-1`) never engages as long as ANY OTHER configured folder of the
+   same source keeps seeing mail (`vistos > 0` resets the silence timer every pass, confirmed at
+   `cli.py:899-905`). Real mail, filed by the account's own owner into a folder this connector was told to
+   watch, would never reach Finanzas again, with no operator-visible signal at all -- ranked first under
+   this slice's own "mail lost or duplicated first" criterion: a message correctly addressed and correctly
+   filed is never even attempted, which is a silent, permanent loss of exactly the mail this connector
+   exists to catch, not merely a stopped pass that heals itself next time.
+2. `BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1` (named by `-AB`): whether Gmail's/Zoho's own "message not found"
+   response is also misclassified as that client's transient type, stopping the whole pass -- the same
+   defect class `-AB` fixed for Graph/IMAP, but self-healing (the next pass retries), so ranked below item 1
+   under "silent stop" rather than "mail lost".
+3. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1`, `duna-deploy-buzon`'s missing manual-pass subcommand,
+   `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1`, the hand-run `entrar` vs scheduled
+   `sincronizar` race on `credencial.bin` (`-AA`, narrow, not a corruption risk), `BUZON-REENVIO-TOKEN-
+   REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), a message retried
+   forever with no threshold (`-T`), `total_diario.json`'s UTC-midnight label (`-U`, a ruling), a far-past
+   `Date` header trusted without bound (`-U`), a source stuck on the same transient Finanzas failure with no
+   dedicated alert (`-R`), `gmail.py`'s listing order unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`),
+   `zoho.py` never setting `es_html` (`-S`), the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap
+   for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser`
+   (`-T`), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only): every one of these, verified
+   unchanged by reading the file each names, carried forward -- all operator-clarity or cross-repo/ruling
+   items, ranked below items 1-2.
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### What changed
+
+`cliente_imap.py`: `ClienteImap` now caches the raw `LIST` response `_carpetas_a_examinar` already issues
+at the top of every `listar_mensajes` pass (`self._ultima_lista_carpetas_cruda`, a free byproduct -- no
+second `LIST` round trip, the same pattern `carpetas_uidnext` already established). A new public method,
+`carpetas_configuradas_sin_coincidencia()`, reuses `_carpeta_en_lista` -- the SAME matching logic
+`_incluida` already applies the other way around (a real folder name against the whole filter list) --
+once PER CONFIGURED ENTRY, so a rename that drops only ONE of several configured folders is caught, not
+only the degenerate case where every entry stops matching at once (`_verificar_carpetas_tras_entrar`'s own
+`any(...)` check, at `entrar` time, only ever asked the weaker question). Returns `()` when no `carpetas`
+filter is configured, or no pass has run yet -- never issues its own `LIST` call, and never raises.
+
+`cli.py`: `_ejecutar_una_fuente` calls it (via `getattr`, so a provider with no such concept -- Microsoft,
+Gmail, Zoho, reenvio -- is skipped, never guessed) right after `ejecutar_pasada` returns and before
+`proveedor.cerrar()`, the same point `medir_marca_buzon` is already called from. On a non-empty result,
+prints one loud, content-free line to stderr naming the source id and the missing folder names (the SAME
+precedent `_verificar_carpetas_tras_entrar`'s own error text already set -- a `carpetas` entry is operator
+configuration, never email content, so invariant 2 is untouched) and the exact `fijar-carpetas` remedy
+`entrar`'s own check already prints. Never stops or fails the pass: this is a warning on an otherwise
+healthy source, read fresh every pass from that pass's own `LIST`, so it clears itself the moment the
+folder is back or `fijar-carpetas` corrects the filter -- no separate reset step anywhere.
+
+No wire or schema change: both new pieces are local, in-process Python, never persisted to disk and never
+sent to Finanzas. No cross-repo contract change: `finanzas.py`'s, `cuenta.py`'s and `graph.py`'s own
+request/response shapes are byte-for-byte untouched.
+
+### Tests
+
+5 new tests in `tests/test_cliente_imap.py`: before any pass runs (`()`); no `carpetas` filter configured,
+even after a real pass (`()`); every configured entry matches (`()`); the exact scenario this follow-up
+named -- two configured entries, one ("Bancos") renamed away while the other ("Facturas") still exists and
+still sees mail -- returns exactly `("Bancos",)`, proving neither the entrar-time `any(...)` check nor the
+vistos-based silence alert would ever have caught this; and the signal clears itself the moment the folder
+reappears on a LATER pass's own fresh `LIST`, with no separate reset call.
+
+3 new tests in `tests/test_cli.py`, using a new `_ProveedorFalsoConCarpetasSinCoincidencia` fake (the same
+pattern `_ProveedorFalsoConCarpetas`/`_ProveedorFalsoConMarcaBuzon` already established): a non-empty result
+prints the source id, the missing folder name and the `fijar-carpetas` remedy to stderr, with
+`comando_sincronizar` still returning `0` (a warning, never a unit failure); an empty result prints nothing;
+and a provider with no such method at all (`_ProveedorFalso`) never raises and never prints.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1390 tests collected in 4.55s
+
+Run once, on this same final tree:
+
+    uv run pytest -q
+    1366 passed, 24 skipped in 322.74s (0:05:22)
+
+Reconciled against this slice's own base (`main` at `1ee972c6759a8b01d3648d87364ffa6a0dfd99dc` =
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB`'s own entry, measured 1382 collected / 1358 passed / 24
+skipped): 1390 - 1382 = 8 new collected, 1366 - 1358 = 8 new passed, 24 - 24 = 0 new skipped -- matching the
+8 new tests exactly (5 in `test_cliente_imap.py` + 3 in `test_cli.py`), 0 new failures, nothing pre-existing
+broke. Both commands ran in the foreground, under 600s, and their results were read directly from the
+tool's own captured output -- no shell redirection, no background polling.
+
+### Tree identity
+
+Slice commit `3982e20693c4debe3fdb9f0cd3cfd7d0d9164c7f` on
+`feat/buzon-siguiente-seguimiento-2026-12-04-ac`, branched from `main` at
+`1ee972c6759a8b01d3648d87364ffa6a0dfd99dc` with no other change (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-04-ac main` equalled `main`'s own HEAD exactly before the merge).
+Merged `--no-ff` into `main`: merge commit `141575d2b7dd3b17d11d280082c8c2c410accaee`, tree
+`9506f4569bd4154b1f35a46a0e9b24cb911b4018`, equal to the branch's own tree at the same sha -- confirmed by
+`git diff HEAD feat/buzon-siguiente-seguimiento-2026-12-04-ac --stat` returning nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the one new cached attribute
+(`_ultima_lista_carpetas_cruda`) is in-process state, never persisted. No cross-repo contract or DTO change
+-- `finanzas.py`'s, `cuenta.py`'s and `graph.py`'s own request/response shapes are completely untouched;
+this slice only adds a local matching method and one new printed warning line. No customer-facing bytes --
+this repository has no product or UI; Carlos is this system's own administrator reading journal output by
+hand, the same precedent every earlier slice here has used, and the one new line this slice ever prints
+follows the exact same content-free `warning:`/remedy shape `_verificar_carpetas_tras_entrar`'s own error
+text already established. All three conditions clear, so this slice merges on green without waiting for
+further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. **New, named here**: `carpetas_configuradas_sin_coincidencia` matches a configured entry against every
+   RAW folder name the server's `LIST` returns, the same way `_verificar_carpetas_tras_entrar`'s own check
+   already did -- it does not re-check EXCLUSION. A folder that keeps its exact name but gains a
+   `\Trash`/`\Junk`/other excluded SPECIAL-USE flag (or an excluded literal name) AFTER this source already
+   synced it successfully would still silently narrow `_carpetas_a_examinar`'s own result, with this new
+   warning staying quiet, because the name still "matches" at the raw `LIST` level. Narrower than the
+   renamed-or-deleted case this slice closes (a folder changing its own SPECIAL-USE flag after being
+   legitimately watched is a rarer provider-side event than a rename), named here rather than built, since
+   closing it needs a second signal (comparing INCLUSION, not just name existence, against the last pass
+   that DID include it) outside this slice's own one-defect budget.
+2. `BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1` (named by `-AB`, re-verified unchanged by this slice's own diff):
+   whether Gmail's/Zoho's own "message not found" response is also misclassified as that client's transient
+   type.
+3. Every follow-up this slice's own census (above) carried forward unchanged -- items 3-4 there -- none of
+   which touch `cliente_imap.py`'s `_carpetas_a_examinar`/new method or `cli.py`'s
+   `_ejecutar_una_fuente`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named no fresh lens of its own, pointing instead at the backlog of follow-ups twelve
+straight sweeps had each named and not taken. Reading every 2026-12-04 entry's own follow-up against the
+code found that the top-ranked one -- a watched IMAP folder silently dropped out of a pass after a rename,
+with the whole-source silence alert blind to it as long as a sibling folder kept the lights on -- was still
+exactly as open as `-AB`'s own census had left it. Closed it by making the data `listar_mensajes` was
+already fetching, just never checked against what was configured, into a per-entry, per-pass, free-byproduct
+signal, proven against the exact multi-folder scenario (one renamed, one healthy) the original census
+described, not only the simpler all-or-nothing case.
