@@ -16734,3 +16734,119 @@ unverified.
 7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
    `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-
    LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+## BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1 -- the revoked-`reenvio`-source cleanup now runs on a pass with no active source at all (2026-12-05)
+
+### Why
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec carried a TAKE FIRST item: a defect the immediately-preceding sweep
+(`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`, above) found in its own new code and named, unbuilt, as item 5
+of its own "Open follow-ups, ranked" (`DECISIONS.md:16722-16727`, this file) -- `_comando_sincronizar_
+pasada`'s own "no active sources configured" early return runs BEFORE `_limpiar_reenvio_revocados`, so an
+install whose ONLY source ever configured is a now-revoked `reenvio` one would never reach its own 30-day
+cleanup sweep at all, and its R2 `pendientes/<token>/` backlog would stay forever -- the exact outcome that
+follow-up was built to end.
+
+### What this slice found, verified against the code, not the sentence
+
+`cli.py:1886-1912` (the pre-fix shape) confirmed the claim exactly: `if not activas: print(...); return 1`
+sat above every line that builds `hay_fuente_reenvio`, `hay_reenvio_revocado`, `cliente_r2`, and the call to
+`_limpiar_reenvio_revocados` -- all of it unreachable the moment `activas` was empty, regardless of what
+`todas_las_fuentes` (the UNFILTERED list, already in hand) contained. `BUZON-REENVIO-TOKEN-REVOCADO-
+LIMPIEZA-1`'s own note that this "never actually blocks [Carlos], since his real install always has at
+least one other active source" is true today and does not change whether the gap is real: an install can
+reach exactly this state (one `reenvio` source, now revoked, nothing else ever configured) without any
+operator error, simply by never having added a second source.
+
+### What this slice built
+
+`cli._comando_sincronizar_pasada`'s own `if not activas:` branch now does, before printing the error and
+returning 1, exactly what the main path already does for the SAME cleanup: computes `hay_reenvio_revocado`
+from `todas_las_fuentes` (unchanged -- the main path's own expression, copied verbatim), builds a `R2Client`
+only when at least one revoked `reenvio` source exists AND `config.reenvio_r2_configurado`, calls
+`_limpiar_reenvio_revocados` with it, and closes it in a `finally`. `hay_fuente_reenvio` is never computed
+in this branch -- it is always `False` here (`activas` is empty by construction), so `cliente_cuenta_
+reenvio` is never needed either, and `FinanzasClient` is never built since nothing in this branch posts
+anything. The "no active sources configured" message and the exit code are byte-for-byte unchanged; only
+the cleanup sweep that now also runs ahead of them is new. `_limpiar_reenvio_revocados` itself (`BUZON-
+REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`, above) is untouched -- it already does its own filtering down to
+`proveedor == "reenvio" and not activa`, so passing it the full `todas_las_fuentes` here is exactly what the
+main path already does.
+
+`NONE NEW THIS ROUND` applies in full: no database schema (no new file, no changed shape -- `revocada.json`
+already exists), no cross-repo wire (the R2 client and the `pendientes/<token>/` layout are the SAME ones
+`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` already wired), no new outward channel.
+
+### Tests, measured
+
+1 new `def test_` in `tests/test_cli.py`:
+`test_limpieza_corre_aunque_no_haya_ninguna_fuente_activa` -- a config with Cuenta Duna and R2 configured,
+Cuenta Duna returning no sources at all, and the ONLY source on disk a `reenvio` one revoked 31 days ago
+with two pending R2 objects: `comando_sincronizar` still returns 1 and still prints "no active sources" to
+stderr, never calls `ejecutar_pasada` (confirming no provider pass runs), deletes both pending objects,
+prints both the per-object line and the `reenvio: limpieza revocados eliminados=2 fuentes_revisadas=1`
+summary line, and closes the fake `R2Client`. Follows the exact fixture shapes (`_R2Falso`,
+`_escribir_fuente_reenvio_revocada`, `_config_con_cuenta_y_r2`) `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`'s
+own tests already established, minus the local active source those tests deliberately added to keep the
+pass running -- this test's whole point is that there is no active source at all.
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1503 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1479 passed, 24 skipped in 305.14s (0:05:05)
+
+Reconciled against the prior floor (`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`'s own measured 1502
+collected / 1478 passed / 24 skipped, this file, above): 1503 - 1502 = 1 new collected, 1479 - 1478 = 1 new
+passed, 24 - 24 = 0 new skipped -- matching the 1 new test function exactly, 0 new failures, nothing
+pre-existing broke.
+
+### Census -- every other open follow-up named in this file's 2026-12-04 entries, re-verified against the code
+
+`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`'s own "Open follow-ups, ranked" section (`DECISIONS.md:16712-
+16736`, this file, immediately above) is the most recent census of this list and was re-read item by item
+for this slice: items 1-4 and 6-7 are all unchanged (a live account this dispatch has no access to, a
+ruling outside this repository's own `touches:`, or cross-repo). None is a real defect that outranks the
+cleanup gap this slice's own TAKE FIRST named -- a backlog held forever is the closest thing to "mail lost
+or duplicated" on that list (nothing is lost or duplicated; it is retained past its own intended retention
+window), every other item is either cosmetic/operator-clarity or needs access this worker does not have.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- no file's shape changes; `revocada.json` already existed. No cross-repo contract
+or DTO change -- `finanzas.py` and `cuenta.py` are both untouched, and the R2 wire this slice calls through
+(`_construir_cliente_r2`, `_limpiar_reenvio_revocados`) is the exact same client and object layout `BUZON-
+REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` already wired, never a new endpoint or shape. No customer-facing bytes
+in the cross-repo sense -- this repository has no product or UI; the "no active sources configured" line is
+unchanged, and the cleanup's own printed lines are the same kind of operator console text `-AC`/`-AG`/
+`-AH`/`-AI`/`-AM`/`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` already classified this way. All three clear, so
+this slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own TAKE FIRST carried a defect the immediately-preceding sweep found in its own new code and
+named, unbuilt, as its own ranked list's item 5; this slice built it, closing that item, and re-verified the
+rest of that same ranked list rather than re-deriving it from scratch.
+
+### Open follow-ups, ranked
+
+1. `gmail.py`'s own real listing order (unchanged, `-AN`): highest-value item needing a live account this
+   dispatch has no access to.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live Zoho
+   source or its own docs.
+3. `zoho.py`'s missing `es_html`, `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged): need a live account or a real forward to confirm.
+4. A far-past `Date` header's own bound (a ruling, unchanged): needs a decision outside this repository's own
+   `touches:`.
+5. One cross-repo census (`BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`) and the remaining operator-clarity/cosmetic
+   items (the Gmail-and-Zoho `carpetas` gap, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822`
+   gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1`, `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`, the `duna-deploy-
+   buzon status` line-prefix ambiguity named by `-AM`), unchanged.
+6. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-
+   LINE-1` and siblings): unchanged, outside this repository's own `touches:`.

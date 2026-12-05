@@ -1494,6 +1494,13 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     revocation can still be undone), then delete it on the next ordinary pass -- is now built:
     `alerta.marcar_revocada`/`cargar_revocada_desde`/`limpiar_revocada` track each source's own revocation
     instant, and `cli._limpiar_reenvio_revocados` runs the 30-day sweep every pass.
+26. **New, named here**: `BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1` -- `_comando_sincronizar_
+    pasada`'s own "no active sources configured" early return ran BEFORE the cleanup sweep item 25 above
+    just built, so an install whose ONLY ever-configured source was a now-revoked `reenvio` one would
+    never reach the 30-day cleanup at all and its R2 backlog would stay forever -- the exact outcome item
+    25 was built to end. **Closed 2026-12-05, see `DECISIONS.md`'s own
+    `BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1` entry:** the cleanup now runs on every pass,
+    including one with no active source, before that same "no active sources" line is printed.
 
 ### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
 
