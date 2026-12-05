@@ -1971,6 +1971,50 @@ nothing raised for a provider with no such concept at all).
 3. Every other follow-up listed above (items 3-6): unchanged by this slice -- none touch
    `cliente_imap.py`'s `_carpetas_a_examinar`/new method or `cli.py`'s `_ejecutar_una_fuente`.
 
+### Gmail's own attachment-vanish 404 no longer stops the whole pass (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD, 2026-12-04)
+
+Closes the GMAIL half of item 2 above (`BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1`). Unlike Graph/IMAP, Gmail's own
+`format=full` message fetch happens EAGERLY during `listar_mensajes` and stays cached for the rest of that
+message's processing, so there is no live network window for a 404 on the message fetch itself after
+listing. The one call that CAN still hit the network later is `obtener_mensaje_completo`'s own per-attachment
+loop (`users.messages.attachments.get`), issued only for an attachment Gmail did not already embed, after a
+rule has already matched -- the identical shape `-AB` fixed for Graph's own `"adjunto"` step. A 404 there
+raised `GmailErrorTransitorio` (a `ProveedorErrorTransitorio`, re-raised unchanged by `sincronizar.py`'s own
+per-message `try`), so one attachment the account's owner deleted, or one message moved away, between the
+cached fetch and this later call stopped the WHOLE pass, every other message queued behind it in the same
+run left unprocessed until the next scheduled run.
+
+A new `GmailMensajeAusenteError(GmailError)`, deliberately NOT a `ProveedorErrorTransitorio`, now covers
+exactly this -- scoped to `paso="adjunto"` only (never `"listar"`, a mailbox-wide query, and never
+`"mensaje"`, which is always served from cache once a message is yielded). Falls straight through to
+`sincronizar.py`'s existing generic per-message `except Exception` -- no change needed there. `obtener_
+adjunto_crudo` (the nested `message/rfc822` forward path) keeps its own existing "never raises, `None`
+instead" promise for this case too.
+
+**Zoho's own half stays open, narrower than before.** `zoho.py` has the identical later-call vanish-window
+shape, but its own documented envelope gives only ONE generic failure code for a bad id (`status.code: 400`,
+"Invalid Input") -- no docs page shows a distinct code for "valid id, now gone" versus "never valid." Carving
+out an isolation on an assumed distinction would be a guess this repository's own standing practice with Zoho
+refuses to make. A new, Zoho-only follow-up (`BUZON-ZOHO-MENSAJE-AUSENTE-1`) replaces the Zoho half of item 2
+above.
+
+Proven by 3 new tests in `tests/test_gmail.py` (the 404 on `paso="adjunto"` confirmed NOT an instance of
+either `GmailErrorTransitorio` or `ProveedorErrorTransitorio`; the `"listar"` 404 confirmed UNCHANGED; and
+`obtener_adjunto_crudo`'s own "never raises" promise confirmed to hold for this case too) and 1 new
+end-to-end test in `tests/test_sincronizar.py` against a REAL `GmailClient`: the vanished attachment's own
+message is skipped, a second, healthy message right behind it still gets forwarded, and the pass never
+reports `detenida_por_error_transitorio`.
+
+#### Open follow-ups, ranked
+
+1. **`BUZON-ZOHO-MENSAJE-AUSENTE-1`, new, narrower than before** -- `zoho.py`'s own later per-id calls have
+   the identical vanish-window shape, but no documented, distinct failure code to isolate it on. Not
+   buildable without guessing -- needs either a live Zoho source's own observed response, or a docs page
+   this slice did not find.
+2. `carpetas_configuradas_sin_coincidencia`'s own EXCLUSION gap (named by `-AC`, unchanged by this slice).
+3. Every other follow-up listed above (items 3-6 under `-AB`'s own section): unchanged by this slice --
+   none touch `gmail.py`'s `_exigir_ok`/`obtener_adjunto_crudo`/`obtener_mensaje_completo`.
+
 ## Gate
 
 ```

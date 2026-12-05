@@ -14446,3 +14446,187 @@ exactly as open as `-AB`'s own census had left it. Closed it by making the data 
 already fetching, just never checked against what was configured, into a per-entry, per-pass, free-byproduct
 signal, proven against the exact multi-folder scenario (one renamed, one healthy) the original census
 described, not only the simpler all-or-nothing case.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD -- Gmail's own attachment-vanish 404 no longer stops the whole pass (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving. We have a lot of work to do in each product, each rep. So don't let anyone to get
+caught, and put work in every queue" (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named no
+fresh lens of its own: every later sweep in this file had already named follow-ups it did not take, so this
+slice's own job was to collect every open follow-up named in a 2026-12-04 entry, verify each against the
+code, rank by what a person would lose (mail lost or duplicated first, a silent stop second, operator
+clarity third), and build the top one.
+
+### Census -- re-reading `-AB`'s and `-AC`'s own rankings against the code
+
+`-AC`'s own census (above) already ranked every open follow-up named by a 2026-12-04 entry and closed the
+top one (`BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1`). Re-verified unchanged by this slice's own `git diff`
+(nothing it touches reaches `cliente_imap.py`'s `_carpetas_a_examinar`/`carpetas_configuradas_sin_
+coincidencia` or `cli.py`'s `_ejecutar_una_fuente`). `-AC`'s own next-ranked item, carried forward from
+`-AB`:
+
+**`BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1`** -- named by `-AB`: "Gmail and Zoho were not censused against this
+round's own fresh lens ... whether `gmail.py`'s `messages.get`/`zoho.py`'s `viewMail` also misclassify a
+'message not found' response as that SAME client's transient type -- the identical defect class [`-AB`]
+fixes for Graph/IMAP -- was never checked." Read `gmail.py` and `zoho.py` against this directly, never
+trusting the sentence:
+
+- **Gmail: a real, narrower version of the same gap, confirmed.** Gmail's own `format=full` fetch
+  (`_mensaje_completo_crudo`, `paso="mensaje"`) happens EAGERLY, inside `listar_mensajes` itself, and is
+  cached for the rest of that message's processing (`self._cache`, evicted only after `sincronizar.py`'s own
+  per-message loop finishes with it -- confirmed by reading the cache-pop call site, which runs only when
+  the generator is asked for its NEXT item). So unlike Graph/IMAP, there is no live network window for
+  `paso="mensaje"` to hit a 404 AFTER listing: any 404 there can only happen during the FIRST fetch, already
+  isolated by `_ERRORES_DE_CONTENIDO_AISLABLES` (which already lists `GmailErrorTransitorio`,
+  BUZON-GMAIL-MENSAJE-AISLADO-1). The one GENUINE later-window call is `obtener_mensaje_completo`'s own
+  per-attachment loop (`users.messages.attachments.get`, `paso="adjunto"`), issued only for an attachment
+  Gmail did NOT already embed, AFTER the cached message fetch already succeeded and a rule already matched
+  -- confirmed by reading `obtener_mensaje_completo`'s own body, and by this very file's own comment at
+  `test_gmail.py:564` ("there is no id to fetch with; one would 404"), already anticipating the shape without
+  ever testing it. A 404 there raised `GmailErrorTransitorio` -- a `ProveedorErrorTransitorio`,
+  `sincronizar.ejecutar_pasada`'s own per-message `try` explicitly re-raises rather than isolates -- so one
+  attachment the account's owner deleted, or one message moved away, between the cached fetch and this
+  later call stopped the WHOLE pass, every other message queued behind it in the same run left unprocessed
+  until the next scheduled run. The identical shape `-AB` fixed for Graph's `"adjunto"` step.
+- **Zoho: real exposure, but NOT buildable without guessing.** `listar_adjuntos_metadata`/
+  `obtener_mensaje_completo` are both separate, later per-id calls (`.../attachmentinfo`, `.../content`),
+  the SAME shape as Graph/IMAP's own vanish window -- confirmed by reading `zoho.py` directly. But Zoho's
+  own documented envelope (`BUZON-ZOHO-DOCS-CONFIRMADOS-1`'s own reading of zoho.com/mail/help/api, this
+  file's own entry above) gives only ONE generic failure code for a bad id: `{"status": {"code": 400,
+  "description": "Invalid Input"}, ...}` -- the exact shape Zoho's own sample uses for an invalid `folderId`.
+  No docs page, read by this slice or any earlier one, shows a DISTINCT code for "this id was once valid but
+  the resource is now gone" versus "this id was never valid at all." Carving out a Zoho `MensajeAusenteError`
+  on an assumed distinguishing signal would be exactly the guess this repository's own standing discipline
+  (`BUZON-ZOHO-DOCS-CONFIRMADOS-1`'s own "What still could not be confirmed" section; this slice's own spec:
+  "do not guess the other side") refuses to make. Left open, named below, narrower than before: the Gmail
+  half of `BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1` is closed by this slice; a new, Zoho-only follow-up
+  (`BUZON-ZOHO-MENSAJE-AUSENTE-1`) replaces it, naming exactly why it cannot be built from documentation
+  alone.
+
+Ranked under this slice's own criteria (mail lost or duplicated first, silent stop second, operator clarity
+third): the Gmail gap is a silent, self-healing stop -- every message still queued in the SAME run behind
+the vanished one is skipped until the next scheduled pass, not lost permanently (Finanzas' own `id_externo`
+idempotency, plus the date cursor, mean nothing is posted twice and nothing already-seen is re-skipped) --
+but it is the only item in `-AC`'s own list this slice could BUILD without a new outward-facing channel, a
+live-data mutation, a cross-repo wire change, or a guess about an unconfirmed provider shape.
+
+### What changed
+
+`gmail.py`: a new `GmailMensajeAusenteError(GmailError)`, deliberately NOT a `ProveedorErrorTransitorio`
+unlike its sibling `GmailErrorTransitorio` -- mirroring `GraphMensajeAusenteError`'s own docstring and
+reasoning exactly. `_exigir_ok` raises it instead of `GmailErrorTransitorio` for a 404 on `paso="adjunto"`
+only -- never `"listar"` (a mailbox-wide collection query, where a 404 is a real configuration problem) and
+never `"mensaje"` (always served from `_mensaje_completo_crudo`'s own cache once a message has been
+yielded, so a LIVE 404 on that step can only happen during `listar_mensajes`'s own first fetch, already
+isolated there). `obtener_adjunto_crudo` (the nested `message/rfc822` forward path)'s existing
+`except GmailErrorTransitorio: return None` catches now also catch the new type, at both of its two call
+sites, so its own documented "never raises on a transient failure" promise holds for a vanished attachment
+too, exactly like `graph.py`'s identical `obtener_adjunto_crudo` already does for `(GraphErrorTransitorio,
+GraphMensajeAusenteError)`.
+
+The new type falls straight through to `sincronizar.py`'s EXISTING generic per-message `except Exception`
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`) -- `sincronizar.py` itself needed NO change, exactly like `-AB`.
+The vanished attachment's own message is skipped and counted (`Contadores.omitidos_por_413_422`), the cursor
+advances past it, and every later message in the same pass still gets its own chance.
+
+No wire or schema change: the new exception type is internal to this connector, never sent to Finanzas or
+logged (invariant 2 -- `GmailError.__init__`/`motivo` carry only a step name and an HTTP status, the same as
+every existing sibling). No cross-repo contract change: `finanzas.py`'s own request/response shapes are
+byte-for-byte untouched.
+
+### Tests
+
+3 new tests in `tests/test_gmail.py`: a 404 on `paso="adjunto"` raises `GmailMensajeAusenteError`, confirmed
+NOT an instance of `GmailErrorTransitorio` or `ProveedorErrorTransitorio`; a 404 on `paso="listar"` is
+confirmed UNCHANGED (`GmailErrorTransitorio`); and `obtener_adjunto_crudo`'s own "never raises" promise is
+confirmed to hold for this 404 too (`None`, no exception).
+
+1 new end-to-end test in `tests/test_sincronizar.py`, against a REAL `GmailClient` (`httpx.MockTransport`,
+never a real network): two messages listed and matched, the first's own attachment content fetch answers
+404, the second (no attachment) answers normally -- the pass still reports the second one `reenviado`,
+`omitidos_por_413_422 == 1`, `detenida_por_error_transitorio is False`, and only the second message's own
+`id_externo` reaches the fake Finanzas handler.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1394 tests collected in 4.70s
+
+Run once, on this same final tree:
+
+    uv run pytest -q
+    1370 passed, 24 skipped in 385.63s (0:06:25)
+
+Reconciled against this slice's own base (`main` at `f85a0cbafd0bcfd7389790895acbe5fd0152478a` =
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AC`'s own entry, measured 1390 collected / 1366 passed / 24
+skipped): 1394 - 1390 = 4 new collected, 1370 - 1366 = 4 new passed, 24 - 24 = 0 new skipped -- matching the
+4 new tests exactly (3 in `test_gmail.py` + 1 in `test_sincronizar.py`), 0 new failures, nothing pre-existing
+broke. Both commands ran in the foreground, under 600s, and their results were read directly from the
+tool's own captured output -- no shell redirection, no background polling.
+
+### Tree identity
+
+Slice commit `948a9ec884b5ceb507452e3151d6d5c4a20d2b33` on
+`feat/buzon-siguiente-seguimiento-2026-12-04-ad`, branched from `main` at
+`f85a0cbafd0bcfd7389790895acbe5fd0152478a` with no other change (confirmed: `git merge-base
+feat/buzon-siguiente-seguimiento-2026-12-04-ad main` equalled `main`'s own HEAD exactly before the merge).
+Merged `--no-ff` into `main`: merge commit `e86b4324d725433f860ef74ea459074a7e396017`, tree
+`1265cf602ec076fa35a0af6b9b877043f537ac8f`, equal to the branch's own tree at the same sha -- confirmed by
+`git diff HEAD feat/buzon-siguiente-seguimiento-2026-12-04-ad --stat` returning nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the one new exception type is a plain,
+in-process Python class, never persisted. No cross-repo contract or DTO change -- `finanzas.py`'s own
+request/response shapes are completely untouched; this slice only changes which LOCAL exception type one
+provider client raises for a condition it already detected. No customer-facing bytes -- this repository has
+no product or UI; Carlos is this system's own administrator reading journal output by hand, the same
+precedent every earlier slice here has used, and this slice adds no new printed line at all (the observable
+change is which internal exception type propagates, never a new string). All three conditions clear, so this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. **`BUZON-ZOHO-MENSAJE-AUSENTE-1`, new, narrower than before** -- `zoho.py`'s `listar_adjuntos_metadata`/
+   `obtener_mensaje_completo` have the IDENTICAL vanish-window shape Graph/IMAP/Gmail all had (a separate,
+   later per-id call), but Zoho's own documented envelope gives only one generic failure code for a bad id
+   (`status.code: 400`, "Invalid Input"), with no docs page showing a DISTINCT code for "valid id, now gone"
+   versus "never valid." Not buildable without guessing which code means which -- needs either a live Zoho
+   source's own observed response, or a docs page this slice did not find.
+2. `carpetas_configuradas_sin_coincidencia`'s own EXCLUSION gap (named by `-AC`, unchanged by this slice):
+   a folder keeping its exact name but gaining an excluded SPECIAL-USE flag after being legitimately watched
+   would still silently narrow `_carpetas_a_examinar`'s own result, with `-AC`'s own new warning staying
+   quiet.
+3. Every follow-up `-AC`'s own census carried forward unchanged (its own items 3-4): `BUZON-REBOBINAR-
+   CURSOR-BLOQUEO-1`, `duna-deploy-buzon`'s missing manual-pass subcommand, `BUZON-ZOHO-GMAIL-429-RETRY-1`,
+   `BUZON-ADJUNTO-TAMANO-PREFILTRO-1`, the hand-run `entrar` vs scheduled `sincronizar` race on
+   `credencial.bin`, `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-
+   CENSO-1` (cross-repo), a message retried forever with no threshold (`-T`), `total_diario.json`'s
+   UTC-midnight label (`-U`, a ruling), a far-past `Date` header trusted without bound (`-U`), a source stuck
+   on the same transient Finanzas failure with no dedicated alert (`-R`), `gmail.py`'s listing order
+   unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`), `zoho.py` never setting `es_html` (`-S`), the
+   Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-
+   CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested
+   `message/rfc822` gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped
+   before `html.parser` (`-T`), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only) -- none of
+   which touch `gmail.py`'s `_exigir_ok`/`obtener_adjunto_crudo`/`obtener_mensaje_completo`.
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec pointed at the backlog of follow-ups thirteen straight sweeps had each named and not
+taken. Re-reading `-AB`'s and `-AC`'s own census found their next-ranked item, `BUZON-GMAIL-ZOHO-MENSAJE-
+AUSENTE-1`, genuinely open for both providers it named, but buildable in full for only one: Gmail's own
+narrower vanish-window (one attachment-content fetch, after a rule already matched) carries the identical
+defect `-AB` already fixed for Graph and IMAP, and closing it needed no new information this slice could not
+already read from the code. Zoho's own half of the same follow-up stayed open, deliberately, because closing
+it would have meant inventing a distinction Zoho's own documentation never draws -- exactly the guess this
+dispatch's own spec, and this repository's own standing practice with Zoho, both refuse to make.
