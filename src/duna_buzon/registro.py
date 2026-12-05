@@ -27,8 +27,11 @@ BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N), plus -- only for whichever
 reasons actually fired -- a breakdown of `adjuntos_descartados` by WHY:
 size, type, count or whole-body budget (`adjuntos_descartados_por_tamano`/
 `_por_tipo`/`_por_cantidad`/`_por_cuerpo`, BUZON-ADJUNTO-DESCARTADO-RAZON-1)
--- never a sender, a subject, a body, a filename, a token, a cache or a
-Graph message id."""
+plus -- only when nonzero -- how many matched messages had their own HTML
+body truncated before being parsed, because it was over `texto.
+LIMITE_CARACTERES_ENTRADA` (`cuerpos_truncados_por_tamano`,
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI) -- never a sender, a subject, a
+body, a filename, a token, a cache or a Graph message id."""
 
 from __future__ import annotations
 
@@ -115,6 +118,12 @@ def linea_resumen(
     # no existing line changes (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-N).
     if contadores.adjuntos_omitidos_por_finanzas:
         partes.append(f"adjuntos_omitidos_por_finanzas={contadores.adjuntos_omitidos_por_finanzas}")
+    # Only shown when a matched message's own HTML body was over `texto.
+    # LIMITE_CARACTERES_ENTRADA` before being parsed -- a plain pass where
+    # every body was ordinary-sized never had anything to show here, so no
+    # existing line changes (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI).
+    if contadores.cuerpos_truncados_por_tamano:
+        partes.append(f"cuerpos_truncados_por_tamano={contadores.cuerpos_truncados_por_tamano}")
     # Only shown when a provider actually skipped something -- a plain
     # Microsoft/Gmail pass, and every IMAP pass before this one ever
     # existed, never had anything to show here, so no existing line

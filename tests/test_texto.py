@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto
+from duna_buzon.texto import (
+    LIMITE_CARACTERES,
+    LIMITE_CARACTERES_ENTRADA,
+    entrada_excede_limite,
+    html_a_texto,
+    html_a_texto_con_saltos,
+)
 
 
 def test_etiquetas_simples_se_convierten_a_texto() -> None:
@@ -55,3 +61,48 @@ def test_etiquetas_en_linea_adyacentes_no_ganan_un_espacio() -> None:
 
 def test_br_separa_lineas_sin_espacio_en_la_fuente() -> None:
     assert html_a_texto("linea uno<br>linea dos") == "linea uno linea dos"
+
+
+def test_entrada_excede_limite_distingue_normal_de_sobredimensionado() -> None:
+    assert entrada_excede_limite("<p>Hola</p>") is False
+    assert entrada_excede_limite("a" * LIMITE_CARACTERES_ENTRADA) is False
+    assert entrada_excede_limite("a" * (LIMITE_CARACTERES_ENTRADA + 1)) is True
+
+
+def test_cuerpo_sobredimensionado_se_trunca_antes_de_parsear_y_termina_rapido() -> None:
+    # Tens of MB in characters, named by `BUZON-SIGUIENTE-SEGUIMIENTO-
+    # 2026-12-04-T`'s own census as the shape never measured end to end.
+    # One single, un-nested tag around it keeps the parse trivial other
+    # than the sheer size of the input -- the input-size cap is what this
+    # test actually proves, never the parser's own complexity.
+    html = "<p>" + ("a" * 20_000_000) + "</p>"
+    assert entrada_excede_limite(html) is True
+
+    import time
+
+    inicio = time.monotonic()
+    resultado = html_a_texto(html)
+    duracion = time.monotonic() - inicio
+
+    # Bounded by `LIMITE_CARACTERES_ENTRADA` having been applied to the
+    # INPUT before `HTMLParser.feed` -- without that cap this would have
+    # been the full 20,000,000 characters passed to the parser instead.
+    assert resultado == "a" * LIMITE_CARACTERES
+    assert duracion < 5.0
+
+
+def test_cuerpo_normal_no_se_ve_afectado_por_el_limite_de_entrada() -> None:
+    # Well under `LIMITE_CARACTERES_ENTRADA`, and over `LIMITE_CARACTERES`
+    # -- proves the input cap never changes a message that was already
+    # being truncated at the OUTPUT stage only, same as before this cap
+    # existed.
+    html = "<p>" + ("b" * 25_000) + "</p>"
+    assert entrada_excede_limite(html) is False
+    assert html_a_texto(html) == "b" * LIMITE_CARACTERES
+
+
+def test_html_a_texto_con_saltos_tambien_aplica_el_limite_de_entrada() -> None:
+    html = "<p>" + ("a" * (LIMITE_CARACTERES_ENTRADA + 1_000)) + "</p>"
+    resultado = html_a_texto_con_saltos(html)
+    assert len(resultado) <= LIMITE_CARACTERES
+    assert set(resultado) <= {"a", "\n"}

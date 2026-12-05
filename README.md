@@ -2264,6 +2264,67 @@ clear, so this slice merged on green without waiting, inside the standing deploy
    `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
 
+### A 50 MB body is now capped before it ever reaches `html.parser` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI, 2026-12-04)
+
+Closes the follow-up carried forward, unchanged, across twelve sweeps since it was first named by
+`-T`'s own census: no provider caps a body's own size before fetching or decoding it, so a hostile or
+merely huge message (tens of MB) was held in memory and fed to `texto.html_a_texto`/`html_a_texto_
+con_saltos` WHOLE, before either function's own existing truncation to `LIMITE_CARACTERES` (20,000
+characters) -- which only runs AFTER the parse. Reasoned there as a bandwidth/memory cost, never a
+crash (`html.parser` is linear-time, non-recursive), but never actually measured end to end.
+
+**Fixed here**: `texto.LIMITE_CARACTERES_ENTRADA` (2,000,000 characters -- generous for any real
+bank/employer email this connector has ever seen, which run to the tens of KB) caps the INPUT to both
+`html_a_texto` and `html_a_texto_con_saltos`, applied before `HTMLParser.feed`, so the parser's own CPU
+and the fragment list it builds are bounded regardless of how large the fetched body already was. A new
+`texto.entrada_excede_limite` lets a caller check the SAME cap cheaply (a `len` only) to count a
+truncation without re-running the parse. `sincronizar.ejecutar_pasada`'s own main conversion path (the
+one that actually posts `cuerpo_texto` to Finanzas) counts every truncation under a new `Contadores.
+cuerpos_truncados_por_tamano`, surfaced in `registro.linea_resumen` as `cuerpos_truncados_por_tamano=<n>`
+only when nonzero -- the same "only shown when it found something" rule every other optional counter
+here already follows. The message is never dropped: `cuerpo_texto` still carries a real, truncated
+prefix of the body, attachments are fetched and forwarded exactly as before, and `reenviados` still
+counts it. Nothing personal -- a count only, never a sender, a subject or a byte of the body.
+
+No schema or migration change (no new on-disk state shape; `Contadores` is in-memory only). No
+cross-repo contract or DTO change (the Finanzas wire is unchanged in shape and content: this only bounds
+what THIS connector itself parses before building the same `cuerpo_texto` field it always sent). No
+customer-facing bytes. All three clear, so this slice merges on green without waiting, inside the
+standing deploy go.
+
+Proven by 6 new tests: `tests/test_texto.py` (the input cap distinguishes a normal body from an
+oversized one, an oversized body is capped before the parse and finishes in well under 5 seconds for a
+20,000,000-character input, a normal body is byte-for-byte unaffected, and `html_a_texto_con_saltos`
+applies the same cap) and `tests/test_sincronizar.py` (end to end through a real `GraphClient`: an
+oversized HTML body is counted and the message still forwards with its truncated text; an ordinary body
+leaves the new counter at 0) and `tests/test_registro.py` (the new counter is absent when zero, shown
+when not).
+
+#### Open follow-ups, ranked
+
+1. `FinanzasClient.reintentos_usados` not surfaced in `estado`/`historial.jsonl` (named twice by `-R`,
+   unchanged, re-verified against `finanzas.py`/`cli.py` this slice: still tracked, still never read):
+   an observability nicety -- how many retries, not whether to alert, which this connector already
+   answers.
+2. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+3. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+4. Per-message (rather than per-source) isolation tracking (unchanged): would need a new field on each
+   of the four providers' own listing calls -- a second, separate change.
+5. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged), the Gmail-and-Zoho `carpetas`
+   gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822`
+   gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`
+   (`-X`, consistency-only).
+6. `duna-deploy-buzon`'s missing manual-pass subcommand, the hand-run `entrar` vs scheduled
+   `sincronizar` race on `credencial.bin` (`-AA`, not a corruption risk), `BUZON-REENVIO-TOKEN-REVOCADO-
+   LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), `total_diario.json`'s
+   UTC-midnight label (`-U`, a ruling), a far-past `Date` header trusted without bound (`-U`, a ruling).
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
 ## Gate
 
 ```

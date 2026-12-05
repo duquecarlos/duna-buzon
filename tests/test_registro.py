@@ -175,6 +175,23 @@ def test_adjuntos_omitidos_por_finanzas_aparece_cuando_no_es_cero() -> None:
     )
 
 
+def test_cuerpos_truncados_por_tamano_ausente_cuando_es_cero() -> None:
+    # Every pass where no matched message's own HTML body was over
+    # `texto.LIMITE_CARACTERES_ENTRADA`, and every pass before
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI, never had anything to
+    # report here.
+    linea = linea_resumen(Contadores())
+    assert "cuerpos_truncados_por_tamano" not in linea
+
+
+def test_cuerpos_truncados_por_tamano_aparece_cuando_no_es_cero() -> None:
+    linea = linea_resumen(Contadores(reenviados=1, cuerpos_truncados_por_tamano=1))
+    assert linea == (
+        "vistos=0 reenviados=1 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 cuerpos_truncados_por_tamano=1"
+    )
+
+
 def test_marca_buzon_fallo_ausente_cuando_es_cero() -> None:
     # Every pass that measured its marker fine, and every pass before
     # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1, never had anything to report here.
