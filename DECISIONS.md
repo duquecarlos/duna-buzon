@@ -16385,3 +16385,187 @@ far-past `Date` header bound), one cross-repo census (`BUZON-CUENTA-CONNECT-FAIL
 remaining operator-clarity/cosmetic items, and `gmail.py`'s own real listing order (highest-value item for a
 future sweep with live-account access, per `-AN`). **New, named here**: none -- this slice closed the one
 follow-up it set out to close and found no new gap while doing it.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP -- `total_diario.json`'s "hoy" is Bogota's own day, not UTC's (2026-12-05)
+
+### Why
+
+This dispatch's own TAKE FIRST carried two items, both already ruled on by the orchestrator: (1)
+`total_diario.json`'s UTC-midnight label, open since `-U` and re-confirmed unchanged by every sweep from
+`-U` through `-AO` (most recently `DECISIONS.md:16338-16340`); (2) `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`,
+open since `-R` and likewise re-confirmed unchanged through `-AO`. Build the top one by the stated
+criterion (mail lost or duplicated first, a silent stop second, operator clarity third) and name the other.
+
+Neither item costs a mail-loss or a silent stop: a revoked `reenvio` token's `pendientes/<token>/` backlog
+in R2 is KEPT (never lost, never read either) until deleted, and the UTC-midnight label never drops or
+duplicates a counted email -- it only mislabels which calendar day a correctly-counted total is shown
+under. Both are "operator clarity" by the stated ranking. Between the two, the UTC-midnight label wins by
+FREQUENCY and REACH: it misfires every single day, for roughly 5 of the 24 hours (19:00-24:00 Bogota,
+verified below), on every source this connector has, and is read by Carlos every time he looks at `estado`
+in the evening. `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` only matters on the rare occasion a `reenvio`
+source is actually revoked, and touches no number Carlos reads day to day -- it is named below, ranked,
+not built this round.
+
+### What this slice found, verified against the code, not the sentence
+
+`cli.py`'s own `_ahora()` (`src/duna_buzon/cli.py:286-289`, unchanged by this slice) returns
+`datetime.datetime.now(datetime.UTC)` -- an aware UTC clock. Before this slice, `_agregar_historial`
+(`cli.py:923`, old code) computed `total_diario.json`'s own key as
+`fecha=finalizado_en.date().isoformat()` -- UTC's own calendar date, straight off that clock -- and
+`_imprimir_total_diario` (`cli.py:1913`, old code) compared it back against `ahora.date().isoformat()`,
+also UTC's date; the two were internally consistent with EACH OTHER, but both wrong against the business
+Carlos actually runs on. Colombia (`America/Bogota`) has used a fixed UTC-05:00 offset with no DST since
+1993 (no live network call needed to confirm a fact this stable; this dispatch made none). UTC = Bogota
+local + 5 hours, so for Bogota local hours `[19:00, 24:00)` UTC's own calendar date has already rolled to
+TOMORROW relative to Bogota's, while for `[00:00, 19:00)` the two dates agree. Confirmed by direct
+computation, not by assertion: Bogota 2026-12-04T21:00:00-05:00 == UTC 2026-12-05T02:00:00Z -- a pass
+finishing in that instant was filed under `fecha=2026-12-05` by the old code, five hours before Bogota's
+own 2026-12-04 had even ended, so `estado`'s "hoy" total reset to zero for the rest of that Bogota evening
+and the real Dec-4 evening passes' own counts landed, invisibly to "today", under a date Carlos would only
+read as "today" the FOLLOWING UTC day.
+
+No other caller keys off `total.fecha`/computes a day boundary for this file: `grep -n
+"date().isoformat()" src/duna_buzon/cli.py` found exactly the two call sites above (both now fixed, see
+below) and nothing else in this codebase derives a calendar date from a datetime for any purpose this
+slice touches.
+
+### What this slice built
+
+1. `cli.ZONA_NEGOCIO` (`src/duna_buzon/cli.py`, new): `datetime.timezone(datetime.timedelta(hours=-5),
+   name="America/Bogota")` -- the named zone constant the TAKE FIRST instruction asked for. A plain fixed
+   `timezone`, never `zoneinfo.ZoneInfo`: this machine's own Python has no IANA tz database at all
+   (`zoneinfo.ZoneInfoNotFoundError: No time zone found with key America/Bogota`, measured directly against
+   this host's `uv run python` before writing a line of the fix), and adding a `tzdata` dependency just to
+   look up a fact that never changes (Colombia's own offset has had no DST rule since 1993) would be a new
+   dependency in exchange for nothing a fixed offset does not already give exactly, on every host this
+   runs on including this one.
+2. `cli._fecha_negocio(momento)` (new): `momento.astimezone(ZONA_NEGOCIO).date().isoformat()` -- the one
+   place this calendar-date conversion happens now.
+3. `cli._agregar_historial`'s own `fecha=` argument to `modulo_historial.acumular_total_diario` (one call
+   site) and `cli._imprimir_total_diario`'s own comparison against `total.fecha` (the other) both now go
+   through `_fecha_negocio` instead of `.date().isoformat()` directly on the UTC clock.
+4. **The migration, with no version marker and no separate migration step**
+   (`historial.acumular_total_diario`, `src/duna_buzon/historial.py`): its own reset condition changed from
+   "start fresh the moment `anterior.fecha != fecha`" to "start fresh the moment `anterior.fecha < fecha`"
+   (kept, not reset, when `anterior.fecha >= fecha`). The ONLY historical file that can ever carry a
+   `fecha` strictly AFTER what `_fecha_negocio` computes for "now" is one last written by the OLD UTC-keyed
+   code during exactly the `[19:00, 24:00)` Bogota window this slice fixes -- a clock only moves forward,
+   so once every writer uses the same `ZONA_NEGOCIO` clock this condition can never trigger again. The
+   first pass after this slice deploys, whatever time of day that is, either finds `anterior.fecha ==
+   fecha` (the ordinary case, continues accumulating, unchanged behaviour) or `anterior.fecha > fecha` (the
+   one-time migration case: the file was mislabelled one day ahead by the old scheme; this pass's own count
+   is folded into it and the file is re-labelled under today's own correct `fecha`) -- never the reset
+   branch, which would have DISCARDED that evening's already-counted total, the exact "lost" `Migrate the
+   existing file so no counted email is lost or double-counted at the boundary` the TAKE FIRST instruction
+   named. Nothing is double-counted either: the migrating pass's own counts are added exactly once, the
+   same arithmetic the ordinary same-day branch already used.
+
+### Tests, measured
+
+4 new `def test_`: `test_total_diario_fecha_adelantada_no_se_resetea_se_acumula` (`tests/test_historial.py`
+-- the migration case itself: a file at `fecha=2026-12-05` with 5 counted, folding in 1 more at
+`fecha=2026-12-04` ends at `fecha=2026-12-04 vistos=6 reenviados=6 pasadas=2`, never reset to `1`, never
+`11`), `test_fecha_negocio_antes_de_las_19_bogota_coincide_con_la_utc` /
+`test_fecha_negocio_despues_de_las_19_bogota_sigue_siendo_hoy` (`tests/test_cli.py` -- both sides of the
+19:00 Bogota boundary named by the TAKE FIRST instruction: UTC 23:30 on the 4th and UTC 02:00 on the 5th
+both read as Bogota 2026-12-04), and
+`test_total_diario_pasada_despues_de_las_19_bogota_cuenta_para_hoy_bogota` (`tests/test_cli.py` -- end to
+end through `comando_sincronizar`: a pass finishing at UTC 2026-12-05T02:00:00Z lands in
+`total_diario.json` under `fecha=2026-12-04`, the exact case the old code mis-filed under
+`2026-12-05`).
+
+Collected and run on the final tree:
+
+    uv run pytest -q --collect-only
+    1485 tests collected
+
+    uv run pytest -q
+    1461 passed, 24 skipped in 300.08s (0:05:00)
+
+Reconciled against the prior floor (`-AO`'s own measured 1481 collected / 1457 passed / 24 skipped,
+`DECISIONS.md:16314-16318`): 1485 - 1481 = 4 new collected, 1461 - 1457 = 4 new passed, 24 - 24 = 0 new
+skipped -- matching the 4 new test functions exactly, 0 new failures, nothing pre-existing broke.
+
+### Every other open follow-up named in this file from 2026-12-04, re-verified against the code
+
+`-AO`'s own list (`DECISIONS.md:16329-16350`) is re-verified current except for the UTC-midnight label,
+closed by this slice:
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs -- this dispatch has no network access to either.
+2. `zoho.py` never sets `MensajeCompleto.es_html` at all (re-confirmed absent this slice by `grep -n es_html
+   src/duna_buzon/zoho.py`, nothing): a fact about a third-party API this dispatch cannot confirm.
+3. ~~`total_diario.json`'s UTC-midnight label~~ -- **closed by this slice** (this is this TAKE FIRST
+   item's build, above).
+4. **`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`, unchanged, and now the top-ranked item for a future
+   sweep**: this slice's own TAKE FIRST carried a ruling for this too (keep a revoked `reenvio` source's
+   `pendientes/<token>/` backlog for 30 days after revocation, a named constant, then the normal pass
+   deletes it with one log line per deletion and a count in the summary; never touch an active source's
+   own backlog). Verified buildable, not a cross-repo or schema change: `fuentes.FuenteConfig` already
+   tracks `activa` per source, and `cli._pull_fuentes_cuenta` (`cli.py:1464-1467`) already flips a
+   previously-active `origen="cuenta"` source to `activa=False` the moment Cuenta Duna stops returning it
+   -- "a revoked source simply stops appearing" per that function's own docstring -- but `activa=False`
+   sources are never iterated by `comando_sincronizar`'s own loop (`activas = fuentes_activas(...)`,
+   `cli.py:1803`), so nothing in this codebase ever looks at a revoked `reenvio` token's own
+   `pendientes/<token>/` again, which is exactly `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`'s own complaint.
+   Building the 30-day countdown needs one new piece of state this codebase does not have yet (WHEN a
+   source became inactive -- `FuenteConfig` has no such field, only the boolean) and a new sweep over every
+   `proveedor == "reenvio"` source regardless of `activa`, which is a second, separately-sized change from
+   the one this slice already built; ranked here, named, not built this round, per this dispatch's own
+   instruction to build the top ONE.
+5. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow.
+6. A far-past `Date` header's own bound (a ruling, unchanged): needs a decision outside this repository's
+   own `touches:`.
+7. Operator-clarity and cosmetic items, unchanged: the Gmail-and-Zoho `carpetas` gap, `BUZON-STATUS-
+   BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1`,
+   `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`, `FinanzasClient.reintentos_usados` not surfaced in `estado`/
+   `historial.jsonl`, the `duna-deploy-buzon status` line-prefix ambiguity named by `-AM`.
+8. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-
+   CONSOLE-LINE-1` and siblings, plus `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`): unchanged, outside this
+   repository's own `touches:`.
+9. `gmail.py`'s own real listing order, named by `-AN`: still unconfirmed, still needs a live account this
+   dispatch has no access to.
+
+Nothing on this list outranks the gap this slice closed by the stated criterion (mail lost or duplicated
+first, a silent stop second, operator clarity third): the UTC-midnight label was the only TAKE-FIRST item
+that needed no new on-disk field, no cross-repo wire, and no new outward channel, and it is read by Carlos
+every single day, not on the rare occasion a source is revoked.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- `total_diario.json` keeps its exact existing shape (`fecha`/`vistos`/
+`reenviados`/`duplicados`/`omitidos`/`pasadas`); only the VALUE written into its existing `fecha` field
+changes, and the migration is a condition change inside the same function, never a new file format or a
+separate migration script. No cross-repo contract or DTO change -- this file is never sent to Finanzas or
+Cuenta Duna, and nothing on that wire changed. No customer-facing bytes in the cross-repo sense -- this
+repository has no product or UI; `estado`'s own `hoy(<fecha>)` line is Carlos's own operator tooling, the
+same console text as always, now correctly dated. All three clear, so this slice merges on green without
+waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own TAKE FIRST carried two already-ruled items; this slice built the one that is read every
+day, in every evening's own `estado`, rather than the one that only matters on the rare revocation, and
+named the second clearly enough that a future sweep can build it without re-deriving the ruling.
+
+### Open follow-ups, ranked
+
+1. `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (ruling already given by this dispatch, not yet built): needs
+   a new `FuenteConfig` field recording WHEN a source went inactive, plus a sweep over inactive `reenvio`
+   sources regardless of `fuentes_activas`'s own filter -- a second, separately-sized change.
+2. `gmail.py`'s own real listing order (unchanged, `-AN`): highest-value item needing a live account this
+   dispatch has no access to.
+3. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+4. `zoho.py`'s missing `es_html`, `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged): need a live account or a real forward to confirm.
+5. A far-past `Date` header's own bound (a ruling, unchanged): needs a decision outside this repository's
+   own `touches:`.
+6. One cross-repo census (`BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`) and the remaining operator-clarity/
+   cosmetic items named in item 7 above, unchanged.
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-
+   CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
