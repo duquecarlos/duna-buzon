@@ -117,6 +117,22 @@ every tracked id as this pass's own `aislados_consecutivos` (written to
 existing reader of that marker keep working unchanged, now measuring the right
 thing.
 
+`revocada.json` (BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1) carries only
+`{"revocada_desde": <timestamp>}`: the UTC instant `cli.py`'s own
+`_pull_fuentes_cuenta` first saw THIS `reenvio` source revoked (Cuenta Duna
+stopped returning it) -- set once and kept until a reconnect clears it,
+exactly like `alerta.json`'s own "start of the current unbroken run" marker
+above, never overwritten by a later pass that still finds it revoked. A
+source revoked before this marker existed, or whose write never happened
+for any other reason, is NOT backdated by `_limpiar_reenvio_revocados`
+(`cli.py`) the first time it notices the marker absent -- it records this
+pass's own `momento` as `revocada_desde` instead, so the one thing never
+guessed is WHEN a revocation this connector did not itself witness actually
+happened. `limpiar_revocada` removes the marker the moment Cuenta Duna
+returns the source again, so a reconnect-then-revoke-again cycle restarts
+the retention countdown from the truly latest revocation, never a stale one
+still sitting here from before.
+
 `carpetas_actual.json`/`carpetas_base.json` (BUZON-SILENCIO-SIN-CORREO-
 NUEVO-1) each carry one `{"carpetas_uidnext": {<carpeta>: <uidnext>}}`
 map -- counts and UIDs only, never a subject, sender or address. `actual`
@@ -156,6 +172,7 @@ NOMBRE_ARCHIVO_MENSAJES_AISLADOS = "mensajes_aislados.json"
 NOMBRE_ARCHIVO_FINANZAS_TRANSITORIO = "finanzas_transitorio.json"
 NOMBRE_ARCHIVO_CARPETAS_ACTUAL = "carpetas_actual.json"
 NOMBRE_ARCHIVO_CARPETAS_BASE = "carpetas_base.json"
+NOMBRE_ARCHIVO_REVOCADA = "revocada.json"
 
 # One more than `UMBRAL_AISLADOS_CONSECUTIVOS` (`cli.py`, 3) could ever need to
 # stay meaningful, and the same order of magnitude as `historial.CAPACIDAD`
@@ -191,6 +208,10 @@ def _ruta_carpetas_actual(directorio_fuente: str) -> Path:
 
 def _ruta_carpetas_base(directorio_fuente: str) -> Path:
     return Path(directorio_fuente) / NOMBRE_ARCHIVO_CARPETAS_BASE
+
+
+def _ruta_revocada(directorio_fuente: str) -> Path:
+    return Path(directorio_fuente) / NOMBRE_ARCHIVO_REVOCADA
 
 
 def cargar_auth_fallando_desde(directorio_fuente: str) -> datetime.datetime | None:
@@ -430,3 +451,35 @@ def marcar_carpetas_base(directorio_fuente: str, mapa: dict[str, int | str]) -> 
     cripto.asegurar_directorio_datos(Path(directorio_fuente))
     contenido = json.dumps({"carpetas_uidnext": mapa}).encode("utf-8")
     cripto.escribir_archivo_sensible(_ruta_carpetas_base(directorio_fuente), contenido)
+
+
+def cargar_revocada_desde(directorio_fuente: str) -> datetime.datetime | None:
+    """The UTC instant this `reenvio` source was first seen revoked, or
+    `None` when it is active or has never been revoked at all."""
+    ruta = _ruta_revocada(directorio_fuente)
+    if not ruta.is_file():
+        return None
+    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    return datetime.datetime.fromisoformat(datos["revocada_desde"])
+
+
+def marcar_revocada(directorio_fuente: str, momento: datetime.datetime) -> None:
+    """Sets `revocada_desde` to `momento` ONLY when nothing is stored yet --
+    the FIRST pass that sees this source revoked is the one that sticks, so
+    the 30-day retention this marker feeds (`BUZON-REENVIO-TOKEN-REVOCADO-
+    LIMPIEZA-1`) always counts from the true start of the current revoked
+    run, never reset forward by every later pass that still finds it
+    revoked."""
+    if cargar_revocada_desde(directorio_fuente) is not None:
+        return
+    cripto.asegurar_directorio_datos(Path(directorio_fuente))
+    contenido = json.dumps({"revocada_desde": momento.isoformat()}).encode("utf-8")
+    cripto.escribir_archivo_sensible(_ruta_revocada(directorio_fuente), contenido)
+
+
+def limpiar_revocada(directorio_fuente: str) -> None:
+    """Removes the marker if present -- a no-op when there was none. Called
+    the moment Cuenta Duna returns this source again (a reconnect), so a
+    source revoked a second time later starts its own 30-day countdown
+    fresh, never resuming a stale one left over from before."""
+    _ruta_revocada(directorio_fuente).unlink(missing_ok=True)

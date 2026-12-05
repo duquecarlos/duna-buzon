@@ -152,6 +152,16 @@ LIMITE_OBJETOS_POR_PASADA = 200
 # token -- so it can be reused for that test indefinitely with no risk.
 TOKEN_PRUEBA_RESERVADO: Final[str] = "test0000000000000000000000"
 
+# BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- how long a REVOKED source's own
+# leftover `pendientes/<token>/` backlog is kept, unread, before the next
+# ordinary pass deletes it. Named, not guessed: long enough that a mistaken
+# revocation (Cuenta Duna flips a source `activa=False` by error, or Carlos
+# revokes the wrong one, then reconnects it) can still be undone with
+# nothing lost in between -- `cli.py`'s own `_limpiar_reenvio_revocados` is
+# the one caller that measures elapsed time against this constant; this
+# module only deletes once told to.
+DIAS_RETENCION_REVOCADO: Final[int] = 30
+
 _CARPETA_PENDIENTES = "pendientes"
 _CARPETA_PROCESADOS = "procesados"
 _CARPETA_DESCARTADOS = "descartados"
@@ -902,3 +912,38 @@ def ejecutar_pasada_reenvio(
             continue
 
     return ResultadoPasadaReenvio(contadores=contadores, confirmaciones_gmail=confirmaciones_gmail)
+
+
+def eliminar_pendientes_revocado(
+    cliente_r2: R2Client,
+    token: str,
+    *,
+    cada_eliminacion: Callable[[], None] | None = None,
+) -> int:
+    """BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- deletes every object still
+    under `pendientes/<token>/`, for a `reenvio` source the caller
+    (`cli.py`'s own `_limpiar_reenvio_revocados`) has already confirmed was
+    revoked at least `DIAS_RETENCION_REVOCADO` days ago. Never touches
+    `procesados/<token>/` or `descartados/<token>/` -- those are finished
+    work, not the leftover backlog this follow-up names.
+
+    `cada_eliminacion`, when given, is called once per object actually
+    deleted, with no argument -- the same shape as `ejecutar_pasada_
+    reenvio`'s own `progreso` callback, so the caller can print its own
+    content-free log line (invariant 2: a count, never an object key) as
+    each deletion happens, rather than only after every one of them
+    succeeded. Returns how many objects were deleted.
+
+    Raises `R2Error` the moment either the listing or a single delete
+    fails -- the caller treats that exactly like any other transient R2
+    problem. Whatever was deleted (and already reported through `cada_
+    eliminacion`) before such a failure stays deleted; a retried pass
+    simply finds a shorter list next time, never a double-count."""
+    objetos = cliente_r2.listar_objetos(f"{_CARPETA_PENDIENTES}/{token}/")
+    eliminados = 0
+    for objeto in objetos:
+        cliente_r2.eliminar_objeto(objeto.clave)
+        eliminados += 1
+        if cada_eliminacion is not None:
+            cada_eliminacion()
+    return eliminados

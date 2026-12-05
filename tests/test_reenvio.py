@@ -13,10 +13,11 @@ import httpx
 from duna_buzon.config import Config
 from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO, CuentaPullError
 from duna_buzon.finanzas import FinanzasClient
-from duna_buzon.r2 import ObjetoR2
+from duna_buzon.r2 import ObjetoR2, R2Error
 from duna_buzon.reenvio import (
     TOKEN_PRUEBA_RESERVADO,
     ejecutar_pasada_reenvio,
+    eliminar_pendientes_revocado,
     es_confirmacion_gmail,
     extraer_codigo_confirmacion_gmail,
     extraer_enlace_confirmacion_gmail,
@@ -32,13 +33,14 @@ _TOKEN = "abcdefghijklmnopqrstuvwxyz"[:26]
 
 class FakeR2:
     """A minimal in-memory stand-in for `r2.R2Client` -- `reenvio.py` only
-    ever calls `listar_objetos`/`leer_objeto`/`mover_objeto` on it, duck-
-    typed, so this never needs to touch real SigV4 signing (covered on its
-    own in `test_r2.py`)."""
+    ever calls `listar_objetos`/`leer_objeto`/`mover_objeto`/`eliminar_objeto`
+    on it, duck-typed, so this never needs to touch real SigV4 signing
+    (covered on its own in `test_r2.py`)."""
 
     def __init__(self, objetos: dict[str, bytes]) -> None:
         self.objetos = dict(objetos)
         self.movimientos: list[tuple[str, str]] = []
+        self.eliminados: list[str] = []
 
     def listar_objetos(self, prefijo: str) -> list[ObjetoR2]:
         return [
@@ -53,6 +55,10 @@ class FakeR2:
     def mover_objeto(self, origen: str, destino: str, **_kwargs: object) -> None:
         self.movimientos.append((origen, destino))
         self.objetos[destino] = self.objetos.pop(origen)
+
+    def eliminar_objeto(self, clave: str) -> None:
+        self.eliminados.append(clave)
+        del self.objetos[clave]
 
 
 class FakeCuenta:
@@ -1235,3 +1241,90 @@ def test_reprocesar_tras_un_movimiento_parcial_nunca_reenvia_dos_veces(tmp_path)
     assert resultado.contadores.reenviados == 0
     assert clave not in r2.objetos
     assert destino in r2.objetos
+
+
+# ---------------------------------------------------------------------------
+# BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- `eliminar_pendientes_revocado`
+# itself, the low-level R2 half; `cli.py`'s own `_limpiar_reenvio_revocados`
+# (the 30-day decision and the per-source sweep) is tested in `test_cli.py`.
+# ---------------------------------------------------------------------------
+
+
+def test_elimina_todo_lo_que_queda_bajo_pendientes_del_token() -> None:
+    r2 = FakeR2(
+        {
+            f"pendientes/{_TOKEN}/1.eml": b"uno",
+            f"pendientes/{_TOKEN}/2.eml": b"dos",
+        }
+    )
+    eliminados = eliminar_pendientes_revocado(r2, _TOKEN)
+    assert eliminados == 2
+    assert r2.objetos == {}
+    assert sorted(r2.eliminados) == [f"pendientes/{_TOKEN}/1.eml", f"pendientes/{_TOKEN}/2.eml"]
+
+
+def test_nunca_toca_procesados_ni_descartados_del_mismo_token() -> None:
+    r2 = FakeR2(
+        {
+            f"pendientes/{_TOKEN}/1.eml": b"uno",
+            f"procesados/{_TOKEN}/2.eml": b"dos",
+            f"descartados/{_TOKEN}/3.eml": b"tres",
+        }
+    )
+    eliminados = eliminar_pendientes_revocado(r2, _TOKEN)
+    assert eliminados == 1
+    assert f"procesados/{_TOKEN}/2.eml" in r2.objetos
+    assert f"descartados/{_TOKEN}/3.eml" in r2.objetos
+
+
+def test_nunca_toca_el_pendientes_de_otro_token() -> None:
+    otro_token = "0123456789abcdefghjkmnpq"
+    r2 = FakeR2(
+        {
+            f"pendientes/{_TOKEN}/1.eml": b"uno",
+            f"pendientes/{otro_token}/1.eml": b"de otro",
+        }
+    )
+    eliminados = eliminar_pendientes_revocado(r2, _TOKEN)
+    assert eliminados == 1
+    assert f"pendientes/{otro_token}/1.eml" in r2.objetos
+
+
+def test_sin_nada_pendiente_no_elimina_nada() -> None:
+    r2 = FakeR2({})
+    assert eliminar_pendientes_revocado(r2, _TOKEN) == 0
+    assert r2.eliminados == []
+
+
+def test_llama_cada_eliminacion_una_vez_por_objeto_eliminado() -> None:
+    r2 = FakeR2(
+        {
+            f"pendientes/{_TOKEN}/1.eml": b"uno",
+            f"pendientes/{_TOKEN}/2.eml": b"dos",
+        }
+    )
+    llamadas = []
+    eliminar_pendientes_revocado(r2, _TOKEN, cada_eliminacion=lambda: llamadas.append(1))
+    assert llamadas == [1, 1]
+
+
+def test_un_error_de_r2_al_eliminar_propaga_y_lo_ya_eliminado_queda_eliminado() -> None:
+    class R2QueFallaEnElSegundo(FakeR2):
+        def eliminar_objeto(self, clave: str) -> None:
+            if len(self.eliminados) == 1:
+                raise R2Error("eliminar", http_status=500)
+            super().eliminar_objeto(clave)
+
+    r2 = R2QueFallaEnElSegundo(
+        {
+            f"pendientes/{_TOKEN}/1.eml": b"uno",
+            f"pendientes/{_TOKEN}/2.eml": b"dos",
+        }
+    )
+    try:
+        eliminar_pendientes_revocado(r2, _TOKEN)
+        raise AssertionError("expected R2Error")
+    except R2Error:
+        pass
+    assert len(r2.eliminados) == 1
+    assert len(r2.objetos) == 1

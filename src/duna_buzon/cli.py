@@ -184,8 +184,13 @@ from duna_buzon.fuentes import FuenteConfig, FuenteInvalidaError
 from duna_buzon.graph import GraphClient, GraphError
 from duna_buzon.limites import LIMITE_ORIGEN
 from duna_buzon.proveedor import construir_proveedor
-from duna_buzon.r2 import R2Client
-from duna_buzon.reenvio import ResultadoPasadaReenvio, ejecutar_pasada_reenvio
+from duna_buzon.r2 import R2Client, R2Error
+from duna_buzon.reenvio import (
+    DIAS_RETENCION_REVOCADO,
+    ResultadoPasadaReenvio,
+    ejecutar_pasada_reenvio,
+    eliminar_pendientes_revocado,
+)
 from duna_buzon.reglas import ReglasInvalidasError, cargar_reglas, parsear_reglas
 from duna_buzon.sincronizar import Contadores, ejecutar_pasada
 
@@ -1430,6 +1435,7 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     finally:
         cliente.cerrar()
 
+    momento = _ahora()
     tokens: dict[str, str] = {}
     presentes: set[str] = set()
     for pullada in fuentes_pulladas:
@@ -1444,6 +1450,14 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
         activa = not (pullada.proveedor == "zoho" and pullada.servidor_cuentas is None)
         if activa:
             tokens[id_fuente] = pullada.access_token
+            if pullada.proveedor == "reenvio":
+                # BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- a reconnect
+                # (this source is back) clears any revocation marker from
+                # before, so a later revoke-again starts its own 30-day
+                # retention fresh rather than resuming a stale countdown.
+                modulo_alerta.limpiar_revocada(
+                    str(modulo_fuentes.directorio_fuente(config.directorio_datos, id_fuente))
+                )
         modulo_fuentes.guardar_fuente(
             config.directorio_datos,
             FuenteConfig(
@@ -1465,12 +1479,20 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
         if existente.origen == "cuenta" and existente.activa and existente.id not in presentes:
             modulo_fuentes.guardar_fuente(config.directorio_datos, dataclasses.replace(existente, activa=False))
             inactivadas += 1
+            if existente.proveedor == "reenvio":
+                # BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- the FIRST pass
+                # that sees this `reenvio` source revoked starts its own
+                # 30-day retention clock, from THIS instant -- never
+                # guessed later from a pass that simply still finds it
+                # revoked (`marcar_revocada`'s own set-once guard).
+                modulo_alerta.marcar_revocada(
+                    str(modulo_fuentes.directorio_fuente(config.directorio_datos, existente.id)), momento
+                )
 
     # BUZON-CUENTA-PULL-VISIBLE-1 -- count-only, never a URL, a sub, an
     # email or a token: the one line that tells a successful pull apart
     # from one that never happened. A failed pull already has its own
     # line above (`cuenta: {exc.motivo}`); this is the success twin.
-    momento = _ahora()
     print(f"cuenta: pull ok fuentes={len(fuentes_pulladas)} inactivadas={inactivadas}")
     _actualizar_cuenta_estado(
         config,
@@ -1483,6 +1505,72 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     )
 
     return tokens
+
+
+def _limpiar_reenvio_revocados(
+    config: Config, cliente_r2: R2Client | None, fuentes: list[FuenteConfig], momento: datetime.datetime
+) -> None:
+    """BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- every INACTIVE `reenvio`
+    source's own `pendientes/<token>/` backlog in R2 is kept, unread, for
+    `reenvio.DIAS_RETENCION_REVOCADO` days after ITS OWN revocation (so a
+    mistaken revocation can still be undone with nothing lost in between),
+    then deleted by the next ordinary pass -- never by this source's own
+    pass, since a revoked source is never iterated by `comando_sincronizar`
+    at all (`fuentes_activas`'s own filter already excludes it).
+
+    `fuentes` is every source this install has, active or not (`cli.py`'s
+    own caller already has the full list in hand, from before it filtered
+    down to `activas`) -- this function does its own filtering, down to
+    `proveedor == "reenvio" and not activa`, so it is never called with
+    the wrong set by construction. `cliente_r2 is None` (R2 not configured
+    at all) is a silent no-op: nothing to clean up if nothing can ever be
+    read.
+
+    A source whose own `alerta.cargar_revocada_desde` is still `None` --
+    revoked before this marker existed, or whose write never happened for
+    any other reason -- records ITS OWN revocation as starting NOW rather
+    than being deleted on the very first pass that notices the marker
+    absent; never a guess about when it actually happened. Never touches
+    a source still `activa` -- the filter above, not a second check.
+
+    Prints one line per object actually deleted (count-only, invariant 2
+    -- never the object's own key) and, only when at least one object was
+    actually deleted this pass (never for a revoked source still within
+    its own retention window, which would print "eliminados=0" on every
+    single pass for no reason), one summary line naming how many objects
+    were deleted across how many revoked sources -- the "count in the
+    summary" this follow-up's own ruling asked for. An `R2Error` on one
+    source's own listing or delete is reported on its own line and never
+    stops this function from checking every OTHER revoked source."""
+    if cliente_r2 is None:
+        return
+    eliminados_total = 0
+    fuentes_revisadas = 0
+    for fuente in fuentes:
+        if fuente.proveedor != "reenvio" or fuente.activa:
+            continue
+        fuentes_revisadas += 1
+        directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+        desde = modulo_alerta.cargar_revocada_desde(directorio)
+        if desde is None:
+            modulo_alerta.marcar_revocada(directorio, momento)
+            continue
+        if momento - desde < datetime.timedelta(days=DIAS_RETENCION_REVOCADO):
+            continue
+        token = fuente.direccion.split("@", 1)[0]
+        try:
+            eliminados_total += eliminar_pendientes_revocado(
+                cliente_r2,
+                token,
+                cada_eliminacion=lambda id_fuente=fuente.id: print(
+                    f"fuente={id_fuente} revocado limpieza eliminado"
+                ),
+            )
+        except R2Error as exc:
+            print(f"fuente={fuente.id} r2 limpieza error={exc}", file=sys.stderr)
+            continue
+    if eliminados_total:
+        print(f"reenvio: limpieza revocados eliminados={eliminados_total} fuentes_revisadas={fuentes_revisadas}")
 
 
 # BUZON-ESTADO-REAL-1 -- the three stop reasons `_agregar_historial` ever
@@ -1800,19 +1888,28 @@ def _comando_sincronizar_pasada(config: Config) -> int:
     _reparar_permisos_si_necesario(config)
     tokens_cuenta = _pull_fuentes_cuenta(config)
 
-    activas = modulo_fuentes.fuentes_activas(config.directorio_datos)
+    todas_las_fuentes = modulo_fuentes.listar_fuentes(config.directorio_datos)
+    activas = [f for f in todas_las_fuentes if f.activa]
     if not activas:
         print("error: no active sources configured", file=sys.stderr)
         return 1
 
     cliente_finanzas = FinanzasClient(config)
-    # BUZON-REENVIO-RECEPTOR-1 -- built ONCE for the whole pass, only when
-    # at least one `reenvio` source is actually active, exactly like
+    # BUZON-REENVIO-RECEPTOR-1 -- built ONCE for the whole pass, when at
+    # least one `reenvio` source is actually active, exactly like
     # `cliente_finanzas` above; `None` when not configured at all, which
     # `_ejecutar_una_fuente_reenvio` turns into that source's own clear,
-    # non-crashing stop reason.
+    # non-crashing stop reason. Also built for a REVOKED `reenvio` source
+    # with no active one at all (BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1),
+    # so its own retention countdown and eventual cleanup never wait on an
+    # active `reenvio` source existing.
     hay_fuente_reenvio = any(f.proveedor == "reenvio" for f in activas)
-    cliente_r2 = _construir_cliente_r2(config) if hay_fuente_reenvio and config.reenvio_r2_configurado else None
+    hay_reenvio_revocado = any(f.proveedor == "reenvio" and not f.activa for f in todas_las_fuentes)
+    cliente_r2 = (
+        _construir_cliente_r2(config)
+        if (hay_fuente_reenvio or hay_reenvio_revocado) and config.reenvio_r2_configurado
+        else None
+    )
     cliente_cuenta_reenvio = (
         _construir_cliente_cuenta(config) if hay_fuente_reenvio and config.cuenta_configurada else None
     )
@@ -1886,6 +1983,7 @@ def _comando_sincronizar_pasada(config: Config) -> int:
                 print(parada, file=sys.stderr)
                 if not (fue_fallo_auth or fue_rechazo_permanente):
                     algun_fallo_no_alertado = True
+        _limpiar_reenvio_revocados(config, cliente_r2, todas_las_fuentes, _ahora())
     finally:
         cliente_finanzas.cerrar()
         if cliente_r2 is not None:
