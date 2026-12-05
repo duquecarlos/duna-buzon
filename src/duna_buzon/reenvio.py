@@ -174,11 +174,35 @@ _CARPETA_DESCARTADOS = "descartados"
 # purpose -- real clock skew between a sender's server and Cloudflare's own
 # is minutes, not days -- so this only ever catches a date that is
 # categorically wrong, never a borderline one. A far-PAST header (no
-# equivalent physical constraint rules it out) and a header whose key does
-# not carry a trusted timestamp at all (`_fecha_desde_clave` returns `None`)
-# are both left exactly as they were before this slice -- named as open
-# follow-ups in this slice's own ledger entry, not guessed at here.
+# equivalent physical constraint rules it out -- see `MARGEN_RELOJ_PASADO`
+# below, added by a later slice once that bound had standing to be set)
+# and a header whose key does not carry a trusted timestamp at all
+# (`_fecha_desde_clave` returns `None`) are both left exactly as they were
+# before this slice -- the far-past case named as an open follow-up in
+# this slice's own ledger entry, not guessed at here; the no-trusted-key
+# case still open today, since no object key ever carries one without a
+# trusted timestamp to bound against in the first place.
 MARGEN_RELOJ_FUTURO = datetime.timedelta(days=1)
+
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AL -- `-U`'s own follow-up #2,
+# ruled on by the orchestrator (not guessed at by this slice alone): a
+# far-PAST `Date` header has no equivalent PHYSICAL constraint the way a
+# far-future one does (`MARGEN_RELOJ_FUTURO`'s own docstring -- a message
+# cannot be received before it is sent), so this bound is a business
+# threshold, not a causality one: this forwarding address exists to carry
+# RECENT financial notices (bank/employer mail Carlos forwards close to
+# when he gets it), so a header placing one more than `MARGEN_RELOJ_PASADO`
+# BEFORE the object's own trusted upload time is never a genuine old
+# forward of THIS kind of mail -- it is the paradigm case this follow-up
+# itself named, a sender's mail-server clock stuck at or near zero (1970),
+# not a borderline real one. Ten years, like `MARGEN_RELOJ_FUTURO`, is
+# generous on purpose: wide enough that no plausible recent financial
+# forward is ever caught by it, narrow enough that an epoch-stuck clock
+# (decades away, not years) always is. Measured against `_fecha_desde_
+# clave`'s own anchor -- never a fixed calendar year, which would only get
+# LESS generous as time passes -- exactly like `MARGEN_RELOJ_FUTURO`
+# already is.
+MARGEN_RELOJ_PASADO = datetime.timedelta(days=365 * 10)
 
 _REMITENTE_CONFIRMACION_GMAIL = "forwarding-noreply@google.com"
 
@@ -526,13 +550,22 @@ def extraer_origen(crudo: bytes, *, clave_objeto: str) -> OrigenExtraido:
 
     adjuntos, cuerpo_texto = _adjuntos_y_cuerpo(base)
     fecha_clave = _fecha_desde_clave(clave_objeto)
-    if fecha is not None and fecha_clave is not None and fecha > fecha_clave + MARGEN_RELOJ_FUTURO:
-        # The sender's own `Date` claims this message was received AFTER
-        # Cloudflare's trusted clock already saw it forwarded and stored --
-        # physically impossible, so the `Date` header is treated exactly
-        # like one that failed to parse (see this module's own
-        # `MARGEN_RELOJ_FUTURO` docstring).
-        fecha = None
+    if fecha is not None and fecha_clave is not None:
+        if fecha > fecha_clave + MARGEN_RELOJ_FUTURO:
+            # The sender's own `Date` claims this message was received AFTER
+            # Cloudflare's trusted clock already saw it forwarded and stored --
+            # physically impossible, so the `Date` header is treated exactly
+            # like one that failed to parse (see this module's own
+            # `MARGEN_RELOJ_FUTURO` docstring).
+            fecha = None
+        elif fecha < fecha_clave - MARGEN_RELOJ_PASADO:
+            # The sender's own `Date` claims this message is implausibly OLD
+            # next to Cloudflare's trusted upload time for the same object --
+            # a business threshold, not a causality one (see this module's
+            # own `MARGEN_RELOJ_PASADO` docstring), but the same marker and
+            # the same fallback as the far-future case above: treated exactly
+            # like a header that failed to parse.
+            fecha = None
     recibido_en = fecha or fecha_clave or datetime.datetime.now(datetime.UTC)
 
     if message_id:
