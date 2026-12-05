@@ -14630,3 +14630,172 @@ defect `-AB` already fixed for Graph and IMAP, and closing it needed no new info
 already read from the code. Zoho's own half of the same follow-up stayed open, deliberately, because closing
 it would have meant inventing a distinction Zoho's own documentation never draws -- exactly the guess this
 dispatch's own spec, and this repository's own standing practice with Zoho, both refuse to make.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AE -- `carpetas_configuradas_sin_coincidencia` also catches an excluded-flag change, not just a rename (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving ... don't let anyone to get caught, and put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named no fresh lens of its own: fourteen
+straight sweeps in this file had each named follow-ups they did not take, so this slice's own job was to
+collect every open follow-up named in a 2026-12-04 entry, verify each against the code, rank them by what a
+person would lose (mail lost or duplicated first, a silent stop second, operator clarity third), and build
+the top one.
+
+### Census -- every open follow-up named in a 2026-12-04 entry, verified against the code
+
+Read `-AD`'s own ranked list (the most current one, carrying every item every earlier 2026-12-04 entry had
+not yet closed) and verified each item still open by reading the file it names, never trusting the sentence:
+
+1. **`BUZON-ZOHO-MENSAJE-AUSENTE-1`** (top-ranked by `-AD`'s own census): confirmed still genuinely open --
+   `zoho.py` was not touched by any later slice, and Zoho's own documented envelope still gives only one
+   generic failure code for a bad id. Not buildable without guessing; unchanged.
+2. **`carpetas_configuradas_sin_coincidencia`'s own EXCLUSION gap** (named by `-AC`'s own follow-up #1,
+   carried forward by `-AD`): confirmed still open by reading `cliente_imap.py` directly --
+   `carpetas_configuradas_sin_coincidencia` (line ~1098) matches a configured entry against `_carpeta_en_
+   lista` alone, never checking `_carpeta_excluida`, even though the SAME cached `(banderas, delimitador,
+   nombre)` tuples `_incluida` already reads for exclusion are sitting right there in `self._ultima_lista_
+   carpetas_cruda`. A folder that keeps its exact configured name but gains an excluded SPECIAL-USE flag
+   (`\Trash`/`\Junk`/etc.) AFTER being legitimately watched still "matches" at this check's own raw-name
+   level, so the `-AC` warning stays silent while `_carpetas_a_examinar` quietly drops the folder from every
+   later pass -- real mail, correctly filed by the account's own owner into a folder this connector was
+   told to watch, stops reaching Finanzas with no operator-visible signal at all. Ranked first under "mail
+   lost or duplicated": this is the narrower continuation of the exact class `-AC` closed for a rename or
+   delete, buildable with the data already in hand, no new network call, no new outward channel.
+3. **Two items on `-AD`'s own carried-forward list are STALE, found while verifying each against the code
+   rather than the sentence (this slice's own mandate):**
+   - `BUZON-ZOHO-GMAIL-429-RETRY-1` -- read `zoho.py` and `gmail.py` directly: both already import and apply
+     `_CODIGOS_REINTENTABLES` (429/500/502/503/504), honour `Retry-After` (`_espera_retry_after`), and count
+     `reintentos_usados` (`zoho.py:349-406`, `gmail.py:395-467`). This was closed by
+     `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J` (`2689660`), whose own title says exactly this ("Gmail and
+     Zoho now retry a 429/5xx in-pass, honouring Retry-After, like Graph already did"). Ten straight sweeps
+     since `-J` (`-K` through `-AD`) copied the item forward as open without re-opening either file.
+   - `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` -- read `adjuntos.py`, `graph.py`, `gmail.py`, `zoho.py`, and
+     `cliente_imap.py` directly: all four providers (`graph.py:911`, `gmail.py:677`, `zoho.py:539`,
+     `cliente_imap.py:1502`) already check `metadato.tamano > LIMITE_TAMANO_ARCHIVO_BYTES` before fetching an
+     attachment's own bytes. This was closed by `BUZON-ADJUNTOS-RAZON-Y-PREFILTRO-1` (`5187aa2`), whose own
+     ledger entry says "Both follow-ups this slice was named for are closed" -- but that entry corrected only
+     its OWN immediate follow-up list, never README.md's older, separately-numbered ranked list several
+     sections above, which kept copying the stale line forward.
+   Both removed from the ranked list below; corrected in README.md in the same commit as this fix, the same
+   precedent `-O`'s own entry set for `BUZON-ADJUNTO-DESCARTADO-RAZON-1`.
+4. Every other item on `-AD`'s own carried-forward list, re-verified unchanged by reading the file each
+   names: `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` (`comando_rebobinar_cursor` in `cli.py` still never calls
+   `modulo_bloqueo.adquirir_bloqueo_pasada`), `duna-deploy-buzon`'s missing manual-pass subcommand, the
+   hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption risk),
+   `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo),
+   a message retried forever with no threshold (`-T`, `alerta.py` still has no such entry), `total_diario.
+   json`'s UTC-midnight label (`-U`, a ruling), a far-past `Date` header trusted without bound (`-U`), a
+   source stuck on the same transient Finanzas failure with no dedicated alert (`-R`, `alerta.py`
+   untouched), `gmail.py`'s listing order unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`), `zoho.py`
+   never setting `es_html` (`-S`), the Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`),
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser` (`-T`),
+   `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only), and every cross-repo follow-up this
+   file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): none touch `cliente_imap.py`'s matching logic or `cli.py`'s
+   warning text, all still exactly as described.
+
+### What this slice built
+
+`cliente_imap.py`'s `ClienteImap.carpetas_configuradas_sin_coincidencia` now requires, for each configured
+entry, that at least one matching raw folder ALSO pass `_carpeta_excluida` as `False` -- reusing the exact
+cached `(banderas, delimitador, nombre)` tuples `self._ultima_lista_carpetas_cruda` already holds from the
+same pass's own `LIST` (no second round trip, no new network call). An entry whose name matches no raw
+folder at all (the `-AC` case) or whose only name match is now excluded (this slice's own case) is reported
+identically, one signal covering both. `cli.py`'s own printed warning widened to describe both causes:
+"no longer match an included folder on the server -- renamed, deleted, or now carrying an excluded flag"
+(replacing the previous "matches no folder on the server anymore", which was literally false for the
+excluded-but-present case).
+
+No wire or schema change: both pieces are local, in-process Python, never persisted to disk and never sent
+to Finanzas. No cross-repo contract change: `finanzas.py`'s, `cuenta.py`'s and `graph.py`'s own
+request/response shapes are byte-for-byte untouched.
+
+### Tests, measured
+
+1 new test in `tests/test_cliente_imap.py`
+(`test_carpetas_configuradas_sin_coincidencia_detecta_la_carpeta_excluida_por_bandera`): two configured
+entries ("Facturas", "Bancos") against a server where "Facturas" exists plainly and "Bancos" exists under
+its EXACT configured name but now carries `("\Trash",)` -- `carpetas_configuradas_sin_coincidencia()`
+returns exactly `("Bancos",)`, proving the raw-name-only check would have stayed silent about this case. 1
+existing assertion in `tests/test_cli.py` updated for the widened warning text (`git diff -- tests/ | grep -c
+"^+def test_"` = 1 new test function; the `test_cli.py` change is a string-literal edit to an existing
+assertion, not a new test).
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1395 tests collected in 4.69s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1371 passed, 24 skipped in 249.03s (0:04:09)
+
+Reconciled against this slice's own base (`main` at `85f613436bf574c1be47518a65d529a7a9471357` =
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD`'s own ledger-entry commit, measured 1394 collected / 1370 passed
+/ 24 skipped): 1395 - 1394 = 1 new collected, 1371 - 1370 = 1 new passed, 24 - 24 = 0 new skipped -- matching
+the 1 new test exactly, 0 new failures, nothing pre-existing broke. Both commands ran in the foreground,
+under 600s, and their results were read directly from the tool's own captured output -- no shell
+redirection, no background polling, no leftover artifact.
+
+### Tree identity
+
+Slice commit `dcb753af0cae619935b5f922b9c1f307f183f637` on
+`feat/buzon-siguiente-seguimiento-2026-12-04-ae`, branched from `main` at
+`85f613436bf574c1be47518a65d529a7a9471357` with no other change (confirmed: `git merge-base main
+feat/buzon-siguiente-seguimiento-2026-12-04-ae` equalled `main`'s own HEAD exactly before the merge). Merged
+`--no-ff` into `main`: merge commit `c2f41f82b7dde84c04fe2c5817f00837493ee859`, tree
+`881b954b4a016aad9fd83f061d43522067eff0c0`, equal to the branch's own tree at the same sha -- confirmed by
+`git diff HEAD feat/buzon-siguiente-seguimiento-2026-12-04-ae --stat` returning nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the one changed method reads an existing
+in-process cache (`self._ultima_lista_carpetas_cruda`), nothing persisted or newly shaped. No cross-repo
+contract or DTO change -- `finanzas.py`'s, `cuenta.py`'s and `graph.py`'s own request/response shapes are
+completely untouched; this slice only widens a local matching predicate and one printed warning's wording.
+No customer-facing bytes -- this repository has no product or UI; Carlos is this system's own administrator
+reading journal output by hand, the same precedent every earlier slice here has used, and the one changed
+line follows the exact same content-free `warning:`/remedy shape `-AC`'s own text already established. All
+three conditions clear, so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged, named by `-AD`): not buildable without a confirmed error code
+   from a live Zoho source or its own docs.
+2. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` / `duna-deploy-buzon`'s missing manual-pass subcommand / the hand-run
+   `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`) / `BUZON-REENVIO-TOKEN-REVOCADO-
+   LIMPIEZA-1` (a ruling) / `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) / a message retried forever
+   with no threshold (`-T`) / `total_diario.json`'s UTC-midnight label (`-U`, a ruling) / a far-past `Date`
+   header trusted without bound (`-U`) / a source stuck on the same transient Finanzas failure with no
+   dedicated alert (`-R`) / `gmail.py`'s listing order unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`)
+   / `zoho.py` never setting `es_html` (`-S`) / the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`) / `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1` / `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822`
+   gap for Zoho / `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic) / a 50 MB body never capped before `html.parser`
+   (`-T`) / `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only): all unchanged, re-verified
+   this slice (see Census above).
+3. **`BUZON-ZOHO-GMAIL-429-RETRY-1` and `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` are CLOSED, not open** -- see
+   Census item 3 above. Both already built; the only remaining action was this entry's own correction to
+   README.md's ranked list, done in this same commit.
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named no fresh lens of its own, pointing instead at the full backlog of follow-ups
+fourteen straight sweeps had each named and not taken. Reading every 2026-12-04 entry's own follow-up
+against the code -- not the sentence -- found that the top-ranked buildable one was the narrower
+continuation of `-AC`'s own closed item: a watched folder that keeps its exact name but is quietly excluded
+by a SPECIAL-USE flag change is the same silent, permanent loss of correctly-filed mail `-AC` already ranked
+first, just one layer narrower. The same census also surfaced two items the ledger had kept listing as open
+for ten-plus sweeps after the code that closed them had already shipped -- corrected here rather than left
+for a fifteenth sweep to repeat.
