@@ -1822,6 +1822,125 @@ def test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitori
     assert resultado_2.contadores.duplicados == 1
 
 
+def test_gmail_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada(
+    tmp_path,
+) -> None:
+    """BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- the Gmail twin of the Zoho
+    end-to-end restart test above, against a real `GmailClient`. Gmail's own
+    listing order was never confirmed either way (`gmail.py`'s own `orden_
+    fecha_ascendente_confirmado = False`), so this proves the SAME guarantee
+    holds for the worst case this cap exists to cover: a page that happens
+    to list the NEWER of two matching messages first. Before `-P`'s own fix,
+    a transient Finanzas failure while processing the OLDER one -- after the
+    newer one was already forwarded and checkpointed -- would leave
+    `cursor.json` pointing past the older message, outside the 10-minute
+    `SOLAPE`; the next pass would never scan back far enough to see it
+    again, silently, forever. Two actual `ejecutar_pasada` calls, the second
+    one's `cursor_inicial` set to exactly what the first one persisted."""
+
+    def b64url(texto: bytes) -> str:
+        return base64.urlsafe_b64encode(texto).decode("ascii").rstrip("=")
+
+    cursor_inicial = datetime.datetime(2026, 3, 1, 9, 0, tzinfo=datetime.UTC)
+    recibido_viejo = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    recibido_nuevo = datetime.datetime(2026, 3, 1, 10, 30, tzinfo=datetime.UTC)
+
+    def mensaje_gmail_json(id_: str, fecha: datetime.datetime) -> dict:
+        headers = [
+            {"name": "From", "value": "notificaciones@banco-ejemplo.com"},
+            {"name": "Subject", "value": "factura"},
+            {"name": "Message-ID", "value": f"<{id_}@mail.example>"},
+        ]
+        return {
+            "id": id_,
+            "internalDate": str(int(fecha.timestamp() * 1000)),
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": headers,
+                "body": {"size": 6, "data": b64url(b"cuerpo")},
+            },
+        }
+
+    def transporte_gmail(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me/messages/m-nuevo"):
+            return httpx.Response(200, json=mensaje_gmail_json("m-nuevo", recibido_nuevo))
+        if request.url.path.endswith("/users/me/messages/m-viejo"):
+            return httpx.Response(200, json=mensaje_gmail_json("m-viejo", recibido_viejo))
+        if request.url.path.endswith("/users/me/messages"):
+            # Worst case this cap exists for: the NEWER message listed
+            # FIRST, the older one behind it -- never confirmed impossible
+            # for Gmail's own `/users/me/messages` search.
+            return httpx.Response(200, json={"messages": [{"id": "m-nuevo"}, {"id": "m-viejo"}]})
+        raise AssertionError(f"unexpected Gmail path {request.url.path}")
+
+    # A real Finanzas is idempotent on `id_externo` -- stands in for its own
+    # store here, shared across BOTH simulated passes below, keyed on
+    # `recibido_en` read back off the SAME multipart body, exactly like the
+    # Zoho test above. `m-viejo`'s own entry 503s for `_INTENTOS_FINANZAS`
+    # calls in a row -- exhausting `finanzas.py`'s own in-pass retry budget
+    # -- then succeeds on every call after that, including the SAME entry
+    # retried on restart.
+    almacenados: set[str] = set()
+    fallos_viejo = {"n": 0}
+    _INTENTOS_FINANZAS = 3  # 1 + `finanzas._REINTENTOS_MAXIMOS` (2)
+
+    def finanzas_real_simulada(request: httpx.Request) -> httpx.Response:
+        meta = _meta_json_desde_multipart(request.read())
+        clave = meta["recibido_en"]
+        if clave == recibido_viejo.isoformat() and fallos_viejo["n"] < _INTENTOS_FINANZAS:
+            fallos_viejo["n"] += 1
+            return httpx.Response(503, text="no file store")
+        ya_estaba = clave in almacenados
+        almacenados.add(clave)
+        codigo = 200 if ya_estaba else 201
+        return httpx.Response(codigo, json={"id": "e", "duplicada": ya_estaba, "adjuntos_omitidos": 0})
+
+    cliente_gmail_1 = GmailClient("token-falso", transport=httpx.MockTransport(transporte_gmail))
+    cliente_finanzas_1 = _cliente_finanzas(tmp_path, finanzas_real_simulada)
+    puntos_de_control: list[datetime.datetime] = []
+
+    resultado_1 = ejecutar_pasada(
+        proveedor=cliente_gmail_1,
+        cliente_finanzas=cliente_finanzas_1,
+        reglas=_reglas(),
+        cursor_inicial=cursor_inicial,
+        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+    )
+    cliente_gmail_1.cerrar()
+
+    assert resultado_1.detenida_por_error_transitorio
+    assert resultado_1.contadores.reenviados == 1
+    # The fix: the only live checkpoint this pass took (for `m-nuevo`,
+    # forwarded BEFORE the transient failure on `m-viejo`) stays frozen at
+    # `cursor_inicial` -- never a later date that would have pushed the
+    # next pass's own overlap window past `m-viejo` for good.
+    assert puntos_de_control == [cursor_inicial]
+
+    # Restart: a second, real pass from exactly what the first one
+    # persisted, against a fresh `GmailClient` (so its own per-message cache
+    # starts empty, like a real new process) and the same Finanzas
+    # simulator -- `m-viejo` no longer 503s, and `m-nuevo` is already in
+    # `almacenados` from pass 1.
+    cliente_gmail_2 = GmailClient("token-falso", transport=httpx.MockTransport(transporte_gmail))
+    cliente_finanzas_2 = _cliente_finanzas(tmp_path, finanzas_real_simulada)
+
+    resultado_2 = ejecutar_pasada(
+        proveedor=cliente_gmail_2,
+        cliente_finanzas=cliente_finanzas_2,
+        reglas=_reglas(),
+        cursor_inicial=puntos_de_control[-1],
+    )
+    cliente_gmail_2.cerrar()
+
+    # `m-viejo` is reachable and genuinely forwarded; `m-nuevo` is
+    # re-scanned by the same overlap mechanism that always re-scans a
+    # pass's own start boundary, and Finanzas' own idempotency on
+    # `id_externo` reports it as `duplicated`, never a second real forward
+    # -- no message forwarded twice, none forwarded never.
+    assert resultado_2.contadores.reenviados == 1
+    assert resultado_2.contadores.duplicados == 1
+
+
 def test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_de_finanzas(
     tmp_path,
 ) -> None:
