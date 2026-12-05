@@ -1993,6 +1993,18 @@ def comando_rebobinar_cursor(
     date in the future, and a date more than `LIMITE_REBOBINAR_DIAS` days
     before now.
 
+    `--aplicar` takes `bloqueo.py`'s own pass lock before writing
+    (BUZON-REBOBINAR-CURSOR-BLOQUEO-1): without it, a rewind that lands
+    while a `sincronizar` pass is mid-flight on the SAME source races that
+    pass's own read-modify-write of `cursor.json`/`cursor_proveedor.json`,
+    and whichever of the two finishes last silently overwrites the
+    other's -- mail then gets skipped (the pass's own advance lost under
+    the rewind) or re-read and re-counted (the rewind lost under the
+    pass's own advance). Refused with the same one-line, content-free
+    `error:` `sincronizar` itself prints when the lock is already held,
+    and the same non-zero exit; never blocks waiting for it to clear. The
+    dry-run path never touches the lock, since it writes nothing.
+
     Re-forwarding mail already sent is NOT this command's own job to
     prevent: the next pass's own duplicate guard
     (`sincronizar.ejecutar_pasada`, via Finanzas' 200-vs-201 response on
@@ -2045,7 +2057,15 @@ def comando_rebobinar_cursor(
         print(f"fuente={fuente.id} dry-run: nothing written (pass --aplicar to write)")
         return 0
 
-    modulo_cursor.guardar_cursor_atomico(directorio, nueva)
-    modulo_cursor.borrar_cursor_proveedor(directorio)
+    try:
+        modulo_bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    except modulo_bloqueo.BloqueoActivoError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        modulo_cursor.guardar_cursor_atomico(directorio, nueva)
+        modulo_cursor.borrar_cursor_proveedor(directorio)
+    finally:
+        modulo_bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
     print(f"fuente={fuente.id} cursor rebobinado")
     return 0

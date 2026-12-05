@@ -3974,6 +3974,72 @@ def test_rebobinar_cursor_aplicar_sin_cursor_proveedor_no_falla(
     assert cli.comando_rebobinar_cursor(config, "hotmail-carlos", "2026-11-01", aplicar=True) == 0
 
 
+def test_rebobinar_cursor_aplicar_con_pase_vivo_ya_corriendo_no_escribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-REBOBINAR-CURSOR-BLOQUEO-1 -- a rewind that lands while a
+    `sincronizar` pass (the timer's own, or another manual run) still
+    holds the pass lock must be refused, never race that pass's own
+    cursor read-modify-write. `bloqueo.py` is exercised for real here,
+    not monkeypatched, and the held lock's own pid is THIS test
+    process's -- genuinely alive -- so the cursor is never touched."""
+    from duna_buzon import bloqueo, cursor as modulo_cursor
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path, id="hotmail-carlos", proveedor="microsoft")
+    _pinned_now(tmp_path, monkeypatch)
+    cursor_previo = datetime.datetime(2026, 10, 1, tzinfo=datetime.UTC)
+    modulo_cursor.guardar_cursor(str(directorio), cursor_previo)
+
+    bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    try:
+        assert cli.comando_rebobinar_cursor(config, "hotmail-carlos", "2026-11-01", aplicar=True) == 1
+        salida = capsys.readouterr()
+        assert "another sincronizar pass is already running" in salida.err
+        assert str(os.getpid()) in salida.err
+    finally:
+        bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
+
+    recargado = modulo_cursor.cargar_cursor(
+        str(directorio), valor_inicial=datetime.datetime(2000, 1, 1, tzinfo=datetime.UTC)
+    )
+    assert recargado == cursor_previo
+
+
+def test_rebobinar_cursor_aplicar_libera_el_bloqueo_al_terminar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from duna_buzon import bloqueo
+
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path, id="hotmail-carlos", proveedor="microsoft")
+    _pinned_now(tmp_path, monkeypatch)
+
+    assert cli.comando_rebobinar_cursor(config, "hotmail-carlos", "2026-11-01", aplicar=True) == 0
+    assert not (tmp_path / bloqueo.NOMBRE_ARCHIVO).exists()
+    # A following sincronizar pass is never blocked by the rewind's own,
+    # already-released lock.
+    assert not (tmp_path / bloqueo.NOMBRE_ARCHIVO).is_file()
+
+
+def test_rebobinar_cursor_dry_run_con_pase_vivo_ya_corriendo_no_se_bloquea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry-run path writes nothing, so it never needs the pass lock --
+    it must still succeed while a `sincronizar` pass is running."""
+    from duna_buzon import bloqueo
+
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path, id="hotmail-carlos", proveedor="microsoft")
+    _pinned_now(tmp_path, monkeypatch)
+
+    bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    try:
+        assert cli.comando_rebobinar_cursor(config, "hotmail-carlos", "2026-11-01", aplicar=False) == 0
+    finally:
+        bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
+
+
 def test_rebobinar_cursor_fecha_sin_zona_se_asume_utc(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
