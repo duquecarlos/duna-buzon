@@ -971,6 +971,88 @@ def test_rebobinar_cursor_aplicar_se_traduce_a_la_bandera_python() -> None:
 
 
 # ---------------------------------------------------------------------------
+# `pasada [--aplicar]` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK) -- runs
+# ONE sincronizar pass by hand, through the same unit and lock the timer
+# itself uses, so an operator can check a fix without waiting for the next
+# *:0/10 slot.
+# ---------------------------------------------------------------------------
+
+
+def test_pasada_es_subcommando_reconocido() -> None:
+    contenido = _contenido()
+    assert "pasada)" in contenido
+    assert "cmd_pasada" in contenido
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        ("pasada", "--aplicar", "algo-mas"),
+        ("pasada", "--algo"),
+        ("pasada", "--aplicar", "--aplicar"),
+    ],
+)
+def test_pasada_formas_invalidas_se_rechazan_con_uso(argumentos: tuple[str, ...]) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 2
+    assert "usage" in resultado.stderr.lower()
+
+
+@pytest.mark.parametrize("argumentos", [("pasada",), ("pasada", "--aplicar")])
+def test_pasada_forma_valida_pasa_el_chequeo_de_forma_y_solo_falla_por_euid(
+    argumentos: tuple[str, ...],
+) -> None:
+    resultado = _run(*argumentos)
+    assert resultado.returncode == 1
+    assert "root" in resultado.stderr.lower()
+    assert "usage" not in resultado.stderr.lower()
+
+
+def test_pasada_sin_aplicar_es_preview_por_defecto() -> None:
+    # Same "no flag means preview" convention `rebobinar-cursor`/`reglas`/
+    # `env-set` already use -- never acts just because no flag was given.
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_pasada() {") : contenido.index("cmd_entrar() {")]
+    indice_check = bloque.index('if [[ "$aplicar" != "1" ]]')
+    indice_return = bloque.index("return 0", indice_check)
+    bloque_preview = bloque[indice_check : indice_return + len("return 0")]
+    for numero, linea in enumerate(bloque_preview.splitlines()[1:-1], start=1):
+        despojada = linea.strip()
+        if not despojada:
+            continue
+        assert despojada.startswith("echo "), (
+            f"line {numero} of the preview branch is not an echo: {despojada!r}"
+        )
+    indice_real = bloque.index('systemctl start --wait "$SERVICIO"', indice_return)
+    assert indice_return < indice_real
+
+
+def test_pasada_aplicar_corre_a_traves_de_la_misma_unidad_que_el_timer() -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK -- `pasada --aplicar` must
+    # go through the installed UNIT (`$SERVICIO`, the exact same one
+    # duna-buzon.timer's own `Unit=` starts), never a separate systemd-run
+    # invocation with its own copy of --property= flags: that is what keeps
+    # it from ever drifting from what the timer actually runs, and what
+    # gives it systemd's own single-instance-at-a-time guarantee on top of
+    # `bloqueo.py`'s own pass lock inside `comando_sincronizar` (the unit's
+    # own ExecStart).
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_pasada() {") : contenido.index("# For Carlos, at his own terminal")]
+    assert 'systemctl start --wait "$SERVICIO"' in bloque
+    assert "systemd-run" not in bloque
+    assert "--property" not in bloque
+
+
+def test_pasada_aplicar_propaga_el_codigo_de_salida_de_systemctl() -> None:
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_pasada() {") : contenido.index("cmd_entrar() {")]
+    indice_llamada = bloque.index('systemctl start --wait "$SERVICIO" || salida=$?')
+    indice_check = bloque.index('if [[ "$salida" -ne 0 ]]', indice_llamada)
+    indice_exit = bloque.index('exit "$salida"', indice_check)
+    assert indice_llamada < indice_check < indice_exit
+
+
+# ---------------------------------------------------------------------------
 # BUZON-DEPLOY-REVIERTE-SOLO-1 -- automatic rollback on a failed health check
 # at the end of `deploy`. Buzón is a timer job, not a server: "health" is
 # the one pass `python -m duna_buzon estado` runs, shared by `status` and
@@ -1598,6 +1680,7 @@ def test_ayuda_de_nivel_superior_no_actua(bandera: str) -> None:
         "fijar-carpetas",
         "registros",
         "rebobinar-cursor",
+        "pasada",
         "reglas-ver",
         "reglas",
         "env-tiene",
@@ -1668,6 +1751,7 @@ def test_texto_de_ayuda_marca_solo_lectura_y_cambia_algo() -> None:
         "fijar-carpetas <id> <carpeta>",
         "fijar-carpetas <id> --todas",
         "rebobinar-cursor <id>",
+        "pasada [--aplicar]",
         "reglas <fuente>",
         "env-set <clave>",
     ):

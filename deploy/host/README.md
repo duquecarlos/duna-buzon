@@ -104,6 +104,7 @@ sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> <carpeta>... [--dr
 sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> --todas [--dry-run]
 sudo -n /usr/local/sbin/duna-deploy-buzon registros <unidad> [n]
 sudo -n /usr/local/sbin/duna-deploy-buzon rebobinar-cursor <id> <fecha ISO> [--aplicar]
+sudo -n /usr/local/sbin/duna-deploy-buzon pasada [--aplicar]
 sudo -n /usr/local/sbin/duna-deploy-buzon reglas-ver <fuente>
 sudo -n /usr/local/sbin/duna-deploy-buzon reglas <fuente> [--aplicar]
 sudo -n /usr/local/sbin/duna-deploy-buzon env-tiene <clave>
@@ -153,7 +154,9 @@ is about to restore first; `--dry-run` prints that same line and changes nothing
 "Choosing and setting `carpetas`" below. `registros <unidad> [n]` is read-only: see "Reading a unit's
 own log (`registros`)" below. `rebobinar-cursor <id> <fecha> [--aplicar]` rewinds one source's own
 cursor to re-read from an earlier date -- dry-run by default: see "Re-reading a source from an earlier
-date (`rebobinar-cursor`)" below. `reglas-ver <fuente>` and `reglas <fuente> [--aplicar]` are
+date (`rebobinar-cursor`)" below. `pasada [--aplicar]` runs ONE sincronizar pass by hand right now --
+dry-run by default: see "Running one pass by hand (`pasada`)" below. `reglas-ver <fuente>` and `reglas
+<fuente> [--aplicar]` are
 `BUZON-REGLAS-ENTRADA-1`'s operator tooling over an existing source's `reglas.json` -- see "Setting a
 source's own rules (`reglas`)" below. `env-tiene <clave>` and `env-set <clave> <valor> [--aplicar]` are
 the same slice's tooling over `/srv/duna/env/buzon.env` -- see "Setting a non-secret env variable
@@ -361,8 +364,31 @@ next pass; a safe no-op for Microsoft and Gmail sources, which never read that f
 source, a date that is not valid ISO 8601, a date in the future, and a date more than 90 days back.
 Re-forwarding mail already sent is NOT this command's own job to prevent: the next pass's duplicate
 guard (Finanzas answers a re-seen message with `200`, not `201`, on `id_externo`) counts it as
-`duplicados`, never `reenviados`. Takes effect on the next scheduled pass, or run one by hand with
-`systemd-run` as in `status`'s own health check.
+`duplicados`, never `reenviados`. Takes effect on the next scheduled pass, or run one by hand now with
+`pasada --aplicar` (see "Running one pass by hand (`pasada`)" below).
+
+## Running one pass by hand (`pasada`)
+
+As of `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK`, there is an operator verb to run ONE `sincronizar`
+pass right now, to check a fix (a new `reglas.json`, a rewound cursor, a reconnected source) without
+waiting for `duna-buzon.timer`'s own next `*:0/10` slot:
+
+```
+sudo -n /usr/local/sbin/duna-deploy-buzon pasada [--aplicar]
+```
+
+DRY-RUN BY DEFAULT: prints the one command it would run, runs nothing. `--aplicar` runs `systemctl
+start --wait duna-buzon.service` -- the EXACT SAME unit `duna-buzon.timer` itself starts, never a
+separate one-off `systemd-run` invocation the way every other verb above builds for a single python
+call. Going through the installed unit means this call inherits every sandbox directive, both
+`EnvironmentFile` entries, and `ReadWritePaths=` straight from `deploy/systemd/duna-buzon.service`
+itself, so it can never drift from what the timer actually runs. It also inherits BOTH locks a
+concurrent pass already has to clear: systemd's own "a `Type=oneshot` unit already active is not
+started a second time" rule at the unit level, unchanged since before
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`, and that same slice's own `bloqueo.py` pass lock inside
+`comando_sincronizar` itself, since that unit's `ExecStart` is exactly `python -m duna_buzon
+sincronizar` -- the same entry point the timer calls. `--wait` blocks until the pass finishes and this
+command's own exit code reflects whether it succeeded.
 
 ## Setting a source's own rules (`reglas`)
 
@@ -390,8 +416,9 @@ new file's sha256, and the backup's name, never the rules' own content. Example:
 sudo -n /usr/local/sbin/duna-deploy-buzon reglas duna-zoho --aplicar < reglas.json
 ```
 
-Takes effect on the next scheduled pass, or run one by hand with `systemd-run` as in `status`'s own
-health check. Both subcommands refuse an unknown source, and `reglas` also refuses invalid JSON (with
+Takes effect on the next scheduled pass, or run one by hand now with `pasada --aplicar` (see "Running
+one pass by hand (`pasada`)" above). Both subcommands refuse an unknown source, and `reglas` also
+refuses invalid JSON (with
 the loader's own error) and stdin over the 64 KiB cap -- before writing anything.
 
 ## Setting a non-secret env variable (`env-set`)

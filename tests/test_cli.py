@@ -725,6 +725,55 @@ def test_entrar_sobre_fuente_imap_con_carpetas_y_chequeo_posterior_roto_sigue_ex
     assert capsys.readouterr().err == ""
 
 
+def test_entrar_con_pase_vivo_ya_corriendo_no_escribe_la_credencial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK -- `entrar` must be refused,
+    the same clean, non-blocking way `comando_sincronizar` already refuses
+    itself, while a `sincronizar` pass (the timer's own, or another manual
+    run) still holds the pass lock: a concurrent device-code sign-in and that
+    pass's own silent token refresh for the SAME Microsoft source both read
+    then write the SAME `credencial.bin`, and whichever write lands last
+    silently discards the other's. `bloqueo.py` is exercised for real here,
+    not monkeypatched, and the held lock's own pid is THIS test process's --
+    genuinely alive -- so `auth.entrar` must never even be called."""
+    from duna_buzon import bloqueo
+
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path)
+
+    llamado_con: list[tuple[Config, str]] = []
+
+    def _entrar_no_debe_llamarse(cfg: Config, directorio_fuente: str) -> None:
+        llamado_con.append((cfg, directorio_fuente))
+
+    monkeypatch.setattr(auth, "entrar", _entrar_no_debe_llamarse)
+
+    bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    try:
+        assert cli.comando_entrar(config, None) == 1
+        salida = capsys.readouterr()
+        assert "another sincronizar pass is already running" in salida.err
+        assert str(os.getpid()) in salida.err
+    finally:
+        bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
+
+    assert llamado_con == []
+
+
+def test_entrar_libera_el_bloqueo_al_terminar_asi_sincronizar_corre_despues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from duna_buzon import bloqueo
+
+    config = _config(tmp_path)
+    _escribir_fuente(tmp_path)
+    monkeypatch.setattr(auth, "entrar", lambda cfg, directorio_fuente: None)
+
+    assert cli.comando_entrar(config, None) == 0
+    assert not (tmp_path / bloqueo.NOMBRE_ARCHIVO).exists()
+
+
 def test_sincronizar_sin_fuentes_activas_es_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
