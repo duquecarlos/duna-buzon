@@ -15688,3 +15688,99 @@ open follow-up `-AI`'s own section carried, first named by `-R` itself and carri
 later sweeps. Surfaced with a per-source delta over the shared client's own running total, field for field
 the same "only when nonzero" convention every sibling counter in `linea_resumen`/`historial.jsonl` already
 follows -- never a new counter shape, a new file, or a change to what reaches Finanzas.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK -- `entrar` takes the pass lock; `duna-deploy-buzon` gets a manual `pasada` (2026-12-04)
+
+### Why
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named two items TAKE FIRST, both filed by sweep `-AJ` as ruling-only in its own
+"Open follow-ups" item 5 (`DECISIONS.md:15675-15676`): the hand-run `entrar` vs scheduled `sincronizar`
+race on `credencial.bin`, and `duna-deploy-buzon`'s missing manual-pass subcommand. The spec itself
+said neither needed a ruling -- both were the orchestrator's to decide -- and this slice agreed: the
+race is real and the fix follows an existing pattern exactly (`BUZON-REBOBINAR-CURSOR-BLOQUEO-1`'s own
+lock, applied to a second command), and the manual pass is a thin wrapper around an already-installed
+systemd unit, not a new outward channel.
+
+A previous worker on this exact slice was killed mid-run when its orchestrating session ended; both
+items were already implemented and committed to this slice's branch, uncommitted at the working tree.
+This slice read that work in full before trusting it, verified it against the code (not the diff's own
+claims), ran the complete gate itself rather than trusting a prior run, and only then committed and
+merged it.
+
+### What was verified, then kept
+
+(1) `credencial.bin` race: `comando_entrar` (`cli.py`) now wraps its whole body in
+`bloqueo.adquirir_bloqueo_pasada`/`liberar_bloqueo_pasada` -- the exact same pass-level lock
+`comando_sincronizar` and `comando_rebobinar_cursor --aplicar` (`BUZON-REBOBINAR-CURSOR-BLOQUEO-1`)
+already take -- refusing with `BloqueoActivoError`'s own one-line, content-free message and exit `1`
+when a live pass already holds it, never a wait. Confirmed real against the code: a Microsoft source's
+`credencial.bin` is read-modify-written by both `auth.entrar` (a fresh device-code sign-in) and
+`auth.obtener_token` (the silent refresh `_ejecutar_una_fuente` already calls once per pass for that
+source) through the same crash-safe-but-not-writer-ordered `cripto.escribir_archivo_sensible` path
+`bloqueo.py`'s own docstring (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`) already names for the
+cursor/historial/estado files -- whichever write lands last silently discards the other's. Proved with
+two tests in `tests/test_cli.py`: `test_entrar_con_pase_vivo_ya_corriendo_no_escribe_la_credencial`
+holds the lock for real (not monkeypatched, a genuinely live pid) and asserts `auth.entrar` is never
+called; `test_entrar_libera_el_bloqueo_al_terminar_asi_sincronizar_corre_despues` confirms the lock file
+is gone once `entrar` returns, so a pass started right after is never blocked by it.
+
+(2) Manual pass: `duna-deploy-buzon` gains `pasada [--aplicar]`, dry-run by default (prints the one
+`systemctl start --wait duna-buzon.service` command it would run), following the same no-flag-means-
+preview convention `rebobinar-cursor`/`reglas`/`env-set` already use. `--aplicar` runs through
+`$SERVICIO` -- the exact same installed unit `duna-buzon.timer` itself starts -- never a separate
+`systemd-run` invocation the way every other `cmd_*` above builds its own `--property=` flags: going
+through the installed unit means this call inherits every sandbox directive and both `EnvironmentFile`
+entries straight from `deploy/systemd/duna-buzon.service`, so it can never drift from what the timer
+runs, and inherits both locks a concurrent pass already has to clear -- systemd's own single-instance
+rule at the unit level, and `bloqueo.py`'s own pass lock inside `comando_sincronizar` (the unit's own
+`ExecStart`). `--wait` blocks until the pass finishes and the exit code reflects whether it succeeded.
+Proved with the entry script's own test suite: recognised as a subcommand, invalid forms rejected with
+`usage`, valid forms reach the real `root`-only check, the preview branch is `echo`-only, `--aplicar`
+goes through `$SERVICIO` with no `systemd-run`/`--property` anywhere in that block, and the exit code
+propagates from `systemctl`.
+
+Per the build instructions' own fallback rule, a database schema, a cross-repo wire change or a new
+outward channel were all considered for both items and none is needed: `NONE NEW THIS ROUND` applies.
+
+### Gate
+
+`uv run pytest` (via `.venv/Scripts/python.exe -m pytest -q`), run once on the final merged tree:
+1432 passed, 24 skipped, 436.76s. Re-run on the pre-merge branch tree first (287.62s, same counts) to
+confirm the inherited work before trusting it; the merge changed nothing the second run would need to
+catch, and both runs agree.
+
+### Open follow-ups, ranked
+
+Both items sweep `-AJ` filed in its own item 5 that this slice could take are now closed. Everything
+else in `-AJ`'s own ranked list (`DECISIONS.md:15663-15681`) is unchanged and still open, in the same
+order, re-ranked here by what a person loses (mail lost/duplicated, then a silent stop, then operator
+clarity) rather than by discovery order:
+
+1. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`): the
+   highest remaining mail-loss risk, needing a real account this repository has no access to.
+2. A far-past `Date` header trusted without bound (named in `-U`'s own follow-up): `-U` clamped a
+   far-FUTURE header; a message claiming a date far in the past still reaches Finanzas verbatim. A
+   ruling (what bound, and whether it is even wrong) before it is this repository's to build.
+3. `BUZON-ZOHO-MENSAJE-AUSENTE-1`: not buildable without a confirmed error code from a live Zoho source
+   or its own docs -- a silent-stop risk, blocked on access, not on a decision.
+4. Per-message (rather than per-source) isolation tracking: would need a new field on each of the four
+   providers' own listing calls, a second, separate change.
+5. `total_diario.json`'s UTC-midnight label (`-U`, a ruling), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`
+   (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) -- each needs a decision or a wire
+   change outside this repository's own `touches:`, not a build.
+6. Operator-clarity and cosmetic items, unchanged: the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `zoho.py` never setting `MensajeCompleto.es_html`,
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+   `BUZON-IMAP-FILENAME-RFC2231-1`, `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`.
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Both items this slice closed were already implemented by a worker whose session ended mid-run; this
+slice's own contribution was reading that work in full, verifying each claim against the code rather
+than the diff's own comments, running the complete gate itself on both the inherited branch tree and
+the final merged tree, and landing it. No line of the implementation was rewritten.
