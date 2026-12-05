@@ -5297,7 +5297,7 @@ def test_sincronizar_avisa_cuando_una_carpeta_configurada_deja_de_coincidir(
     salida = capsys.readouterr().err
     assert "fuente=hotmail-carlos" in salida
     assert "carpetas=['Bancos']" in salida
-    assert "matches no folder on the server anymore" in salida
+    assert "no longer match an included folder on the server" in salida
     assert "fijar-carpetas hotmail-carlos" in salida
 
 

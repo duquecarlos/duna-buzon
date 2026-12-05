@@ -1499,6 +1499,24 @@ def test_carpetas_configuradas_sin_coincidencia_detecta_la_carpeta_renombrada() 
     assert faltantes == ("Bancos",)
 
 
+def test_carpetas_configuradas_sin_coincidencia_detecta_la_carpeta_excluida_por_bandera() -> None:
+    # The narrower gap `-AC`'s own follow-up #1 named: "Bancos" keeps its
+    # EXACT name on the server's own `LIST`, so a name-only check would stay
+    # quiet, but it now also carries an excluded SPECIAL-USE flag
+    # (`\\Trash`) -- `_incluida` would reject it, so this must be reported
+    # exactly like a renamed-away folder, not silently swallowed.
+    facturas = _CarpetaFalsa(nombre="Facturas", mensajes={1: _mensaje_simple(1, asunto="debe aparecer")})
+    bancos_excluida = _CarpetaFalsa(nombre="Bancos", banderas=("\\Trash",), mensajes={})
+    with _ServidorImapFalso(carpetas=[facturas, bancos_excluida]) as servidor:
+        cliente = _cliente(servidor, carpetas=["Facturas", "Bancos"])
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        faltantes = cliente.carpetas_configuradas_sin_coincidencia()
+        cliente.cerrar()
+
+    assert {m.asunto for m in resultado} == {"debe aparecer"}
+    assert faltantes == ("Bancos",)
+
+
 def test_carpetas_configuradas_sin_coincidencia_se_recupera_si_la_carpeta_vuelve() -> None:
     # The signal is read fresh from the LAST pass's own `LIST`, never
     # sticky: once the folder is back (or `fijar-carpetas` corrects the

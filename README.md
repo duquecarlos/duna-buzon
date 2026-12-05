@@ -2015,6 +2015,59 @@ reports `detenida_por_error_transitorio`.
 3. Every other follow-up listed above (items 3-6 under `-AB`'s own section): unchanged by this slice --
    none touch `gmail.py`'s `_exigir_ok`/`obtener_adjunto_crudo`/`obtener_mensaje_completo`.
 
+### `carpetas_configuradas_sin_coincidencia` now catches an EXCLUSION change too, not just a rename (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AE, 2026-12-04)
+
+Closes item 2 above, named by `-AC`: the per-entry check `-AC` built matched a configured entry against the
+server's raw folder NAMES only, so a folder that keeps its exact name but gains an excluded SPECIAL-USE flag
+(`\Trash`/`\Junk`/etc.) after being legitimately watched still "matched" at the `LIST` level even though
+`_incluida` would now reject it -- the warning stayed quiet while `_carpetas_a_examinar` silently dropped the
+folder from every later pass. `carpetas_configuradas_sin_coincidencia` now reuses the SAME cached flags
+`_incluida` already reads (`_carpeta_excluida`, no second `LIST` call) alongside the existing name match, so an
+entry is reported whenever NO raw folder both matches its name AND is actually included -- one signal covering
+both the original rename/delete case and this narrower exclusion-flag case. `cli.py`'s own warning text widened
+to match ("no longer match an included folder on the server -- renamed, deleted, or now carrying an excluded
+flag", replacing the previous wording, which was literally false for this case: the folder's name is still
+right there in the `LIST`).
+
+Proven by 1 new test in `tests/test_cliente_imap.py` (two configured entries: one name-match-fails as before,
+the other -- "Bancos" -- keeps its exact name but now carries `("\Trash",)`; `carpetas_configuradas_sin_
+coincidencia()` still returns it) and the existing `test_cli.py` assertion updated for the widened wording.
+
+**Correction to this file's own ranked list, found while re-verifying every 2026-12-04 follow-up against the
+code rather than the sentence (this slice's own mandate).** `BUZON-ZOHO-GMAIL-429-RETRY-1` and
+`BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (item 5 several sections above, carried forward unchanged through `-AB`,
+`-AC` and `-AD`) are BOTH already closed: `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-J` (`2689660`) gave Gmail and
+Zoho the identical in-pass 429/5xx retry Graph already had (confirmed: `zoho.py` and `gmail.py` both apply
+`_CODIGOS_REINTENTABLES`, honour `Retry-After`, and count `reintentos_usados`), and
+`BUZON-ADJUNTOS-RAZON-Y-PREFILTRO-1` (`5187aa2`) made every one of the four providers (`graph.py:911`,
+`gmail.py:677`, `zoho.py:539`, `cliente_imap.py:1502`) check `metadato.tamano > LIMITE_TAMANO_ARCHIVO_BYTES`
+before fetching an attachment's own bytes. Neither slice's own ledger entry corrected this file's ranked list
+when it closed its own item, and several straight sweeps since copied the stale line forward without
+re-opening either file to check. Removed from the ranked list below.
+
+#### Open follow-ups, ranked
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged, item 1 under `-AD`'s own section): not buildable without a
+   confirmed error code from a live Zoho source or its own docs.
+2. Every other follow-up `-AD`'s own section carried forward (its own item 3), minus the two closed above,
+   re-verified unchanged by this slice's own diff (none touch `cliente_imap.py`'s matching logic or `cli.py`'s
+   warning text): `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` (re-verified: `comando_rebobinar_cursor` still never calls
+   `modulo_bloqueo.adquirir_bloqueo_pasada`), `duna-deploy-buzon`'s missing manual-pass subcommand, the hand-run
+   `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption risk),
+   `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), a
+   message retried forever with no threshold (`-T`, re-verified: `alerta.py` still has no such entry),
+   `total_diario.json`'s UTC-midnight label (`-U`, a ruling), a far-past `Date` header trusted without bound
+   (`-U`), a source stuck on the same transient Finanzas failure with no dedicated alert (`-R`, re-verified:
+   `alerta.py` untouched), `gmail.py`'s listing order unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`),
+   `zoho.py` never setting `es_html` (`-S`), the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap
+   for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser` (`-T`),
+   `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only).
+3. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
 ## Gate
 
 ```
