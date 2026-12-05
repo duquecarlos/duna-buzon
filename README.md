@@ -1836,28 +1836,99 @@ acquire, a dead or corrupt holder being reclaimed, the reclaim-race case, and th
 lock is released once a pass finishes, so a second, sequential pass is never blocked by it; and a stale
 lock (a dead pid) is reclaimed, letting the pass run exactly as if no lock had ever existed.
 
+### A message moved, archived or deleted mid-pass no longer stops the whole source (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB, 2026-12-04)
+
+Named by this dispatch's own fresh lens: the account's own owner reads, moves, archives, deletes or
+relabels a message in the SAME mailbox a scheduled pass is reading right now (Outlook rules, Gmail
+filters, a phone client marking something read, a folder renamed). Censused against the code, per
+source kind, not guessed:
+
+- **An already-read or relabelled message is still forwarded exactly once** -- already safe, confirmed
+  unchanged: IMAP opens every folder with `EXAMINE` and fetches every part with `BODY.PEEK[...]`, never
+  `BODY[...]`, so nothing this connector reads is ever marked `\Seen`; `listar_mensajes` never filters on
+  read status at all (`UID SEARCH SINCE`/`UID <n>:*`, never `UNSEEN`). Microsoft/Gmail read every message
+  their own `/me/messages`/`messages.list` call returns the same way, with no read-status filter either.
+- **A message moved from one watched IMAP folder to another** -- already safe: the destination folder's
+  own per-UID watermark picks it up as a genuinely new UID there, regardless of its `INTERNALDATE`
+  (`BUZON-IMAP-FECHA-DROP-VISIBLE-1`); the source folder's watermark, if it already passed that message,
+  is untouched.
+- **The real gap, fixed by this slice: a message vanishing between `listar_mensajes` and the LATER fetch
+  of its own content.** `sincronizar.ejecutar_pasada` calls `listar_adjuntos_metadata`/
+  `obtener_mensaje_completo` for a message strictly AFTER `listar_mensajes` already yielded it -- a real
+  window, especially on a long recovery pass, in which the account's own owner can act on that exact
+  message. Over Microsoft Graph, that later per-id `GET /me/messages/{id}` (or its `/attachments`
+  sibling) now answers `404`; over IMAP, the later `UID FETCH` now answers `OK` with no data at all for
+  that UID. BEFORE this slice, BOTH raised their provider's existing TRANSIENT type
+  (`GraphErrorTransitorio`/`ClienteImapErrorTransitorio`) -- which `sincronizar.py`'s own per-message
+  `try` explicitly RE-RAISES rather than isolates, since that type exists for a genuine, possibly-
+  recurring protocol problem. So one email the owner simply moved while a pass was reading it stopped the
+  WHOLE pass right there, mid-folder, leaving every OTHER message in that same run -- a different,
+  perfectly healthy message listed right behind it -- unprocessed until the next scheduled run.
+
+  Now `graph.py`'s `GraphMensajeAusenteError` and `cliente_imap.py`'s `ClienteImapMensajeAusenteError`
+  cover exactly this: a command that reached the server fine, answering "there is nothing here any more"
+  for one specific message or attachment id -- deliberately NOT a `ProveedorErrorTransitorio`, unlike
+  their existing siblings. Graph's version is scoped to the three message/attachment-keyed steps
+  (`"mensaje"`, `"adjuntos"`, `"adjunto"`) -- never the mailbox-wide `"listar"` collection query, where a
+  404 still means a real configuration problem, not "one message is gone", and stays exactly what it
+  already was. Both new types fall straight through to `sincronizar.py`'s EXISTING generic per-message
+  `except Exception` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`, built for exactly this shape) -- no
+  change needed there at all. The vanished message is skipped and counted
+  (`omitidos_por_413_422`), the cursor advances past it, and every later message and folder in the same
+  pass still gets its own chance, exactly like any other provider-specific content problem this
+  connector already isolates.
+
+  `ClienteImapMensajeAusenteError` also joins `_ERRORES_DE_CONTENIDO_AISLABLES`, so the SAME vanish,
+  happening instead between `listar_mensajes`'s own `UID SEARCH` and its own FIRST combined fetch (before
+  a message is ever yielded), is isolated exactly as it already was -- unchanged behaviour, now routed
+  through the correctly-named type. `obtener_adjunto_crudo` (both providers, the nested `message/rfc822`
+  forward path) keeps its own existing "never raises, `None` instead" promise for this case too.
+
+  No wire or schema change, no cross-repo contract change: both new exception types are internal to
+  this connector, never sent to Finanzas or logged (invariant 2 -- a step name and an HTTP status only,
+  the same as every existing `GraphError`/`ClienteImapError`).
+
+  Proven by 2 new tests in `tests/test_cliente_imap.py` (the exact vanish, confirmed NOT an instance of
+  either provider's own transient type, and the same proven end to end through a REAL `sincronizar.
+  ejecutar_pasada`: the vanished message is skipped, the second message right behind it still gets
+  forwarded, the pass never reports `detenida_por_error_transitorio`), 3 new tests in `tests/test_graph.py`
+  (the 404 on each of the three message-keyed steps, confirmed the `"listar"` 404 is UNCHANGED, and
+  `obtener_adjunto_crudo`'s own "never raises" promise still holds), and 1 new end-to-end test in
+  `tests/test_sincronizar.py` against a REAL `GraphClient`.
+
 ### Open follow-ups, ranked
 
-1. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` -- `rebobinar-cursor --aplicar` writes `cursor.json`/
-   `cursor_proveedor.json` directly, outside `comando_sincronizar`'s own new lock entirely: an operator
+1. **A watched IMAP `carpetas` folder renamed or deleted AFTER the source already synced successfully is
+   never detected.** `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W` only checks this ONCE, at `entrar` time
+   (`_verificar_carpetas_tras_entrar`) -- `cliente_imap.py`'s own `_carpetas_a_examinar` silently narrows
+   to fewer folders on every LATER pass with no signal at all, and the generic whole-source silence alert
+   (`BUZON-ALERTA-SILENCIO-1`) never engages as long as ANY other folder of the same source keeps seeing
+   mail (`vistos > 0` resets the silence timer every pass). A shared mailbox with several watched
+   `carpetas` entries (`legal@duna.solutions`'s own `Legal`/`Legal/Facturas`) loses coverage of ONE
+   renamed folder forever, invisibly, the moment even one of its siblings stays active. Not built this
+   round: the existing `_verificar_carpetas_tras_entrar` check (reused by `carpetas <id>`) already has the
+   right logic -- the fix is running it once per `sincronizar` pass too and surfacing a loud, per-pass
+   warning, which is a second, separate change from this slice's own one-defect budget.
+2. Gmail and Zoho were not censused against this round's own fresh lens (a message vanishing between
+   listing and a later fetch) -- only Microsoft Graph and IMAP were. `gmail.py`/`zoho.py` each have their
+   own `_ERRORES_DE_CONTENIDO_AISLABLES`-shaped isolation for a ROW this client cannot parse
+   (`BUZON-GMAIL-MENSAJE-AISLADO-1`), but whether either one's own per-id fetch (`messages.get`/Zoho's
+   `viewMail`) also misclassifies a 404-shaped "message not found" as that SAME client's transient type
+   -- the identical defect this slice fixes for Graph/IMAP -- was never checked.
+3. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` -- `rebobinar-cursor --aplicar` writes `cursor.json`/
+   `cursor_proveedor.json` directly, outside `comando_sincronizar`'s own lock entirely: an operator
    rewinding a source's cursor by hand while a `sincronizar` pass for that SAME source is mid-flight could
-   still race it (whichever write lands last wins, exactly the class of bug this slice closes for
-   `sincronizar` itself). Not built: `rebobinar-cursor` is deliberately rare and explicit (dry-run by
-   default, a named operator remedy for "a bad pass"), and widening the SAME lock to cover it was judged
-   outside this slice's own one-defect budget -- a straightforward follow-up, not a ruling.
-2. `duna-deploy-buzon` (the host entry script) exposes no subcommand to run a `sincronizar` pass by hand
-   at all today -- this slice's own real-world trigger for the gap it fixes (an operator bypassing
-   `systemctl` with a bare `python -m duna_buzon sincronizar`) stays a THEORETICAL path for an operator
-   who already has a shell on the host, never a documented one. Outside `touches:` for this slice
-   (`deploy/host/` is listed, but adding a new operator-facing subcommand is a larger, separate change);
-   named here so whoever next touches that script knows the lock this fix added already covers it for
-   free, the moment such a subcommand exists.
-3. `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-
+   still race it. Not built: `rebobinar-cursor` is deliberately rare and explicit, and widening the lock
+   to cover it was judged outside `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`'s own one-defect budget --
+   a straightforward follow-up, not a ruling.
+4. `duna-deploy-buzon` (the host entry script) exposes no subcommand to run a `sincronizar` pass by hand
+   at all today -- outside `touches:` for the slice that named it (`deploy/host/` is listed, but adding a
+   new operator-facing subcommand is a larger, separate change); named here so whoever next touches that
+   script knows the lock `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA` added already covers it for free, the
+   moment such a subcommand exists.
+5. `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-
    SEGUIMIENTO-2026-12-04-B`, unchanged): still open, hygiene/widening rather than correctness.
-4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`): closed by
-   `BUZON-PASE-LARGO-RECUPERACION-1`, confirmed unchanged by this slice (see `TimeoutStartSec=14400` in
-   `deploy/systemd/duna-buzon.service`).
-5. Every cross-repo follow-up this dispatch's own spec already excludes (`BUZON-REENVIO-WORKER-TEST-
+6. Every cross-repo follow-up this dispatch's own spec already excludes (`BUZON-REENVIO-WORKER-TEST-
    VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1`, `BUZON-REENVIO-REMITENTE-VERIFICAR-1`, the cuenta-ui half
    of any Cuenta-facing alert): unchanged, not attempted.
 
