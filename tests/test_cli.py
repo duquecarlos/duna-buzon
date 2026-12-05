@@ -879,6 +879,23 @@ class _ProveedorFalsoConCarpetas:
         pass
 
 
+class _ProveedorFalsoConCarpetasSinCoincidencia:
+    """BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1 -- stands in for `ClienteImap`
+    whenever a test needs `_ejecutar_una_fuente` to see which configured
+    `--carpeta` entries matched nothing THIS pass, the same way
+    `_ProveedorFalsoConCarpetas` stands in for the UIDNEXT map above."""
+
+    def __init__(self, faltantes: tuple[str, ...]) -> None:
+        self._faltantes = faltantes
+        self.carpetas_uidnext: dict[str, int] = {}
+
+    def carpetas_configuradas_sin_coincidencia(self) -> tuple[str, ...]:
+        return self._faltantes
+
+    def cerrar(self) -> None:
+        pass
+
+
 class _ProveedorFalsoConMarcaBuzon:
     """BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- stands in for `GmailClient`/
     `GraphClient`: no folder-watermark byproduct of its own (unlike
@@ -5241,6 +5258,86 @@ def test_pasada_sin_concepto_de_carpetas_nunca_toca_el_actual(
 
     assert cli.comando_sincronizar(config) == 0
     assert modulo_alerta.cargar_carpetas_actual(str(directorio)) == {"INBOX": 36}
+
+
+# ---------------------------------------------------------------------------
+# BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1 -- unlike the UIDNEXT silence check
+# above (which only ever asks "did THIS source as a whole see mail"), a
+# watched folder renamed or deleted on a LATER pass -- after `entrar`'s own
+# ONE-TIME check already passed -- stayed invisible forever as long as any
+# sibling folder kept seeing mail. This is the per-pass, per-folder signal
+# that closes that gap.
+# ---------------------------------------------------------------------------
+
+
+def test_sincronizar_avisa_cuando_una_carpeta_configurada_deja_de_coincidir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli,
+        "construir_proveedor",
+        lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalsoConCarpetasSinCoincidencia(
+            ("Bancos",)
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada",
+        lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1, reenviados=1)),
+    )
+
+    # A real, healthy pass -- not a stop -- so the unit's own exit code
+    # must stay 0: this is a loud warning, never a failure.
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr().err
+    assert "fuente=hotmail-carlos" in salida
+    assert "carpetas=['Bancos']" in salida
+    assert "matches no folder on the server anymore" in salida
+    assert "fijar-carpetas hotmail-carlos" in salida
+
+
+def test_sincronizar_sin_carpetas_faltantes_no_imprime_ningun_aviso(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli,
+        "construir_proveedor",
+        lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalsoConCarpetasSinCoincidencia(()),
+    )
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores()))
+
+    assert cli.comando_sincronizar(config) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_sincronizar_proveedor_sin_concepto_de_carpetas_nunca_revienta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A Microsoft/Gmail/Zoho-shaped provider has no `carpetas_configurada_
+    # sin_coincidencia` method at all -- `getattr(..., None)` reads `None`,
+    # so this pass must never call it and never print anything.
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores()))
+
+    assert cli.comando_sincronizar(config) == 0
+    assert capsys.readouterr().err == ""
 
 
 # ---------------------------------------------------------------------------

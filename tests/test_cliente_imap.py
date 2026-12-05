@@ -1453,6 +1453,69 @@ def test_carpetas_excluida_por_special_use_nunca_se_incluye_aunque_coincida_el_n
     assert not any('"Legal"' in c for c in servidor.comandos if "EXAMINE" in c)
 
 
+def test_carpetas_configuradas_sin_coincidencia_antes_de_cualquier_pasada_es_vacio() -> None:
+    inbox = _CarpetaFalsa(nombre="INBOX", mensajes={})
+    with _ServidorImapFalso(carpetas=[inbox]) as servidor:
+        cliente = _cliente(servidor, carpetas=["Legal"])
+        assert cliente.carpetas_configuradas_sin_coincidencia() == ()
+        cliente.cerrar()
+
+
+def test_carpetas_configuradas_sin_coincidencia_sin_filtro_es_siempre_vacio() -> None:
+    # No `carpetas` filter at all (`self._carpetas is None`) means nothing
+    # was ever configured to miss, even after a real pass.
+    inbox = _CarpetaFalsa(nombre="INBOX", mensajes={1: _mensaje_simple(1, asunto="personal")})
+    with _ServidorImapFalso(carpetas=[inbox]) as servidor:
+        cliente = _cliente(servidor, carpetas=None)
+        list(cliente.listar_mensajes(_DESDE))
+        assert cliente.carpetas_configuradas_sin_coincidencia() == ()
+        cliente.cerrar()
+
+
+def test_carpetas_configuradas_sin_coincidencia_todas_coinciden_es_vacio() -> None:
+    legal = _CarpetaFalsa(nombre="Legal", mensajes={1: _mensaje_simple(1, asunto="debe aparecer")})
+    with _ServidorImapFalso(carpetas=[legal]) as servidor:
+        cliente = _cliente(servidor, carpetas=["Legal"])
+        list(cliente.listar_mensajes(_DESDE))
+        assert cliente.carpetas_configuradas_sin_coincidencia() == ()
+        cliente.cerrar()
+
+
+def test_carpetas_configuradas_sin_coincidencia_detecta_la_carpeta_renombrada() -> None:
+    # BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1 -- two configured entries,
+    # "Bancos" renamed/deleted on the server while "Facturas" still exists
+    # and still sees mail: the real gap named by this follow-up is that
+    # NEITHER the silence alert (vistos > 0, because of "Facturas") NOR the
+    # entrar-time check (only "Bancos" is gone, "Facturas" still matches,
+    # so `any(...)` there would have stayed quiet too) ever surfaces this.
+    facturas = _CarpetaFalsa(nombre="Facturas", mensajes={1: _mensaje_simple(1, asunto="debe aparecer")})
+    with _ServidorImapFalso(carpetas=[facturas]) as servidor:
+        cliente = _cliente(servidor, carpetas=["Facturas", "Bancos"])
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        faltantes = cliente.carpetas_configuradas_sin_coincidencia()
+        cliente.cerrar()
+
+    assert {m.asunto for m in resultado} == {"debe aparecer"}
+    assert faltantes == ("Bancos",)
+
+
+def test_carpetas_configuradas_sin_coincidencia_se_recupera_si_la_carpeta_vuelve() -> None:
+    # The signal is read fresh from the LAST pass's own `LIST`, never
+    # sticky: once the folder is back (or `fijar-carpetas` corrects the
+    # filter), the next pass's own fresh `LIST` clears it on its own, with
+    # no separate reset step needed anywhere.
+    legal = _CarpetaFalsa(nombre="Legal", mensajes={})
+    with _ServidorImapFalso(carpetas=[legal]) as servidor:
+        cliente = _cliente(servidor, carpetas=["Legal", "Bancos"])
+        list(cliente.listar_mensajes(_DESDE))
+        assert cliente.carpetas_configuradas_sin_coincidencia() == ("Bancos",)
+
+        servidor.carpetas["Bancos"] = _CarpetaFalsa(nombre="Bancos", mensajes={})
+        list(cliente.listar_mensajes(_DESDE))
+        assert cliente.carpetas_configuradas_sin_coincidencia() == ()
+        cliente.cerrar()
+
+
 def test_listar_carpetas_con_estado_marca_cada_carpeta() -> None:
     inbox = _CarpetaFalsa(nombre="INBOX", mensajes={1: _mensaje_simple(1)})
     legal = _CarpetaFalsa(nombre="Legal", mensajes={})

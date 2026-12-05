@@ -811,6 +811,30 @@ def _ejecutar_una_fuente(
         medir_marca_buzon = getattr(proveedor, "medir_marca_buzon", None)
         if medir_marca_buzon is not None:
             medir_marca_buzon()
+        # BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1 -- `_verificar_carpetas_
+        # tras_entrar` only ever asked this ONCE, at `entrar` time; a
+        # watched IMAP folder renamed or deleted on a LATER pass stayed
+        # invisible forever as long as any sibling folder kept seeing mail
+        # (the whole-source silence alert resets on ANY folder's own
+        # `vistos > 0`). Read here as a free byproduct of the SAME `LIST`
+        # `listar_mensajes` already issued this pass (`getattr`, so a
+        # provider with no `carpetas` concept at all -- Gmail, Graph,
+        # reenvio -- is skipped, never guessed); loud and content-free, it
+        # never stops or fails the pass, exactly like `fijar-carpetas`'s own
+        # printed remedy at `entrar` time.
+        carpetas_configuradas_sin_coincidencia = getattr(
+            proveedor, "carpetas_configuradas_sin_coincidencia", None
+        )
+        if carpetas_configuradas_sin_coincidencia is not None:
+            faltantes = carpetas_configuradas_sin_coincidencia()
+            if faltantes:
+                print(
+                    f"fuente={fuente.id} warning: carpetas={list(faltantes)} matches no folder on "
+                    "the server anymore -- mail filed there will never be read. Run "
+                    f"'carpetas {fuente.id}' to see the real folder names, then "
+                    f"'fijar-carpetas {fuente.id} --carpeta <nombre>' to fix it.",
+                    file=sys.stderr,
+                )
     finally:
         proveedor.cerrar()
 
