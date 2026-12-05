@@ -1891,6 +1891,23 @@ def _comando_sincronizar_pasada(config: Config) -> int:
     todas_las_fuentes = modulo_fuentes.listar_fuentes(config.directorio_datos)
     activas = [f for f in todas_las_fuentes if f.activa]
     if not activas:
+        # BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1 -- a revoked
+        # `reenvio` source's own retention cleanup (`_limpiar_reenvio_
+        # revocados`, BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1) must still run
+        # on a pass with no active source at all: the early return below
+        # used to skip straight past it, so an install whose only source
+        # was ever a now-revoked `reenvio` one never reached the 30-day
+        # cleanup and its R2 backlog stayed forever -- the exact thing that
+        # follow-up was built to end.
+        hay_reenvio_revocado = any(f.proveedor == "reenvio" and not f.activa for f in todas_las_fuentes)
+        cliente_r2_limpieza = (
+            _construir_cliente_r2(config) if hay_reenvio_revocado and config.reenvio_r2_configurado else None
+        )
+        try:
+            _limpiar_reenvio_revocados(config, cliente_r2_limpieza, todas_las_fuentes, _ahora())
+        finally:
+            if cliente_r2_limpieza is not None:
+                cliente_r2_limpieza.cerrar()
         print("error: no active sources configured", file=sys.stderr)
         return 1
 

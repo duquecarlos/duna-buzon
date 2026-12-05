@@ -3028,6 +3028,44 @@ def test_limpieza_sin_marcador_previo_lo_registra_ahora_y_no_elimina(
     assert "limpieza" not in salida.out
 
 
+def test_limpieza_corre_aunque_no_haya_ninguna_fuente_activa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1 -- an install whose
+    ONLY ever-configured source is a now-revoked `reenvio` one has no
+    active source at all, so the pass still reports "no active sources"
+    (and still exits 1) -- but its 30-day-old R2 backlog must be deleted
+    on this very pass, not held forever waiting for an active source that
+    will never come back."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    directorio = _escribir_fuente_reenvio_revocada(tmp_path, id="cuenta-tok999", token="tok999")
+    hace_31_dias = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=31)
+    modulo_alerta.marcar_revocada(str(directorio), hace_31_dias)
+
+    r2 = _R2Falso({"pendientes/tok999/1.eml": b"uno", "pendientes/tok999/2.eml": b"dos"})
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([]))
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+    llamado_ejecutar_pasada = []
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada",
+        lambda **kwargs: (
+            llamado_ejecutar_pasada.append("llamado") or ResultadoPasada(contadores=Contadores(vistos=1))
+        ),
+    )
+
+    assert cli.comando_sincronizar(config) == 1
+    salida = capsys.readouterr()
+    assert "no active sources" in salida.err
+    assert not llamado_ejecutar_pasada  # no active source means no provider pass runs
+    assert r2.eliminados == ["pendientes/tok999/1.eml", "pendientes/tok999/2.eml"]
+    assert salida.out.count("fuente=cuenta-tok999 revocado limpieza eliminado") == 2
+    assert "reenvio: limpieza revocados eliminados=2 fuentes_revisadas=1" in salida.out
+    assert r2.cerrado is True
+
+
 def test_limpieza_nunca_toca_una_fuente_reenvio_todavia_activa(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
