@@ -245,6 +245,65 @@ def test_rechazo_permanente_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# `reintentos_finanzas` persisted on the pass record
+# (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ)
+# ---------------------------------------------------------------------------
+
+
+def test_reintentos_finanzas_ausente_en_una_linea_legada_es_cero(tmp_path: Path) -> None:
+    """A line with no `reintentos_finanzas` key at all -- exactly what every
+    line written before this field existed looks like -- deserializes to
+    `0`, not an error and not a guess: that pass's own Finanzas retries, if
+    any, were simply never recorded, the same reasoning `rechazo_permanente`
+    already established for its own default."""
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO
+    ruta.write_text(
+        json.dumps(
+            {
+                "finalizado_en": "2026-11-01T10:00:00Z",
+                "vistos": 1,
+                "reenviados": 1,
+                "duplicados": 0,
+                "omitidos": 0,
+                "errors": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    registros, descartadas = historial.leer_historial(str(tmp_path))
+    assert descartadas == 0
+    assert registros[0].reintentos_finanzas == 0
+
+
+def test_reintentos_finanzas_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
+    con_reintentos = historial.RegistroPasada(
+        finalizado_en="2026-12-04T10:00:00Z",
+        vistos=1,
+        reenviados=1,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        reintentos_finanzas=2,
+    )
+    sin_reintentos = historial.RegistroPasada(
+        finalizado_en="2026-12-05T10:00:00Z",
+        vistos=1,
+        reenviados=1,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        reintentos_finanzas=0,
+    )
+    historial.agregar_pasada(str(tmp_path), con_reintentos)
+    historial.agregar_pasada(str(tmp_path), sin_reintentos)
+
+    registros, _ = historial.leer_historial(str(tmp_path))
+    assert [r.reintentos_finanzas for r in registros] == [2, 0]
+
+
+# ---------------------------------------------------------------------------
 # `ultimo_exito.json`, outside `historial.jsonl`'s own bound (BUZON-ESTADO-REAL-2)
 # ---------------------------------------------------------------------------
 

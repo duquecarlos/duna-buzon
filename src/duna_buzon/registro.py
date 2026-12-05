@@ -30,8 +30,13 @@ size, type, count or whole-body budget (`adjuntos_descartados_por_tamano`/
 plus -- only when nonzero -- how many matched messages had their own HTML
 body truncated before being parsed, because it was over `texto.
 LIMITE_CARACTERES_ENTRADA` (`cuerpos_truncados_por_tamano`,
-BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI) -- never a sender, a subject, a
-body, a filename, a token, a cache or a Graph message id."""
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI), plus -- only when nonzero -- how
+many in-pass retries `FinanzasClient` itself used posting THIS source's own
+entries this pass (`reintentos_finanzas`, a delta the caller computes from
+`FinanzasClient.reintentos_usados`, never that client's own running total
+across every source, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ) -- never a
+sender, a subject, a body, a filename, a token, a cache or a Graph message
+id."""
 
 from __future__ import annotations
 
@@ -59,6 +64,7 @@ def linea_resumen(
     omitidos_por_error_proveedor: int = 0,
     omitidos_por_fecha_proveedor: int = 0,
     marca_buzon_fallo: int = 0,
+    reintentos_finanzas: int = 0,
 ) -> str:
     partes = [
         f"vistos={contadores.vistos}",
@@ -141,6 +147,12 @@ def linea_resumen(
     # pass) with nothing to report.
     if marca_buzon_fallo:
         partes.append(f"marca_buzon_fallo={marca_buzon_fallo}")
+    # Only shown when `FinanzasClient` actually retried posting one of THIS
+    # source's own entries this pass -- a plain pass, and every pass before
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ, never had anything to show
+    # here, so no existing line changes.
+    if reintentos_finanzas:
+        partes.append(f"reintentos_finanzas={reintentos_finanzas}")
     if reintentos is not None:
         partes.append(f"reintentos={reintentos}")
     if top is not None:

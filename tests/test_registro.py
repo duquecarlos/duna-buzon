@@ -221,3 +221,29 @@ def test_marca_buzon_fallo_convive_con_los_demas_opcionales_en_ese_orden() -> No
         "omitidos_por_413_422=0 adjuntos_descartados=0 omitidos_por_error_proveedor=1 "
         "omitidos_por_fecha_proveedor=2 marca_buzon_fallo=1 reintentos=3 top=10"
     )
+
+
+def test_reintentos_finanzas_ausente_cuando_es_cero() -> None:
+    # Every pass before BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ, and every
+    # pass since where `FinanzasClient` never retried a POST for this
+    # source, never had anything to report here -- the line must stay
+    # byte-identical to what it always was.
+    linea = linea_resumen(Contadores())
+    assert "reintentos_finanzas" not in linea
+
+
+def test_reintentos_finanzas_aparece_cuando_no_es_cero() -> None:
+    linea = linea_resumen(Contadores(reenviados=1), reintentos_finanzas=2)
+    assert linea == (
+        "vistos=0 reenviados=1 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 reintentos_finanzas=2"
+    )
+
+
+def test_reintentos_finanzas_convive_con_reintentos_y_top_en_ese_orden() -> None:
+    linea = linea_resumen(Contadores(), reintentos=3, top=10, reintentos_finanzas=2)
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 reintentos_finanzas=2 "
+        "reintentos=3 top=10"
+    )
