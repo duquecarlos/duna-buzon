@@ -16850,3 +16850,209 @@ rest of that same ranked list rather than re-deriving it from scratch.
 6. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
    `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-
    LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- the Gmail-and-Zoho `carpetas` gap, advanced for Zoho without guessing its own API; `/api/accounts`' real account count made visible (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35 (`ORCH-CARLOS-DELEGATES-TIER-1-1`): keep every queue moving, let
+nothing get caught, put work in every queue. This dispatch carried a TAKE FIRST, raised LIVE on 5 Dec:
+duna-zoho's own `status` read `silencio_info` for `hola@duna.solutions` (220 h with no new mail from the
+provider), and nobody could tell whether that mailbox was genuinely quiet or this connector simply was
+not seeing its mail. Measured, by the orchestrator, against `zoho.py`: `listar_mensajes` calls
+`GET /api/accounts/{id}/messages/view` with NO `folderId` at all, and `_obtener_account_id` keeps only
+`cuentas[0]` from `GET /api/accounts`'s own list -- so (a) mail a Zoho filter rule moved out of whatever
+folder `messages/view` actually scans might never be listed, and (b) a mailbox with more than one Zoho
+account would only ever have its first one read. This is the long-carried "Gmail-and-Zoho `carpetas`
+gap" (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, re-confirmed open by every entry since, most recently
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AR`'s own item 5 immediately above), now with a live incident
+behind it instead of only a theoretical one.
+
+Two things were asked: (1) settle, from this repository's own evidence alone, what `messages/view`
+returns with no `folderId` -- never guessed; (2) make the gap visible either way, naming what cannot be
+built without guessing.
+
+### (1) What this repository's own code, tests, fixtures and notes say about `folderId` omitted: nothing
+
+Read end to end, never guessed: `zoho.py`'s own module docstring (which already cites Zoho's REST docs
+by name for the auth header, the envelope shape, the sort order, `hasAttachment`'s real type, and the
+regional host derivation) names NO citation at all for what `messages/view` returns when `folderId` is
+left out. `tests/test_zoho.py`'s `_fila_mensaje`/`_envoltura` fixtures never construct more than one
+folder's worth of rows in a single response before this slice. No endpoint for LISTING an account's own
+folders is implemented, tested, or cited anywhere in this file -- the only place a `folderId` is ever
+learned is PER ROW, already present on each `messages/view` result (`self._carpeta_por_mensaje`, used to
+build the `/folders/{folderId}/messages/{id}/...` paths `attachmentinfo`/`content`/`attachments/{id}`
+already need). `BUZON-ZOHO-DOCS-CONFIRMADOS-1` (the one slice that actually read Zoho's live REST docs
+without network access being the blocker) settled five other open assumptions about this endpoint and
+never touched this one. **This repository genuinely cannot settle the question from its own evidence.**
+Building the fuller ask -- enumerating every folder on the account via a NEW, never-confirmed `/folders`
+-style endpoint -- would be inventing a provider contract from memory, with no network access and no
+live Zoho mailbox to check it against: exactly the guess the live report asked this slice not to make.
+**Not built.**
+
+### (2) What is already reachable, at zero extra cost, built here
+
+Every row `messages/view` already returns carries its own `folderId` (already read, to populate
+`_carpeta_por_mensaje`) and its own `receivedTime` (already parsed into `MensajeResumen.recibido_en`).
+`ZohoMailClient.carpetas_vistas` (`zoho.py`) now tracks the NEWEST `recibido_en` seen so far per
+DISTINCT `folderId`, across the exact same loop -- no second call, no new field invented on the wire,
+nothing guessed about Zoho's own API shape. Read generically by `cli.py` (`getattr(proveedor,
+"carpetas_vistas", None)`, so every other provider -- none has this concept -- is skipped, never
+guessed) and folded into `registro.linea_resumen` as `zoho_carpetas_vistas=<n>`, ONLY when `n` is more
+than 1. That threshold is deliberate: seeing more than one folder in a single pass is the one thing this
+data can PROVE outright (this call does reach beyond whatever its own "default" folder would be, at
+least on that pass); seeing exactly one folder proves nothing either way -- it is also exactly what an
+ordinary, healthy, Inbox-only mailbox looks like -- so this never raises a false "all clear" and stays
+completely silent (byte-identical pass summary) on the common, ambiguous case, never spamming an
+operator with a line that cannot distinguish "normal" from "narrowed."
+
+Separately, `_obtener_account_id` already calls `GET /api/accounts` and silently kept only `cuentas[0]`
+before this slice. `ZohoMailClient.cuentas_totales` now records the real length of that list (unchanged
+behaviour: still only the FIRST account is ever read), surfaced the same generic way as
+`zoho_cuentas_totales=<n>`, only when more than 1 -- directly answering the live report's own second
+question ("also report how many accounts `/api/accounts` returned whenever it is more than one")
+without any new call, any guess, or any change to which account this connector reads.
+
+Because `estado.json` persists the EXACT same string `registro.linea_resumen` builds (`cli.py`'s own
+`NOMBRE_ARCHIVO_ESTADO` write, unchanged by this slice), and `comando_estado` ("`status`") reads that
+same file back, both new fields land in the pass summary AND in `status` from one change, with no
+separate wiring needed for either.
+
+### What changed
+
+`src/duna_buzon/zoho.py`: `ZohoMailClient.__init__` gains `self.cuentas_totales: int | None = None` and
+`self.carpetas_vistas: dict[str, datetime.datetime] = {}`. `_obtener_account_id` sets `cuentas_totales =
+len(cuentas)` the first time it fetches `/api/accounts`. `listar_mensajes` updates `carpetas_vistas[
+carpeta_id]` to the max of its current value and `resumen.recibido_en`, for every row actually yielded
+this pass (never for a row below `desde`, which the generator never yields in the first place).
+
+`src/duna_buzon/registro.py`: `linea_resumen` gains `zoho_carpetas_vistas: int = 0` and
+`zoho_cuentas_totales: int = 0`, each appended only when `> 1`, after `reintentos_finanzas` and before
+`reintentos=`/`top=` -- the same "only shown when it found something" position every other optional
+counter here already follows.
+
+`src/duna_buzon/cli.py`: `_ejecutar_una_fuente` reads both new attributes via `getattr(..., None)`,
+computing `len(carpetas_vistas)` (or `0` when `None`) and `cuentas_totales or 0`, and passes them into
+the existing `registro.linea_resumen(...)` call. No other provider is affected: every one of Graph/
+Gmail/IMAP/`reenvio` has neither attribute, so `getattr` reads its default and both new fields stay
+absent from their own pass summaries, byte-identical to before this slice.
+
+### Tests, measured
+
+14 new `def test_` (`git diff main -- tests/ | grep -c '^+def test_'`, confirmed against the actual
+diff): 6 in `tests/test_zoho.py` (`cuentas_totales` for exactly one account, for more than one WITHOUT
+changing which account is actually read, and `None` before any pass has run; `carpetas_vistas` holding
+the newest `recibido_en` for one folder across several rows, holding more than one folder when rows
+actually carry different `folderId`s -- the one thing this slice's own data CAN prove, confirmed live --
+and never counting a folder whose only row this pass was older than `desde`, since that row is never
+yielded); 5 in `tests/test_registro.py` (both new fields absent at 0 or exactly 1, present when more
+than 1, and correctly ordered ahead of `reintentos=` when both appear together); 3 in `tests/test_cli.py`
+(end to end through `_ejecutar_una_fuente`, against a new fake Zoho-shaped provider exposing both
+attributes: either field alone appears correctly, and the ordinary one-folder/one-account case prints
+neither -- a byte-identical line to before this slice).
+
+### Gate, measured
+
+Collected on this slice's own final tree, before running:
+
+    uv run pytest -q --collect-only
+    1517 tests collected in 10.91s
+
+Run once, on this same final tree:
+
+    uv run pytest -q
+    1493 passed, 24 skipped in 433.39s (0:07:13)
+
+1493 + 24 = 1517, matching the collected count exactly. Reconciled against this slice's own base
+(`main` at `4208888e9cb825d76fdf7f432eba466e00dac0ed` = `BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1`'s
+merge, which `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`'s own entry recorded as 1503 collected / 1479
+passed + 24 skipped): 1517 - 1503 = 14 new collected, 1493 - 1479 = 14 new passed, 24 - 24 = 0 new
+skipped -- matching the 14 new `def test_` functions above exactly, 0 new failures, nothing pre-existing
+broke.
+
+### Census -- every open follow-up named in this file's 2026-12-04 entries, verified against the code
+
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AR`'s own "Open follow-ups, ranked" (immediately above) is the
+most recent census and was re-checked item by item, ranked by what a person would lose (mail lost or
+duplicated first, a silent stop second, operator clarity third):
+
+- **Item 1, `gmail.py`'s real listing order:** unchanged -- needs a live Gmail account this slice has no
+  access to.
+- **Item 2, `BUZON-ZOHO-MENSAJE-AUSENTE-1`:** unchanged -- not buildable without a confirmed error code
+  from a live Zoho source or its own docs, the same class of gap item 1 above is in for this slice's own
+  TAKE FIRST.
+- **Item 3, `zoho.py`'s missing `es_html`:** re-read directly (`zoho.py`'s own `obtener_mensaje_completo`
+  still never sets it, so `MensajeCompleto`'s own default of `True` still applies unconditionally) --
+  unchanged, and for the identical reason as this slice's own TAKE FIRST: whether Zoho's REST API ever
+  returns genuinely plain, un-normalised content has no confirmed answer anywhere in this repository, so
+  treating it as always HTML is neither provably correct nor provably wrong -- correcting it would be
+  guessing which way to be wrong in.
+- **Item 4, a far-past `Date` header's own bound:** RE-VERIFIED, found PARTIALLY stale -- `reenvio.py`
+  already carries `MARGEN_RELOJ_PASADO` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AL`, merged before this
+  entry's own base commit), so the bound itself is closed; the narrower sub-case AL's own docstring still
+  names open (a `Date` header whose object key carries no trusted timestamp at all to bound against) is
+  the only piece still real. Not this slice's own TAKE FIRST and not touched here.
+- **Item 5/6, the remaining operator-clarity/cosmetic/cross-repo items** (the Gmail half of the
+  `carpetas` gap, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+  `BUZON-IMAP-FILENAME-RFC2231-1`, `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`, `BUZON-CUENTA-CONNECT-
+  FAILURE-CENSO-1`): unchanged, none outranks this slice's own TAKE FIRST, which carried a live incident
+  behind it rather than a theoretical one.
+
+None of these outranks the TAKE FIRST this slice built: it is the only item on the list with an actual,
+live, happening-right-now incident behind it (a mailbox the orchestrator could not tell was quiet or
+blind), everything else needs a live account/forward this slice has no access to, is a ruling, or is
+cross-repo.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-as`, created from `main` at
+`4208888e9cb825d76fdf7f432eba466e00dac0ed` (confirmed: `git merge-base` against `main` equalled that
+same commit exactly, so the branch carried no other change before this slice's own commits).
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; both new fields (`ZohoMailClient.
+cuentas_totales`, `.carpetas_vistas`) are in-memory provider attributes, read generically the exact same
+`getattr` way every prior optional counter here already is, and no on-disk file's own shape changed
+(`estado.json` still carries whatever string `registro.linea_resumen` builds, unchanged in format, only
+occasionally longer). No cross-repo contract or DTO change -- the wire to Finanzas (`finanzas.py`,
+`limites.py`) is completely untouched, and neither new field is ever sent anywhere outside this
+connector's own operator-facing text. No customer-facing bytes in the cross-repo sense -- this
+repository has no product, no UI, and no customer or operator other than Carlos acting as this system's
+own administrator; the two new line fragments are the same category of operator-console/`estado` text
+`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`'s `total_junk`/`ultimos_7_dias` and `-AI`'s `cuerpos_truncados_por_
+tamano` already established. All three conditions clear, so this slice merges on green without waiting
+for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, live, through the desk, 5 Dec: a week-plus `silencio_info` on `hola@duna.solutions` that nobody
+could read as "quiet" or "blind." This slice settles what this repository's own evidence can settle (the
+`folderId`-omitted question: unconfirmed, stated plainly rather than guessed) and builds the one piece
+of real visibility that does not require inventing Zoho's own API shape from memory.
+
+### Open follow-ups, ranked
+
+1. The Gmail-and-Zoho `carpetas` gap's own FULLER ask -- enumerate every Zoho folder (not only the ones a
+   pass's own rows happen to mention) and flag one that is neither read nor excluded yet holds mail newer
+   than the cursor, `cliente_imap.py`'s own `carpetas_configuradas_sin_coincidencia` for IMAP: needs a
+   folder-listing capability `zoho.py` has never had and this repository has never confirmed exists in
+   any particular shape -- a live Zoho mailbox or a docs-confirmed endpoint, not guessed. The Gmail half
+   of this same gap (no `carpetas`-style diagnostic at all) is also still unchanged.
+2. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+3. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, re-verified unchanged this slice): needs
+   its own documentation-confirmed answer about Zoho's own content shape, never guessed.
+4. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+5. A `Date` header whose object key carries no trusted timestamp to bound against at all (the one piece
+   of item 4's own far-past-bound follow-up still real after `-AL`'s own fix; re-verified this slice):
+   rare (needs a forward whose own storage key is itself malformed), unchanged.
+6. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho /
+   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic) / `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`,
+   consistency-only) / `duna-deploy-buzon`'s missing manual-pass subcommand / the `credencial.bin` race
+   (`-AA`, not a corruption risk) / `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo): all unchanged.
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.

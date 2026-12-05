@@ -247,3 +247,49 @@ def test_reintentos_finanzas_convive_con_reintentos_y_top_en_ese_orden() -> None
         "omitidos_por_413_422=0 adjuntos_descartados=0 reintentos_finanzas=2 "
         "reintentos=3 top=10"
     )
+
+
+# ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- Zoho's own distinct-folders-
+# seen and accounts-returned counts, shown ONLY when either is more than 1:
+# seeing exactly one of either is the ordinary, boring case for every other
+# provider (which never reports these at all, `zoho_carpetas_vistas=0` /
+# `zoho_cuentas_totales=0` by default) and for most real Zoho mailboxes too.
+# ---------------------------------------------------------------------------
+
+
+def test_zoho_carpetas_vistas_ausente_cuando_es_cero_o_uno() -> None:
+    assert "zoho_carpetas_vistas" not in linea_resumen(Contadores())
+    assert "zoho_carpetas_vistas" not in linea_resumen(Contadores(), zoho_carpetas_vistas=1)
+
+
+def test_zoho_carpetas_vistas_aparece_cuando_es_mas_de_uno() -> None:
+    linea = linea_resumen(Contadores(reenviados=2), zoho_carpetas_vistas=2)
+    assert linea == (
+        "vistos=0 reenviados=2 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 zoho_carpetas_vistas=2"
+    )
+
+
+def test_zoho_cuentas_totales_ausente_cuando_es_cero_o_uno() -> None:
+    assert "zoho_cuentas_totales" not in linea_resumen(Contadores())
+    assert "zoho_cuentas_totales" not in linea_resumen(Contadores(), zoho_cuentas_totales=1)
+
+
+def test_zoho_cuentas_totales_aparece_cuando_es_mas_de_uno() -> None:
+    linea = linea_resumen(Contadores(), zoho_cuentas_totales=2)
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 zoho_cuentas_totales=2"
+    )
+
+
+def test_zoho_carpetas_vistas_y_cuentas_totales_conviven_con_reintentos() -> None:
+    linea = linea_resumen(
+        Contadores(), reintentos=3, zoho_carpetas_vistas=2, zoho_cuentas_totales=2
+    )
+    assert linea == (
+        "vistos=0 reenviados=0 duplicados=0 omitidos_por_reglas=0 "
+        "omitidos_por_413_422=0 adjuntos_descartados=0 zoho_carpetas_vistas=2 "
+        "zoho_cuentas_totales=2 reintentos=3"
+    )

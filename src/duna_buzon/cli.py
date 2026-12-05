@@ -1219,6 +1219,16 @@ def _ejecutar_una_fuente(
     # that can fail on its own), so this reports 0 for it -- never a
     # guess.
     marca_buzon_fallo = getattr(proveedor, "marca_buzon_fallo", 0)
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- `ZohoMailClient.
+    # carpetas_vistas`'s own size: how many DISTINCT folders this pass's own
+    # rows actually came from. `getattr` default `None` for every other
+    # provider (none has this concept), read as `0` so `registro.
+    # linea_resumen`'s own "only when > 1" rule never misfires on a `None`.
+    carpetas_zoho_vistas = getattr(proveedor, "carpetas_vistas", None)
+    zoho_carpetas_vistas = len(carpetas_zoho_vistas) if carpetas_zoho_vistas else 0
+    # Same shape, for `ZohoMailClient.cuentas_totales` -- the real length of
+    # `GET /api/accounts`' own list, `None` for every other provider.
+    zoho_cuentas_totales = getattr(proveedor, "cuentas_totales", None) or 0
     # `carpetas_uidnext` started as `ClienteImap`'s own per-folder map
     # (BUZON-SILENCIO-SIN-CORREO-NUEVO-1), a free byproduct of the
     # `EXAMINE` call `listar_mensajes` already makes. Gmail and Graph now
@@ -1270,6 +1280,8 @@ def _ejecutar_una_fuente(
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
         marca_buzon_fallo=marca_buzon_fallo,
         reintentos_finanzas=reintentos_finanzas,
+        zoho_carpetas_vistas=zoho_carpetas_vistas,
+        zoho_cuentas_totales=zoho_cuentas_totales,
     )
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))

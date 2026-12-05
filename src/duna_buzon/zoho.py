@@ -159,6 +159,59 @@ shaped (`reglas.nombre_parece_adjunto_financiero`), in which case it is
 fetched and counted separately (`MensajeCompleto.adjuntos_en_linea_
 incluidos`, already read generically by `sincronizar.ejecutar_pasada` for
 every provider) instead of folded into a silent drop.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS: Carlos, live, 5 Dec -- duna-zoho's
+own `status` read a long `silencio_info`, and nobody could tell whether that
+mailbox was genuinely quiet or this connector simply was not seeing its mail,
+because `listar_mensajes` calls `messages/view` with NO `folderId` at all.
+**What this repository's own code, tests, fixtures and notes say about that
+parameter when omitted: NOTHING -- confirmed by reading this module end to
+end, `tests/test_zoho.py` end to end, and every docs citation this module
+already makes.** No test here ever exercises more than one folder's worth of
+rows in a single response; no comment anywhere in this file or in
+`DECISIONS.md`/`README.md` names what Zoho's own docs say `messages/view`
+returns with `folderId` left out; and this client has never implemented,
+tested, or cited a folder-LISTING endpoint of any kind (the only place a
+`folderId` is ever learned is PER ROW, from `messages/view`'s own response,
+cached in `self._carpeta_por_mensaje`). So whether this call reaches every
+folder or only a default one is UNCONFIRMED -- this slice does not guess it
+either way, and does not invent a folder-listing endpoint that would be
+exactly that guess wearing a GET request.
+
+What IS already reachable, at zero extra cost (no new call, no new field):
+every row `listar_mensajes` already fetches this pass already carries its
+own `folderId` (used to populate `_carpeta_por_mensaje` already) and its own
+`receivedTime` (parsed into `MensajeResumen.recibido_en` already) -- so this
+slice tracks, as a free byproduct of the SAME loop, the newest `recibido_en`
+seen so far PER DISTINCT `folderId` (`self.carpetas_vistas`), read generically
+by `cli.py` (`getattr`, so every other provider -- none of which has this
+concept -- is skipped, never guessed) and folded into the pass summary /
+`estado` line ONLY when it ever sees MORE than one folder in a single pass:
+that is the one thing this data can prove outright (this call does reach
+more than a single default folder, at least sometimes), never the reverse --
+seeing exactly one folder this pass is NOT proof no other folder is
+reachable, only that no OTHER folder happened to hold matching mail this
+particular pass, so this never claims otherwise and never raises a false
+"all clear."
+
+Separately, `_obtener_account_id` already calls `GET /api/accounts` and
+silently keeps only `cuentas[0]`; this slice adds `self.cuentas_totales`,
+the real length of that list, read the same generic way and folded into the
+same line ONLY when it is more than 1 -- the second half of the live
+concern (mail in a second Zoho account on the same mailbox would never
+reach this connector at all) is now at least VISIBLE, the first time it is
+ever true, rather than silently discarded the way `cuentas[0]` already was
+before this slice.
+
+The literal, fuller ask -- enumerate every folder on the account (not only
+the ones a pass's own rows happen to mention) and flag one that is neither
+read nor excluded yet holds mail newer than the cursor, the way `cliente_
+imap.py`'s own `carpetas_configuradas_sin_coincidencia` does for IMAP -- is
+NOT built here: it needs a folder-listing capability this client has never
+had and this repository has never confirmed exists in any particular shape,
+and inventing one now, with no network access and no live Zoho mailbox to
+check it against, is exactly the guess the live report asked this slice not
+to make. Named as an open follow-up instead (see README.md/DECISIONS.md).
 """
 
 from __future__ import annotations
@@ -351,6 +404,22 @@ class ZohoMailClient:
         # `getattr(proveedor, ..., 0)`).
         self.reintentos_usados = 0
         self._account_id: str | None = None
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- the real length of
+        # `GET /api/accounts`' own `data` list, set once by `_obtener_
+        # account_id` the first time it is called; `None` until then (never
+        # a guessed value), read generically by `cli.py` the same `getattr`
+        # way as every other optional counter and surfaced ONLY when it is
+        # more than 1 -- see this module's own docstring.
+        self.cuentas_totales: int | None = None
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- `folderId` ->
+        # newest `recibido_en` seen so far THIS pass, across every row
+        # `listar_mensajes` actually yields; a free byproduct of the same
+        # loop that already learns `folderId` per row for `_carpeta_por_
+        # mensaje` below. Read generically by `cli.py` and surfaced in the
+        # pass summary ONLY when it holds more than one folder -- see this
+        # module's own docstring for exactly what that can and cannot
+        # prove.
+        self.carpetas_vistas: dict[str, datetime.datetime] = {}
         # `messageId` -> `folderId`, learned from `listar_mensajes`'s own
         # listing -- `listar_adjuntos_metadata`/`obtener_mensaje_completo`
         # need `folderId` to build their own endpoint path and have no
@@ -446,6 +515,7 @@ class ZohoMailClient:
             cuentas = cuerpo.get("data") or []
             if not cuentas:
                 raise ZohoErrorTransitorio("cuentas", clase_excepcion="SinCuentas")
+            self.cuentas_totales = len(cuentas)
             self._account_id = str(cuentas[0]["accountId"])
         return self._account_id
 
@@ -484,6 +554,12 @@ class ZohoMailClient:
                 if resumen.recibido_en < desde_utc:
                     return
                 self._carpeta_por_mensaje[resumen.id] = carpeta_id
+                # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- a free
+                # byproduct of this same row: the newest `recibido_en` this
+                # pass has seen so far in THIS folder, never a second call.
+                visto_antes = self.carpetas_vistas.get(carpeta_id)
+                if visto_antes is None or resumen.recibido_en > visto_antes:
+                    self.carpetas_vistas[carpeta_id] = resumen.recibido_en
                 yield resumen
             if len(filas) < _TAMANO_PAGINA:
                 return
