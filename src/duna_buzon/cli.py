@@ -829,9 +829,10 @@ def _ejecutar_una_fuente(
             faltantes = carpetas_configuradas_sin_coincidencia()
             if faltantes:
                 print(
-                    f"fuente={fuente.id} warning: carpetas={list(faltantes)} matches no folder on "
-                    "the server anymore -- mail filed there will never be read. Run "
-                    f"'carpetas {fuente.id}' to see the real folder names, then "
+                    f"fuente={fuente.id} warning: carpetas={list(faltantes)} no longer match an "
+                    "included folder on the server -- renamed, deleted, or now carrying an "
+                    "excluded flag -- mail filed there will never be read. Run "
+                    f"'carpetas {fuente.id}' to see the real folder names and their flags, then "
                     f"'fijar-carpetas {fuente.id} --carpeta <nombre>' to fix it.",
                     file=sys.stderr,
                 )

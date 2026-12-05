@@ -1097,30 +1097,37 @@ class ClienteImap:
 
     def carpetas_configuradas_sin_coincidencia(self) -> tuple[str, ...]:
         """Which of `self._carpetas`' own entries (an operator's
-        `--carpeta` filter, `BUZON-IMAP-CARPETAS-INCLUIDAS-1`) matched NO
-        folder the server's `LIST` returned on the LAST `listar_mensajes`
-        pass -- a folder renamed or deleted AFTER this source already
-        synced successfully once (`BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1`):
-        `cli.py`'s own `_verificar_carpetas_tras_entrar` only ever asked
-        this ONCE, at `entrar` time, and a LATER rename of one of several
-        configured folders stays invisible forever as long as any sibling
-        folder keeps seeing mail (the whole-source silence alert resets on
-        ANY folder's own `vistos > 0`). Reuses the exact matching
-        `_carpeta_en_lista` already applies the other way around (a real
-        folder name against the whole filter list) for each configured
-        entry on its own, so a rename that only drops ONE of several
+        `--carpeta` filter, `BUZON-IMAP-CARPETAS-INCLUIDAS-1`) match NO
+        INCLUDED folder the server's `LIST` returned on the LAST
+        `listar_mensajes` pass -- either because the name itself is gone
+        (renamed or deleted AFTER this source already synced successfully
+        once, `BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1`), or because a folder
+        that still carries the exact name now also carries an excluded
+        SPECIAL-USE flag (`\\Trash`/`\\Junk`/etc., the same EXCLUSION
+        `-AC`'s own first follow-up named as a narrower, later gap:
+        matching the raw name alone would have stayed quiet about this
+        case, because the name still "matches" at the `LIST` level even
+        though `_incluida` would now reject it). `cli.py`'s own
+        `_verificar_carpetas_tras_entrar` only ever asked the name question,
+        ONCE, at `entrar` time, and a LATER change of either kind to one of
+        several configured folders stays invisible forever as long as any
+        sibling folder keeps seeing mail (the whole-source silence alert
+        resets on ANY folder's own `vistos > 0`). Reuses the exact matching
+        `_carpeta_en_lista`/`_carpeta_excluida` already apply elsewhere (the
+        same cached flags `_incluida` reads, never a second `LIST` call) for
+        each configured entry on its own, so a change to only ONE of several
         entries is caught too, not only the degenerate case where every
-        entry stops matching at once. Returns `()` when `self._carpetas`
-        is `None` (no filter configured -- nothing to miss) or no pass has
-        run yet; never issues its own `LIST` call."""
+        entry stops matching at once. Returns `()` when `self._carpetas` is
+        `None` (no filter configured -- nothing to miss) or no pass has run
+        yet; never issues its own `LIST` call."""
         if not self._carpetas or self._ultima_lista_carpetas_cruda is None:
             return ()
         return tuple(
             entrada
             for entrada in self._carpetas
             if not any(
-                _carpeta_en_lista(nombre, delimitador, (entrada,))
-                for _banderas, delimitador, nombre in self._ultima_lista_carpetas_cruda
+                _carpeta_en_lista(nombre, delimitador, (entrada,)) and not _carpeta_excluida(banderas, nombre)
+                for banderas, delimitador, nombre in self._ultima_lista_carpetas_cruda
             )
         )
 
