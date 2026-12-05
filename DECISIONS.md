@@ -16069,3 +16069,166 @@ below depends on. Carried forward unchanged, same order:
 6. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AN -- `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1` was already closed; the Gmail restart proof it was missing gets built instead (2026-12-04)
+
+### Why
+
+Carlos, through the desk (`ORCH-CARLOS-DELEGATES-TIER-1-1`, "please keep everything moving ... don't let
+anyone to get caught, and put work in every queue"). This dispatch's own TAKE FIRST named
+`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1` as the highest remaining mail-loss risk -- "nobody has confirmed
+whether `gmail.py`'s listing comes back ascending ... make the checkpoint not depend on the provider's
+order" -- citing eighteen sweeps' worth of "unconfirmed" entries in this very file (`-S` through `-AM`,
+most recently `DECISIONS.md:16049`).
+
+### What this slice found, verified against the code, not the sentence
+
+The fix the TAKE FIRST item asked for was already built, nine sweeps ago, as its own named ledger entry:
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-P` / `BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`
+(`02fb88cdacb4fe2609d03380ebb256f904ea3a76`, merged `04b7440fc10a96b470a49680ff8d45468baf682f`, its own
+ledger entry `d49e5a1124ab47dddb34af0fbd177a8ca68bbf1e`), all three reachable from `main` today. Read
+directly:
+
+- `gmail.py:436` and `zoho.py:373` both set `self.orden_fecha_ascendente_confirmado = False` -- `graph.py`
+  requests `$orderby=receivedDateTime asc` (confirmed safe, no flag needed) and `cliente_imap.py` never
+  relies on this at all (its own per-folder UID watermark resumes correctly regardless of date order), so
+  every one of the four provider clients is already covered, exactly as the TAKE FIRST instruction asked
+  ("apply the same guard to every provider client whose checkpoint has the same shape, and say which
+  ones").
+- `sincronizar.py:481-487` (`_avanzar`'s own `cursor_seguro`) freezes the LIVE, mid-pass checkpoint at
+  `cursor_inicial` for the whole pass whenever `getattr(proveedor, "orden_fecha_ascendente_confirmado",
+  True)` is `False` -- the exact mechanism the TAKE FIRST instruction's own suggested shape (sort each page
+  by a stable key, advance only past the max actually processed) would have achieved by a different route:
+  this one never trusts a live checkpoint at all for an unconfirmed-order provider, rather than re-sorting
+  pages, so it is safe under ANY order a page could come back in -- ascending, descending, or genuinely
+  shuffled -- not only the two shapes `graph.py`/`cliente_imap.py` are confirmed to avoid.
+- `sincronizar.py:754` (`cursor_final_seguro`, the end-of-pass return) is NOT capped by this flag, and
+  correctly so: once `listar_mensajes`'s own generator is exhausted normally, `max(cursor_final, ...)`
+  (`_avanzar`, line 443) has already seen every message in range regardless of the order they arrived in,
+  so the final value is always the true maximum -- order only matters for a checkpoint taken WHILE the
+  generator could still have older messages queued behind it, which is exactly what the live-checkpoint
+  cap above protects.
+- `tests/test_sincronizar.py::test_punto_de_control_se_congela_cuando_el_proveedor_no_confirma_orden_
+  ascendente` already proves the live-checkpoint freeze with a two-message newer-then-older pair, and
+  `test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada` already
+  proves the real end-to-end guarantee ("loses no message, does not reprocess one") against a REAL
+  `ZohoMailClient`, across two actual `ejecutar_pasada` calls with a genuine restart.
+
+The eighteen "unconfirmed" follow-up entries since `-P` were not wrong about what remains open: every one
+of them, read in full rather than by their own repeated one-line summary, names the SAME residual piece --
+confirming Gmail's REAL listing order against a live account, so the whole-pass cap could eventually be
+LIFTED for Gmail specifically (it is already permanent and correct for Zoho, confirmed newest-first by
+`BUZON-ZOHO-SORT-ORDER-CONFIRM-1`'s own docs read). That confirmation needs exactly the live account this
+dispatch -- and the one before it, and the one before that -- was told never to use. The TAKE FIRST
+instruction's own literal ask ("make the checkpoint not depend on the provider's order", "do NOT try to
+confirm it against a real account") was mis-stated as still-open buildable work; in substance it is done,
+and the only genuinely open piece is the live-account confirmation this dispatch is also forbidden from
+attempting. Falling back, per this dispatch's own instruction, to: **NONE NEW THIS ROUND** for the
+TAKE FIRST item itself.
+
+One real, buildable gap WAS found in re-verifying this: the end-to-end restart proof
+(`test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_a_mitad_de_pasada`) exists
+only for `ZohoMailClient`. `gmail.py` is the provider the TAKE FIRST instruction itself named as the
+highest-value remaining risk ("nobody has confirmed whether `gmail.py`'s listing comes back ascending"),
+and it carries the identical `orden_fecha_ascendente_confirmado = False` cap, but had no equivalent proof
+against a real `GmailClient` -- only the two-message, fake-provider unit test shared with Zoho and Graph.
+
+### What this slice built
+
+`tests/test_sincronizar.py::test_gmail_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitorio_
+a_mitad_de_pasada` -- the Gmail twin of the existing Zoho restart test, against a real `GmailClient`: a
+`/users/me/messages` listing that returns the NEWER of two matching messages first (the worst case this
+cap exists to cover, never confirmed impossible for Gmail), a transient Finanzas failure on the OLDER one
+that exhausts `finanzas.py`'s own in-pass retry budget, and a genuine restart -- a second real
+`ejecutar_pasada` call, against a fresh `GmailClient` instance, with `cursor_inicial` set to exactly what
+the first pass persisted. Proves the SAME two guarantees the Zoho test proves, now for the provider this
+dispatch's own TAKE FIRST singled out: the older message is reachable and genuinely forwarded on restart
+(`reenviados == 1`), and the newer one, re-scanned by the ordinary overlap window, is reported `duplicated`
+by Finanzas' own idempotency on `id_externo`, never forwarded twice (`duplicados == 1`) -- no message lost,
+none reprocessed as a second real forward. No change to `src/` was needed or made: the mechanism this test
+exercises (`gmail.py:436`, `sincronizar.py:481-487`) was already correct; only its own proof was missing.
+
+### Every other open follow-up named in this file from 2026-12-04, re-verified against the code
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs -- this dispatch has no network access to either.
+2. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, re-confirmed absent this slice by `grep -n
+   es_html src/duna_buzon/zoho.py`, nothing): whether Zoho's own API ever returns a genuinely un-normalised
+   plain body is a fact about a third-party API this dispatch has no network access to confirm, never
+   guessed.
+3. Per-message (rather than per-source) isolation tracking (unchanged): would need a new field on each of
+   the four providers' own listing calls, persisting some per-message identity across passes -- and
+   invariant 2 ("no sender, subject, body, filename, attachment byte, token, cache, or Graph message id is
+   ever printed or logged") means that identity could never be the provider's own raw id without first
+   answering what it should be instead (a hash? of what, exactly?) and how an `alertas --json` consumer
+   would ever describe it -- a genuine design ruling, not a mechanical reuse of this slice's own fix.
+4. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow.
+5. `total_diario.json`'s UTC-midnight label (`-U`, a ruling), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a
+   ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), a far-past `Date` header's own bound (`-U`,
+   a ruling) -- each needs a decision or a wire change outside this repository's own `touches:`.
+6. Operator-clarity and cosmetic items, unchanged: the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-STATUS-BACKLOG-AUTOMATICO-1` (a cadence/opt-in design
+   question), the nested `message/rfc822` gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic, bytes
+   never lost), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (consistency-only), `FinanzasClient.
+   reintentos_usados` not surfaced in `estado`/`historial.jsonl` (an observability nicety), the
+   `duna-deploy-buzon status` systemctl/file-drift line-prefix ambiguity named by `-AM`.
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+Nothing on this list outranks the gap this slice closed by the stated criterion (mail lost or duplicated
+first, a silent stop second, operator clarity third): every item above is blocked on a real account/live
+third-party docs this dispatch has no access to, a design ruling, a cross-repo dependency, or is cosmetic
+with no data ever lost.
+
+### Tests, measured
+
+1 new `def test_` (`git diff -- tests/ | grep -c "^+def test_"`), in `tests/test_sincronizar.py`, described
+above.
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1469 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1445 passed, 24 skipped in 300.07s (0:05:00)
+
+Reconciled against the prior floor (`-AM`'s own measured 1468 collected / 1444 passed / 24 skipped,
+`DECISIONS.md:16011-16015`): 1469 - 1468 = 1 new collected, 1445 - 1444 = 1 new passed, 24 - 24 = 0 new
+skipped -- matching the 1 new test item exactly, 0 new failures, nothing pre-existing broke.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- no on-disk state file's own shape changed; this slice adds one test function and
+one DECISIONS.md entry, nothing else. No cross-repo contract or DTO change -- `finanzas.py` and `cuenta.py`
+are both untouched; the Finanzas wire fields this new test's own fake simulator reads (`recibido_en`) are
+read verbatim from this repository's own `_meta_json_desde_multipart` helper, already used by the Zoho
+test it mirrors, never guessed. No customer-facing bytes -- this repository has no product, no UI and no
+customer or operator other than Carlos acting as this system's own administrator; nothing here is printed
+or logged differently. All three clear, so this slice merges on green without waiting for further approval,
+inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own TAKE FIRST item turned out to already be built; rather than report nothing, this slice
+verified that claim against the code in full (not just the repeated one-line summary eighteen sweeps had
+carried forward), found the one real, narrow gap the verification itself exposed -- Gmail, the provider the
+TAKE FIRST instruction named as highest-risk, had no end-to-end restart proof, only Zoho did -- and closed
+it with a test that mirrors the existing Zoho one exactly, so a future reader comparing the two sees the
+same guarantee proven the same way for both providers that need it.
+
+### Open follow-ups, ranked
+
+Unchanged from the list above (this slice's own "Every other open follow-up" section): `BUZON-ZOHO-
+MENSAJE-AUSENTE-1`, `zoho.py`'s missing `es_html`, per-message isolation tracking (a ruling), `BUZON-GRAPH-
+ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, three rulings (`total_diario.
+json`'s UTC-midnight label, `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`, the far-past `Date` header bound),
+one cross-repo census (`BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`), and the remaining operator-clarity/cosmetic
+items. **New, named here**: `gmail.py`'s own real listing order stays the single highest-value item any
+future sweep with live-account access should confirm first -- not because the connector is unsafe without
+it (it is already safe, permanently, via the cap this slice re-verified), but because confirming it
+ascending would let Gmail recover the SAME incremental mid-pass checkpointing Graph already has, instead of
+re-scanning its whole backlog on every interrupted pass, exactly as `-P`'s own entry already said.
