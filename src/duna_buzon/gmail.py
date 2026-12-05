@@ -104,6 +104,20 @@ leaf list, so two such attachments in the same message never collide) so
 hand (`hoja.datos`) instead of an `attachments.get` call that would 404
 anyway -- there is no id to fetch with -- and only reaches the network
 for an attachment Gmail genuinely did not embed.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD: `attachments.get`'s own 404 --
+the one Gmail call keyed to a message already listed that can still hit
+the network AFTER `_mensaje_completo_crudo`'s cache for that message was
+already consulted, since an attachment's own content is fetched only once
+a rule has matched -- no longer raises `GmailErrorTransitorio` (the whole-
+pass-stopping type `sincronizar.py`'s own per-message `try` deliberately
+re-raises). `GmailMensajeAusenteError` instead, mirroring Graph's and
+IMAP's identical fix for the same shape of gap
+(BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB): the account's own owner
+deleted or moved that one message (or Gmail dropped just that attachment)
+between the listing and this call, isolated to that ONE message by the
+existing generic `except Exception` instead of stopping every other
+message still queued in the same pass.
 """
 
 from __future__ import annotations
@@ -173,6 +187,35 @@ class GmailErrorTransitorio(GmailError, ProveedorErrorTransitorio):
     """Any other failed Gmail call: a non-200/401 status, or a connection
     failure. Treated as transient -- the pass stops, the next scheduled run
     retries."""
+
+
+class GmailMensajeAusenteError(GmailError):
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD -- Gmail answered 404 to
+    the one call this client makes that is keyed to a message already
+    listed but no longer cached: `users.messages.attachments.get` (`paso=
+    "adjunto"`), issued by `obtener_mensaje_completo`'s own per-attachment
+    loop AFTER `_mensaje_completo_crudo`'s cache for that message has
+    already been consulted. The message `listar_mensajes` already yielded,
+    or one of its attachments, is simply GONE by now -- moved, archived or
+    deleted by the account's own owner between that listing and this later
+    call, the identical shape `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB`
+    already fixed for Graph (`GraphMensajeAusenteError`) and IMAP
+    (`ClienteImapMensajeAusenteError`). Deliberately NOT a
+    `ProveedorErrorTransitorio`, unlike `GmailErrorTransitorio`: before this
+    slice, this exact 404 raised THAT type instead, which `sincronizar.
+    ejecutar_pasada`'s own per-message `try` explicitly re-raises rather
+    than isolates (it exists for a genuine, possibly-recurring protocol
+    problem) -- so one email Carlos happened to read, move or delete on his
+    phone while a scheduled pass was reading the SAME mailbox stopped the
+    WHOLE pass right there, every later message in that run left
+    unprocessed until the next 10-minute timer. Never raised for `paso=
+    "mensaje"`: that fetch is always served from `_mensaje_completo_crudo`'s
+    own cache once a message has been yielded (the cache entry is only
+    evicted after `sincronizar.py` finishes using it), so a live 404 on that
+    step can only happen during `listar_mensajes`'s own FIRST fetch, already
+    isolated there by `_ERRORES_DE_CONTENIDO_AISLABLES` -- never `"listar"`
+    or `"marca_buzon"` either, both mailbox-wide, where a 404 is a real
+    configuration problem, not "one message is gone"."""
 
 
 # Raised by one message's own `format=full` fetch (`GmailErrorTransitorio`,
@@ -433,6 +476,11 @@ class GmailClient:
             return
         if respuesta.status_code == 401:
             raise GmailAutenticacionError(paso, http_status=401)
+        if respuesta.status_code == 404 and paso == "adjunto":
+            # The command reached Gmail fine; there is simply nothing left
+            # at this attachment id -- never a protocol problem (see
+            # `GmailMensajeAusenteError`'s own docstring).
+            raise GmailMensajeAusenteError(paso, http_status=404)
         raise GmailErrorTransitorio(paso, http_status=respuesta.status_code)
 
     def _mensaje_completo_crudo(self, id_mensaje: str) -> tuple[dict, list[_ParteGmail]]:
@@ -694,6 +742,6 @@ class GmailClient:
                 f"/users/me/messages/{id_mensaje}/attachments/{metadato.id}", paso="adjunto"
             )
             self._exigir_ok(respuesta, paso="adjunto")
-        except GmailErrorTransitorio:
+        except (GmailErrorTransitorio, GmailMensajeAusenteError):
             return None
         return _decodificar_base64url(respuesta.json().get("data"))

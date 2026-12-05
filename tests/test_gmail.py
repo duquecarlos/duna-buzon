@@ -7,7 +7,13 @@ import httpx
 import pytest
 
 from duna_buzon import temporizadores
-from duna_buzon.gmail import AdjuntoMetadata, GmailAutenticacionError, GmailClient, GmailErrorTransitorio
+from duna_buzon.gmail import (
+    AdjuntoMetadata,
+    GmailAutenticacionError,
+    GmailClient,
+    GmailErrorTransitorio,
+    GmailMensajeAusenteError,
+)
 
 _DESDE = datetime.datetime(2026, 3, 1, tzinfo=datetime.UTC)
 
@@ -236,6 +242,84 @@ def test_el_cliente_usa_el_timeout_explicito_compartido() -> None:
         assert cliente._cliente.timeout == temporizadores.TIMEOUT_HTTPX
     finally:
         cliente.cerrar()
+
+
+# ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD -- a message's own attachment
+# vanishing between `listar_mensajes` and `obtener_mensaje_completo`'s own
+# later `attachments.get` call no longer stops the whole pass, mirroring
+# `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB`'s identical fix for Graph/IMAP.
+# ---------------------------------------------------------------------------
+
+
+def test_gmail_404_en_adjunto_no_es_transitorio() -> None:
+    # The account's own owner can delete or move a message (or Gmail can
+    # drop just this one attachment) AFTER the message's own `format=full`
+    # fetch already cached its metadata and BEFORE this later, separate
+    # `attachments.get` call for its content.
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [_parte_cuerpo("text/plain", b"cuerpo"), _parte_adjunto(nombre="factura.pdf", id_adjunto="a1")],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/attachments/a1"):
+            return httpx.Response(404, json={"error": {"code": 404, "message": "Not Found"}})
+        return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+
+    cliente = _cliente_con(handler)
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    with pytest.raises(GmailMensajeAusenteError) as excinfo:
+        cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+    assert excinfo.value.motivo == "gmail adjunto http=404"
+    # NOT `ProveedorErrorTransitorio`: `sincronizar.py`'s own per-message
+    # `try` re-raises every one of those unchanged (meant for a genuine,
+    # possibly-recurring protocol problem), which would stop the WHOLE pass
+    # over one email the owner simply moved while this pass was reading it.
+    assert not isinstance(excinfo.value, GmailErrorTransitorio)
+    from duna_buzon.proveedor_errores import ProveedorErrorTransitorio
+
+    assert not isinstance(excinfo.value, ProveedorErrorTransitorio)
+
+
+def test_gmail_404_en_listar_sigue_siendo_transitorio() -> None:
+    # `"listar"` is a mailbox-wide collection query, never keyed by one
+    # message id -- a 404 there stays exactly what it already was.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": "not found"})
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(GmailErrorTransitorio) as excinfo:
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert excinfo.value.motivo == "gmail listar http=404"
+
+
+def test_obtener_adjunto_crudo_404_en_attachments_get_devuelve_none_nunca_lanza() -> None:
+    # `obtener_adjunto_crudo`'s own promise ("never raises on a transient
+    # failure") must hold for a vanished attachment too, exactly like it
+    # already does for `GmailErrorTransitorio`.
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            _parte_cuerpo("text/plain", b""),
+            _parte_mensaje_anidado(contenido=b"", con_attachment_id=True),
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/attachments/rfc822-1"):
+            return httpx.Response(404, json={"error": "not found"})
+        return httpx.Response(200, json=_mensaje_json("m1", payload=payload))
+
+    cliente = _cliente_con(handler)
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    metadato = next(m for m in metadatos if m.es_mensaje_anidado)
+    crudo = cliente.obtener_adjunto_crudo("m1", metadato)
+    cliente.cerrar()
+
+    assert crudo is None
 
 
 # ---------------------------------------------------------------------------
