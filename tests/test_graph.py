@@ -12,7 +12,9 @@ from duna_buzon.graph import (
     GraphAutenticacionError,
     GraphClient,
     GraphErrorTransitorio,
+    GraphMensajeAusenteError,
 )
+from duna_buzon.proveedor_errores import ProveedorErrorTransitorio
 
 _DESDE = datetime.datetime(2026, 3, 1, tzinfo=datetime.UTC)
 
@@ -268,6 +270,67 @@ def test_graph_error_en_adjunto_individual_nombra_el_paso() -> None:
         cliente.obtener_mensaje_completo("m1", [_metadato()])
     cliente.cerrar()
     assert excinfo.value.motivo == "graph adjunto http=500"
+
+
+def test_graph_404_en_mensaje_no_es_transitorio() -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB -- the account's own owner
+    # can move, archive or delete a message AFTER `listar_mensajes` already
+    # listed it and BEFORE `obtener_mensaje_completo`'s own later GET of
+    # the SAME id -- Graph answers that GET 404, not a protocol problem.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(GraphMensajeAusenteError) as excinfo:
+        cliente.obtener_mensaje_completo("m1", [])
+    cliente.cerrar()
+    assert excinfo.value.motivo == "graph mensaje http=404"
+    # NOT `ProveedorErrorTransitorio`: `sincronizar.py`'s own per-message
+    # `try` re-raises every one of those unchanged (meant for a genuine,
+    # possibly-recurring protocol problem), which would stop the WHOLE pass
+    # over one email the owner simply moved while this pass was reading it.
+    assert not isinstance(excinfo.value, GraphErrorTransitorio)
+    assert not isinstance(excinfo.value, ProveedorErrorTransitorio)
+
+
+def test_graph_404_en_adjuntos_y_adjunto_tampoco_es_transitorio() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(GraphMensajeAusenteError):
+        cliente.listar_adjuntos_metadata("m1")
+    with pytest.raises(GraphMensajeAusenteError):
+        cliente.obtener_mensaje_completo("m1", [_metadato()])
+    cliente.cerrar()
+
+
+def test_graph_404_en_listar_sigue_siendo_transitorio() -> None:
+    # `"listar"` is a mailbox-wide collection query, never keyed by one
+    # message id -- a 404 there is a real configuration problem (a bad
+    # folder id), never "one message vanished", so it must stay exactly
+    # what it already was.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"code": "ErrorFolderNotFound"}})
+
+    cliente = _cliente_con(handler)
+    with pytest.raises(GraphErrorTransitorio) as excinfo:
+        list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+    assert excinfo.value.motivo == "graph listar http=404"
+
+
+def test_obtener_adjunto_crudo_404_devuelve_none_nunca_lanza() -> None:
+    # `obtener_adjunto_crudo`'s own promise ("never raises on a transient
+    # failure") must hold for a vanished attachment too, exactly like it
+    # already does for `GraphErrorTransitorio`.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+
+    cliente = _cliente_con(handler)
+    crudo = cliente.obtener_adjunto_crudo("m1", _metadato())
+    cliente.cerrar()
+    assert crudo is None
 
 
 # ---------------------------------------------------------------------------

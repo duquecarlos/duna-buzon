@@ -24,11 +24,15 @@ from duna_buzon.cliente_imap import (
     ClienteImapAutenticacionError,
     ClienteImapConexionError,
     ClienteImapErrorTransitorio,
+    ClienteImapMensajeAusenteError,
     DiagnosticoCarpeta,
     DiagnosticoCarpetaNoLeida,
 )
+from duna_buzon.finanzas import MetaEntrada, ResultadoEnvio
 from duna_buzon.graph import AdjuntoMetadata, _REINTENTOS_MAXIMOS
 from duna_buzon.proveedor_errores import ProveedorErrorTransitorio
+from duna_buzon.reglas import Reglas
+from duna_buzon.sincronizar import ejecutar_pasada
 
 _MESES_INDICE = {
     mes: i + 1
@@ -1738,6 +1742,100 @@ def test_examine_fallido_en_una_carpeta_no_bloquea_las_demas() -> None:
 
     assert {m.asunto for m in resultado} == {"debe aparecer"}
     assert cliente.omitidos_por_error_proveedor == 1
+
+
+def test_mensaje_desaparecido_entre_listar_y_obtener_cuerpo_no_es_transitorio() -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB -- the account's own owner
+    # can move, archive or delete a message AFTER `listar_mensajes`'s own
+    # `UID SEARCH` already put it in this pass's candidate list and its own
+    # combined header/BODYSTRUCTURE FETCH already succeeded (both run
+    # inside `listar_mensajes` itself, before this message is ever
+    # yielded) -- but BEFORE `obtener_mensaje_completo`'s own LATER fetch
+    # of its body, which `sincronizar.ejecutar_pasada` only issues once
+    # this message is already in hand. The server answers that later
+    # FETCH `OK`, with no data at all for a UID it no longer has.
+    inbox = _CarpetaFalsa(nombre="INBOX", mensajes={1: _mensaje_simple(1, asunto="se movera")})
+    with _ServidorImapFalso(carpetas=[inbox]) as servidor:
+        cliente = _cliente(servidor)
+        resultado = list(cliente.listar_mensajes(_DESDE))
+        assert [m.id for m in resultado] == ["1"]
+
+        del inbox.mensajes[1]
+
+        with pytest.raises(ClienteImapMensajeAusenteError) as info:
+            cliente.obtener_mensaje_completo("1", [])
+        cliente.cerrar()
+
+    # NOT `ClienteImapErrorTransitorio`, and never a `ProveedorErrorTransitorio`
+    # at all: `sincronizar.py`'s own per-message `try` re-raises every
+    # `ProveedorErrorTransitorio` unchanged, meant for a genuine,
+    # possibly-recurring protocol problem -- a vanished message is neither,
+    # and misclassifying it that way stops the WHOLE pass over one email
+    # the owner simply moved while this pass was reading it.
+    assert not isinstance(info.value, ClienteImapErrorTransitorio)
+    assert not isinstance(info.value, ProveedorErrorTransitorio)
+
+
+def test_mensaje_desaparecido_a_mitad_de_pasada_no_detiene_las_demas() -> None:
+    """The same vanish, end to end: a REAL `sincronizar.ejecutar_pasada`
+    over a REAL `ClienteImap`, with two messages in the same folder. The
+    first vanishes in the exact window named above; the second is
+    untouched. Before this slice, the first message's vanish raised
+    `ClienteImapErrorTransitorio` from inside `obtener_mensaje_completo` --
+    `ejecutar_pasada`'s own per-message `try` re-raises any
+    `ProveedorErrorTransitorio` rather than isolating it -- so the pass
+    stopped right there and the second, perfectly healthy message was
+    never even attempted."""
+    inbox = _CarpetaFalsa(
+        nombre="INBOX",
+        mensajes={
+            1: _mensaje_simple(1, internaldate="01-Mar-2026 10:00:00 +0000", asunto="se movera"),
+            2: _mensaje_simple(2, internaldate="02-Mar-2026 10:00:00 +0000", asunto="factura"),
+        },
+    )
+    reglas = Reglas(desde=_DESDE, remitentes=("a@b.com",), palabras=())
+
+    class _FinanzasFalso:
+        def __init__(self) -> None:
+            self.asuntos_recibidos: list[str | None] = []
+
+        def enviar_entrada(self, meta: MetaEntrada, adjuntos: object) -> ResultadoEnvio:
+            self.asuntos_recibidos.append(meta.asunto)
+            return ResultadoEnvio(estado="forwarded")
+
+    with _ServidorImapFalso(carpetas=[inbox]) as servidor:
+        cliente = _cliente(servidor)
+
+        obtener_real = cliente.obtener_mensaje_completo
+
+        def _obtener_con_desaparicion_del_primero(
+            id_mensaje: str, metadatos_adjuntos: object
+        ) -> object:
+            # The owner's own action lands right here: AFTER this provider
+            # already handed `ejecutar_pasada` the first message, but
+            # BEFORE it fetches that message's own content -- exactly the
+            # ordering a real pass follows, one message start to finish
+            # before the next is even looked at.
+            if id_mensaje == "1":
+                del inbox.mensajes[1]
+            return obtener_real(id_mensaje, metadatos_adjuntos)
+
+        cliente.obtener_mensaje_completo = _obtener_con_desaparicion_del_primero  # type: ignore[method-assign]
+
+        finanzas = _FinanzasFalso()
+        resultado = ejecutar_pasada(
+            proveedor=cliente,
+            cliente_finanzas=finanzas,  # type: ignore[arg-type]
+            reglas=reglas,
+            cursor_inicial=_DESDE,
+        )
+        cliente.cerrar()
+
+    assert resultado.detenida_por_error_transitorio is False
+    assert resultado.motivo is None
+    assert finanzas.asuntos_recibidos == ["factura"]
+    assert resultado.contadores.omitidos_por_413_422 == 1
+    assert resultado.contadores.reenviados == 1
 
 
 class _ConexionQueRompe:
