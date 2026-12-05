@@ -281,6 +281,10 @@ def test_503_de_finanzas_detiene_la_pasada_y_no_persiste_cursor(tmp_path) -> Non
     )
 
     assert resultado.detenida_por_error_transitorio
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a Finanzas-side transient
+    # stop also sets the Finanzas-specific flag `alerta.py`'s new per-source
+    # marker reads.
+    assert resultado.detenida_por_error_transitorio_finanzas
     assert not resultado.debe_persistir_cursor
     assert resultado.motivo == "finanzas enviar http=503"
 
@@ -302,6 +306,7 @@ def test_conexion_rota_con_finanzas_detiene_la_pasada_con_la_clase_de_excepcion(
     )
 
     assert resultado.detenida_por_error_transitorio
+    assert resultado.detenida_por_error_transitorio_finanzas
     assert not resultado.debe_persistir_cursor
     assert resultado.motivo == "finanzas enviar error=ConnectError"
 
@@ -1151,6 +1156,11 @@ def test_timeout_de_graph_persistente_detiene_la_pasada_sin_persistir_cursor(tmp
     )
 
     assert resultado.detenida_por_error_transitorio
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a PROVIDER-side transient
+    # stop (Graph here) never sets the Finanzas-specific flag -- this
+    # source's own problem is with Graph, not Finanzas, so `alerta.py`'s
+    # new marker (and its remedy, which names Finanzas) must stay clear.
+    assert not resultado.detenida_por_error_transitorio_finanzas
     assert not resultado.debe_persistir_cursor
     assert resultado.motivo == "graph listar error=ReadTimeout"
     assert cliente_graph.reintentos_usados == 2
@@ -1236,6 +1246,7 @@ def test_502_persistente_en_todo_tamano_detiene_la_pasada_sin_persistir_cursor(t
     )
 
     assert resultado.detenida_por_error_transitorio
+    assert not resultado.detenida_por_error_transitorio_finanzas
     assert not resultado.debe_persistir_cursor
     assert resultado.cursor_final == _CURSOR_INICIAL
     assert resultado.motivo == "graph listar http=502"

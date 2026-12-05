@@ -299,6 +299,12 @@ class ResultadoPasadaReenvio:
     # object, never the code itself.
     confirmaciones_gmail: int = 0
     detenida_por_error_transitorio: bool = False
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- `sincronizar.
+    # ResultadoPasada`'s own twin: a SUBSET of `detenida_por_error_
+    # transitorio` above, `True` only when THIS stop is Finanzas returning
+    # `estado="retry"`, never an `R2Error` or Cuenta Duna being unreachable
+    # while confirming a forwarding sender.
+    detenida_por_error_transitorio_finanzas: bool = False
     detenida_por_rechazo_permanente: bool = False
     motivo: str | None = None
 
@@ -814,6 +820,7 @@ def ejecutar_pasada_reenvio(
                     contadores=contadores,
                     confirmaciones_gmail=confirmaciones_gmail,
                     detenida_por_error_transitorio=True,
+                    detenida_por_error_transitorio_finanzas=True,
                     motivo=_motivo_finanzas(resultado),
                 )
             # forwarded/duplicated/rejected above -- the pass continues,

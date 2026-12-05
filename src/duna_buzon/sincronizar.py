@@ -219,6 +219,16 @@ class ResultadoPasada:
     detenida_por_autenticacion: bool = False
     detenida_por_error_transitorio: bool = False
     detenida_por_rechazo_permanente: bool = False
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a SUBSET of
+    # `detenida_por_error_transitorio` above (never set without it): `True`
+    # only when THIS stop is specifically Finanzas returning
+    # `estado="retry"` after its own in-pass retries are exhausted
+    # (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`), never a provider-side
+    # `ProveedorErrorTransitorio`. `cli.py`'s own `alerta.
+    # marcar_finanzas_transitorio_consecutivas` reads this, not the broader
+    # flag, so a source wedged on its OWN provider is never counted as
+    # wedged on Finanzas.
+    detenida_por_error_transitorio_finanzas: bool = False
     # Which side (`graph`/`finanzas`), which step, and the HTTP status or
     # exception class -- set whenever any `detenida_por_*` flag above is
     # True. Never content: see `sincronizar.py`'s own `_motivo_finanzas` and
@@ -703,6 +713,7 @@ def ejecutar_pasada(
                     cursor_final=cursor_final,
                     cursor_proveedor_final=cursor_proveedor_final,
                     detenida_por_error_transitorio=True,
+                    detenida_por_error_transitorio_finanzas=True,
                     motivo=_motivo_finanzas(resultado),
                 )
     except ProveedorAutenticacionError as exc:

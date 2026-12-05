@@ -4850,6 +4850,226 @@ def test_sincronizar_cuenta_consecutivas_y_una_pasada_limpia_las_reinicia(
 
 
 # ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a source that hits the SAME
+# Finanzas-specific transient condition on every pass, after its own
+# in-pass retries run out, has no dedicated alert; this counts consecutive
+# passes stopped this way and alerts past
+# `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS`.
+# ---------------------------------------------------------------------------
+
+
+def test_estado_finanzas_transitorio_por_debajo_del_umbral_no_alerta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS - 1
+    )
+
+    assert cli.comando_estado(config) == 0
+    assert "ALERTA Finanzas transitorio" not in capsys.readouterr().out
+
+
+def test_estado_finanzas_transitorio_en_el_umbral_alerta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert (
+        f"fuente=hotmail-carlos ALERTA Finanzas transitorio durante "
+        f"{cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS} pasadas seguidas" in salida
+    )
+
+
+def test_estado_finanzas_transitorio_tiene_prioridad_sobre_silencio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    desde = datetime.datetime(2026, 11, 19, 8, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_ultimo_visto(str(directorio), desde)
+    monkeypatch.setattr(cli, "_ahora", lambda: desde + datetime.timedelta(hours=30))
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA Finanzas transitorio" in salida
+    assert "ALERTA silencio" not in salida
+
+
+def test_estado_auth_tiene_prioridad_sobre_finanzas_transitorio(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 11, 19, 8, tzinfo=datetime.UTC))
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA credencial caida" in salida
+    assert "ALERTA Finanzas transitorio" not in salida
+
+
+def test_estado_rechazo_permanente_tiene_prioridad_sobre_finanzas_transitorio(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=403",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA rechazo permanente" in salida
+    assert "ALERTA Finanzas transitorio" not in salida
+
+
+def test_estado_mensaje_aislado_tiene_prioridad_sobre_finanzas_transitorio(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA mensaje aislado" in salida
+    assert "ALERTA Finanzas transitorio" not in salida
+
+
+def test_alertas_json_lista_finanzas_transitorio(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert len(salida) == 1
+    assert salida[0]["fuente"] == "hotmail-carlos"
+    assert salida[0]["tipo"] == "finanzas_transitorio"
+    assert salida[0]["pasadas_consecutivas"] == cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+
+
+def test_alertas_json_finanzas_transitorio_por_debajo_del_umbral_no_lista_nada(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS - 1
+    )
+
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_estado_wire_para_finanzas_transitorio_manda_alerta_error(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-04T09:00:00Z", vistos=5, leyo_buzon=True)
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "error"
+
+
+def test_estado_wire_para_finanzas_transitorio_no_pisa_la_alerta_de_auth(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(
+        str(directorio), cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    )
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 12, 4, tzinfo=datetime.UTC))
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
+
+
+def test_sincronizar_finanzas_transitorio_consecutivas_y_una_pasada_limpia_las_reinicia(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end through `comando_sincronizar`: below the threshold no
+    alert fires, at the threshold exactly one fires, and a later pass that
+    does NOT stop this way clears the count back to zero."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    estado_detenida = {"valor": True}
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada",
+        lambda **kwargs: ResultadoPasada(
+            contadores=Contadores(vistos=1),
+            detenida_por_error_transitorio=estado_detenida["valor"],
+            detenida_por_error_transitorio_finanzas=estado_detenida["valor"],
+            motivo="finanzas enviar http=503" if estado_detenida["valor"] else None,
+        ),
+    )
+
+    umbral = cli.UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    for _ in range(umbral - 1):
+        assert cli.comando_sincronizar(config) == 1
+        capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    assert cli.comando_sincronizar(config) == 1
+    capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert [entrada["tipo"] for entrada in salida] == ["finanzas_transitorio"]
+    assert salida[0]["pasadas_consecutivas"] == umbral
+
+    estado_detenida["valor"] = False
+    assert cli.comando_sincronizar(config) == 0
+    capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+# ---------------------------------------------------------------------------
 # The Cuenta heartbeat gets the same visibility (BUZON-SIGUIENTE-
 # SEGUIMIENTO-2026-12-04-A)
 # ---------------------------------------------------------------------------

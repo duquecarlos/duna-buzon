@@ -741,6 +741,9 @@ def test_un_error_transitorio_de_finanzas_detiene_la_pasada_y_no_mueve_el_objeto
     finanzas.cerrar()
 
     assert resultado.detenida_por_error_transitorio is True
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- the Finanzas-specific
+    # flag `alerta.py`'s new per-source marker reads.
+    assert resultado.detenida_por_error_transitorio_finanzas is True
     assert resultado.motivo == "finanzas enviar http=503"
     assert r2.movimientos == []
     assert clave in r2.objetos
@@ -1016,6 +1019,10 @@ def test_cuenta_inalcanzable_en_el_gate_de_remitente_detiene_la_pasada_sin_poste
 
     assert llamadas == []
     assert resultado.detenida_por_error_transitorio is True
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- this is CUENTA being
+    # unreachable, not Finanzas, so the Finanzas-specific flag must stay
+    # clear.
+    assert resultado.detenida_por_error_transitorio_finanzas is False
     assert resultado.motivo == "cuenta remitente http=503"
     assert r2.movimientos == []
     assert clave in r2.objetos
@@ -1040,6 +1047,7 @@ def test_sin_cliente_cuenta_un_mensaje_que_coincide_no_postea_y_queda_pendiente(
 
     assert llamadas == []
     assert resultado.detenida_por_error_transitorio is True
+    assert resultado.detenida_por_error_transitorio_finanzas is False
     assert resultado.motivo == "cuenta remitente error=no_configurado"
     assert r2.movimientos == []
     assert clave in r2.objetos
