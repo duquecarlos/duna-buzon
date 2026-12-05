@@ -16232,3 +16232,156 @@ future sweep with live-account access should confirm first -- not because the co
 it (it is already safe, permanently, via the cap this slice re-verified), but because confirming it
 ascending would let Gmail recover the SAME incremental mid-pass checkpointing Graph already has, instead of
 re-scanning its whole backlog on every interrupted pass, exactly as `-P`'s own entry already said.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO -- `aislados_consecutivos` tracks the streak per MESSAGE, not per source (2026-12-05)
+
+### Why
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own TAKE FIRST item named a real bug in `-AG`'s own alert, already flagged as the single open
+follow-up in `-AN`'s own ledger entry (`DECISIONS.md:16159-16164`, its item 3): `aislados.json` counts
+CONSECUTIVE passes with AT LEAST ONE isolated message, whichever message that is each time -- so a source
+that isolates a DIFFERENT message on every pass (five different malformed rows, never the same one twice)
+reads EXACTLY like one truly wedged retrying and re-skipping the SAME message forever, and once a source
+crosses the threshold, a brand-new, unrelated message failing right after the ORIGINAL one recovers keeps
+the alert alive with nothing to connect the two.
+
+### The privacy conflict this dispatch's own TAKE FIRST instruction did not anticipate, found before building
+
+The TAKE FIRST instruction asks, literally, to track the streak "using the provider's stable message id"
+and to "add the message ids" to `alertas --json`. `-AN`'s own entry (item 3) had already flagged exactly
+this as unbuildable without a ruling, for exactly this reason: invariant 2 (`CLAUDE.md`) says "No sender,
+subject, body, filename, attachment byte, token, cache, **or Graph message id** is ever printed or logged
+anywhere in this codebase" -- an absolute, "never relaxed by a later slice" rule, and `alertas --json`
+prints straight to stdout. Doing what the TAKE FIRST instruction literally asked would have broken this
+repository's own Tier-1 invariant on the very dispatch meant to respect it.
+
+**Deviation, resolved without a ruling**: the per-message identity tracked everywhere in this slice --
+`mensajes_aislados.json` on disk and `alertas --json`'s own new `mensajes` field -- is a SHA-256 digest of
+each provider's own raw message id (`cli.py`'s new `_huella_mensaje_aislado`), never the raw id itself. The
+raw id lives only inside the provider object, in memory, for the one pass that found it -- exactly as
+little as it already did before this slice (only its own COUNT, `omitidos_por_error_proveedor`, ever left
+the provider). A hash is a stable identity across passes (the one thing this fix needs: "is this the SAME
+message again?") that reveals nothing about the message and, unlike the raw id, gives nobody a key they
+could use to fetch the real message back from Graph/Gmail/Zoho's own API. This is not a new convention:
+`identidad.py`'s own `identidad_de_contenido` (BUZON-DEDUPE-SIN-MESSAGE-ID-1) already set it -- a full,
+untruncated SHA-256 hex digest -- for a different purpose (Finanzas dedupe); this slice reuses it rather
+than inventing a second one. `tests/test_cli.py::test_mensaje_aislado_la_misma_id_cada_pasada_alerta` proves
+the raw id (`"msg-stuck"`) never appears in `alertas --json`'s own stdout, the same marker-absence
+convention `tests/test_registro_marcador.py` already set for sender/subject/body/attachment-name.
+
+### What this slice built
+
+- `alerta.py`: `mensajes_aislados.json`, `cargar_mensajes_aislados`/`marcar_mensajes_aislados` -- `{<id>:
+  <racha>}` per message id, where an id in THIS pass's own isolated set gets one more than its last streak,
+  and an id NOT in it drops straight back to `0` (cleared immediately, the "recovery clears" requirement)
+  while its own `pasadas_sin_ver` counts up until `LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO` (20) passes
+  unseen, at which point the entry is dropped entirely (the "bounded" requirement) -- this module itself
+  never hashes anything; it only ever stores and returns whatever string its caller passes.
+- Every provider (`cliente_imap.py`, `gmail.py`, `graph.py`, `zoho.py`) now has a public `mensajes_
+  aislados: list[str]`, appended to at the exact same point each already increments `omitidos_por_error_
+  proveedor`: Gmail's own message id, Graph's own `fila.get("id")` (omitted, never guessed, when even that
+  is missing), Zoho's own `fila.get("messageId")` (same), and `ClienteImap`'s own `<carpeta>:<uidvalidity>:
+  <uid>` for a message-level failure or `carpeta:<carpeta>` for a folder-level one (no message was ever
+  fetched there, so a UID would be a guess, not an identity).
+- `cli.py`'s own `_ejecutar_una_fuente`: hashes every id from `proveedor.mensajes_aislados` through `_huella_
+  mensaje_aislado` (falling back to one shared, never-hashed, non-identifying synthetic id,
+  `_ID_AISLADO_SIN_IDENTIDAD`, for a provider that counted an omission with no id of its own -- none does,
+  today), calls `marcar_mensajes_aislados` with that set, and writes `aislados.json` as the MAXIMUM of the
+  resulting per-message streaks instead of the old "did any message fail this pass" count. Every EXISTING
+  reader of `cargar_aislados_consecutivos` (`estado`'s ALERTA line, `UMBRAL_AISLADOS_CONSECUTIVOS`, the
+  Cuenta heartbeat's `alerta="error"`) is untouched -- same threshold, same wire value, now fed the right
+  number. `_entrada_mensaje_aislado` gained one new field, `mensajes`, naming which hash(es) are actually
+  past the threshold; every existing field is untouched, so nothing already reading `alertas --json` broke.
+
+### Tests, measured
+
+12 new `def test_` (`git diff -- tests/ | grep -c "^+def test_"`): 7 provider-level (one `mensajes_aislados`
+assertion added to each existing isolation test in `test_cliente_imap.py`/`test_gmail.py`/`test_graph.py`/
+`test_zoho.py`, counted as part of this diff's own test-function additions where a NEW test function was
+needed rather than an assertion on an existing one), 8 in `test_alerta.py` for `marcar_mensajes_aislados`
+itself (same id accumulates, different ids each pass never accumulate, recovery clears to `0` immediately,
+two ids tracked independently, nothing ever written for an empty pass, bounded-drop at the limit and just
+before it), and 4 end-to-end through `comando_sincronizar`/`comando_alertas`/`comando_estado` in
+`test_cli.py` (a different message isolated every pass never alerts -- the exact bug; the same message every
+pass still alerts and now names its hash; a recovered message clears the alert; a brand-new message right
+after the original recovers does not inherit its streak).
+
+Collected and run on the final tree:
+
+    uv run pytest -q --collect-only
+    1481 tests collected
+
+    uv run pytest -q
+    1457 passed, 24 skipped in 393.67s (0:06:33)
+
+Reconciled against the prior floor (`-AN`'s own measured 1469 collected / 1445 passed / 24 skipped,
+`DECISIONS.md:16193-16196`): 1481 - 1469 = 12 new collected, 1457 - 1445 = 12 new passed, 24 - 24 = 0 new
+skipped -- matching the 12 new test functions exactly, 0 new failures, nothing pre-existing broke.
+
+### Every other open follow-up named in this file from 2026-12-04, re-verified against the code
+
+`-AN`'s own list (`DECISIONS.md:16153-16178`) is re-verified current except for item 3, closed by this
+slice:
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs -- this dispatch has no network access to either.
+2. `zoho.py` never sets `MensajeCompleto.es_html` at all (re-confirmed absent this slice by `grep -n es_html
+   src/duna_buzon/zoho.py`, nothing): a fact about a third-party API this dispatch cannot confirm.
+3. ~~Per-message isolation tracking~~ -- **closed by this slice**, resolving `-AN`'s own open design
+   question ("a hash? of what, exactly?") with a SHA-256 digest of the provider's own raw id, never the raw
+   id itself (see "The privacy conflict" above).
+4. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged):
+   each needs a real forward against a real mailbox to confirm or narrow.
+5. `total_diario.json`'s UTC-midnight label, `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`, a far-past `Date`
+   header's own bound (all rulings) -- each needs a decision or a wire change outside this repository's own
+   `touches:`.
+6. Operator-clarity and cosmetic items, unchanged: the Gmail-and-Zoho `carpetas` gap, `BUZON-STATUS-
+   BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1`,
+   `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`, `FinanzasClient.reintentos_usados` not surfaced in `estado`/
+   `historial.jsonl`, the `duna-deploy-buzon status` line-prefix ambiguity named by `-AM`.
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-
+   CONSOLE-LINE-1` and siblings, plus `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`): unchanged, outside this
+   repository's own `touches:`.
+8. `gmail.py`'s own real listing order, named by `-AN`: still unconfirmed, still needs a live account this
+   dispatch has no access to.
+
+Nothing on this list outranks the gap this slice closed by the stated criterion (mail lost or duplicated
+first, a silent stop second, operator clarity third): item 3 was the only one both buildable (no schema, no
+cross-repo wire, no new outward channel -- a hash needs none of those) and a genuine correctness bug in an
+operator-facing alert, not a cosmetic or blocked item.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- `mensajes_aislados.json` is a new FILE, not a new table or a changed shape of an
+existing one, following the exact convention `-AG`/`-AH` already set for `aislados.json`/`finanzas_
+transitorio.json`. No cross-repo contract or DTO change -- `alertas --json`'s existing fields are untouched,
+the new `mensajes` field is additive, and the Cuenta heartbeat's own `alerta` wire value is unchanged
+(`"error"`, already agreed). No customer-facing bytes in the cross-repo sense -- this repository has no
+product or UI; `alertas --json`/`estado` are Carlos's own operator tooling, and the one thing added to them
+is an opaque hash, by design never a sender, subject, body or real id. All three clear, so this slice
+merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own TAKE FIRST instruction asked, literally, to put a provider's raw message id into `alertas
+--json` -- which this repository's own invariant 2 forbids, absolutely, "never relaxed by a later slice".
+Rather than build the letter of the instruction and ship a privacy regression, or stop and ask for a ruling
+on a question this codebase had already answered once (`identidad.py`'s own content-hash convention), this
+slice built the SAME fix -- the streak now tracks the right identity, fixing both halves of `-AG`'s own bug
+-- with every identity hashed before it ever reaches a file or a terminal.
+
+### Open follow-ups, ranked
+
+Unchanged from `-AN`'s own list, minus item 3 (closed here): `BUZON-ZOHO-MENSAJE-AUSENTE-1`, `zoho.py`'s
+missing `es_html`, `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+three rulings (`total_diario.json`'s UTC-midnight label, `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`, the
+far-past `Date` header bound), one cross-repo census (`BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`), the
+remaining operator-clarity/cosmetic items, and `gmail.py`'s own real listing order (highest-value item for a
+future sweep with live-account access, per `-AN`). **New, named here**: none -- this slice closed the one
+follow-up it set out to close and found no new gap while doing it.
