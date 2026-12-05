@@ -1721,6 +1721,7 @@ def test_mensaje_con_internaldate_invalida_se_omite_y_no_bloquea_el_resto() -> N
     assert {m.id for m in resultado} == {"3"}
     assert resultado[0].asunto == "buena"
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["INBOX:1000:2"]
 
 
 def test_fallo_de_fetch_en_un_mensaje_no_bloquea_los_siguientes() -> None:
@@ -1740,6 +1741,7 @@ def test_fallo_de_fetch_en_un_mensaje_no_bloquea_los_siguientes() -> None:
 
     assert {m.id for m in resultado} == {"3"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["INBOX:1000:2"]
 
 
 def test_bodystructure_ilegible_se_omite_y_no_bloquea_el_resto() -> None:
@@ -1760,6 +1762,7 @@ def test_bodystructure_ilegible_se_omite_y_no_bloquea_el_resto() -> None:
 
     assert {m.id for m in resultado} == {"3"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["INBOX:1000:2"]
 
 
 def _bodystructure_bomba(profundidad: int) -> str:
@@ -2068,6 +2071,7 @@ def test_no_permanente_no_se_reintenta_y_se_aisla_como_antes() -> None:
 
     assert resultado == []
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["carpeta:Legal"]
     assert cliente.reintentos_usados == 0
     assert servidor.conexiones_aceptadas == 1
 

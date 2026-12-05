@@ -81,6 +81,42 @@ it, so "never counted" and "cleared back to zero" read identically
 that decides when this count is high enough to raise an ALERTA -- this
 module only persists the number.
 
+`mensajes_aislados.json` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO) carries
+`{"mensajes": {"<id>": {"consecutivas": <int>, "pasadas_sin_ver": <int>}}}`:
+one entry per message a provider has isolated at least once, keyed by a
+SHA-256 digest of that provider's own stable id for it (`cli.py`'s own
+`_huella_mensaje_aislado`) -- NEVER the raw provider id itself (a Gmail/
+Graph/Zoho message id, or `ClienteImap`'s own `<carpeta>:<uidvalidity>:<uid>`/
+`carpeta:<carpeta>`): invariant 2 (`CLAUDE.md`) forbids printing or logging a
+Graph message id, or any provider's own equivalent, ANYWHERE in this
+codebase, and `alertas --json` prints exactly this key (`cli.py`'s own
+`_entrada_mensaje_aislado`). This module itself never hashes anything -- it
+only ever sees, stores and returns whatever string its caller passes it,
+which is always already a hash by the time it gets here; a test of THIS
+module alone is free to pass a plain string instead, since nothing here
+cares what shape an id takes, only whether the SAME one repeats. This is
+`aislados.json` above's own fix: that marker counts a pass with
+ANY isolated message the same as one stuck on the SAME message forever, so a
+source whose isolated message changes every pass (never the same one twice)
+reads identically to one truly wedged on one -- and a message that recovers
+while a DIFFERENT one is still failing never clears anything, because the old
+counter only sees "something failed again." `consecutivas` is this ONE id's own
+streak -- one more than its last value when this id is isolated again THIS
+pass, `0` the very first pass it is NOT (a recovery, cleared immediately, never
+lingering at its old count). `pasadas_sin_ver` counts consecutive passes this id
+has gone unseen; once it reaches `LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO` the
+entry is dropped entirely, so a mailbox that isolates many different messages
+over its life never grows this file forever. The caller (`cli.py`'s own
+`_ejecutar_una_fuente`) decides the ids isolated each pass -- a provider with no
+id of its own for an omission it still counted (none today) falls back to one
+shared synthetic id, so that omission still accumulates a streak instead of
+vanishing from this mechanism entirely -- and calls `marcar_mensajes_aislados`
+unconditionally with that set; `cli.py` then takes the MAXIMUM streak across
+every tracked id as this pass's own `aislados_consecutivos` (written to
+`aislados.json` exactly as before), so `UMBRAL_AISLADOS_CONSECUTIVOS` and every
+existing reader of that marker keep working unchanged, now measuring the right
+thing.
+
 `carpetas_actual.json`/`carpetas_base.json` (BUZON-SILENCIO-SIN-CORREO-
 NUEVO-1) each carry one `{"carpetas_uidnext": {<carpeta>: <uidnext>}}`
 map -- counts and UIDs only, never a subject, sender or address. `actual`
@@ -108,6 +144,7 @@ from __future__ import annotations
 import datetime
 import json
 from pathlib import Path
+from typing import Iterable
 
 from duna_buzon import cripto
 
@@ -115,9 +152,17 @@ NOMBRE_ARCHIVO = "alerta.json"
 NOMBRE_ARCHIVO_VISTO = "visto.json"
 NOMBRE_ARCHIVO_PRIMERA_PASADA = "primera_pasada.json"
 NOMBRE_ARCHIVO_AISLADOS = "aislados.json"
+NOMBRE_ARCHIVO_MENSAJES_AISLADOS = "mensajes_aislados.json"
 NOMBRE_ARCHIVO_FINANZAS_TRANSITORIO = "finanzas_transitorio.json"
 NOMBRE_ARCHIVO_CARPETAS_ACTUAL = "carpetas_actual.json"
 NOMBRE_ARCHIVO_CARPETAS_BASE = "carpetas_base.json"
+
+# One more than `UMBRAL_AISLADOS_CONSECUTIVOS` (`cli.py`, 3) could ever need to
+# stay meaningful, and the same order of magnitude as `historial.CAPACIDAD`
+# (20) -- comfortably enough passes that a message genuinely mid-streak is
+# never dropped out from under it, while a mailbox that isolates a different
+# message every pass for a long time still has this file bounded.
+LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO = 20
 
 
 def _ruta(directorio_fuente: str) -> Path:
@@ -237,6 +282,74 @@ def marcar_aislados_consecutivos(directorio_fuente: str, consecutivas: int) -> N
     cripto.asegurar_directorio_datos(Path(directorio_fuente))
     contenido = json.dumps({"aislados_consecutivos": consecutivas}).encode("utf-8")
     cripto.escribir_archivo_sensible(_ruta_aislados(directorio_fuente), contenido)
+
+
+def _ruta_mensajes_aislados(directorio_fuente: str) -> Path:
+    return Path(directorio_fuente) / NOMBRE_ARCHIVO_MENSAJES_AISLADOS
+
+
+def _cargar_mensajes_aislados_completo(directorio_fuente: str) -> dict[str, dict[str, int]]:
+    ruta = _ruta_mensajes_aislados(directorio_fuente)
+    if not ruta.is_file():
+        return {}
+    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    mensajes = datos.get("mensajes") if isinstance(datos, dict) else None
+    if not isinstance(mensajes, dict):
+        return {}
+    resultado: dict[str, dict[str, int]] = {}
+    for id_bruto, entrada in mensajes.items():
+        if not isinstance(entrada, dict):
+            continue
+        try:
+            consecutivas = int(entrada["consecutivas"])
+            pasadas_sin_ver = int(entrada["pasadas_sin_ver"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        resultado[str(id_bruto)] = {"consecutivas": consecutivas, "pasadas_sin_ver": pasadas_sin_ver}
+    return resultado
+
+
+def cargar_mensajes_aislados(directorio_fuente: str) -> dict[str, int]:
+    """`{<id>: <racha consecutiva>}` for every message id this source has
+    tracked -- `{}` when none is stored. Never exposes `pasadas_sin_ver`:
+    that is this module's own bookkeeping for when to drop an id, not
+    something a caller needs to decide whether a message is alert-worthy."""
+    return {
+        id_: entrada["consecutivas"] for id_, entrada in _cargar_mensajes_aislados_completo(directorio_fuente).items()
+    }
+
+
+def marcar_mensajes_aislados(directorio_fuente: str, ids_aislados_esta_pasada: Iterable[str]) -> dict[str, int]:
+    """Called unconditionally, every pass, with every message id THIS pass's
+    own provider isolated (possibly empty -- a clean pass). An id in that set
+    gets one more than its last streak (`0` if never tracked before); an id
+    NOT in that set -- tracked before, now recovered -- drops straight back to
+    `0` (the alert for THAT id clears immediately, never lingering at its old
+    count) and its own `pasadas_sin_ver` counts up, until it reaches
+    `LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO` and the entry is dropped entirely.
+    Returns the resulting `{<id>: <racha>}` map, the same shape
+    `cargar_mensajes_aislados` would read back, so the caller (`cli.py`) never
+    has to re-read the file it just wrote to find this pass's own maximum."""
+    actuales = {str(id_) for id_ in ids_aislados_esta_pasada}
+    anterior = _cargar_mensajes_aislados_completo(directorio_fuente)
+    nuevo: dict[str, dict[str, int]] = {}
+    for id_, entrada in anterior.items():
+        if id_ in actuales:
+            continue  # handled below, together with any brand-new id
+        pasadas_sin_ver = entrada["pasadas_sin_ver"] + 1
+        if pasadas_sin_ver >= LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO:
+            continue  # bounded: dropped rather than kept forever
+        nuevo[id_] = {"consecutivas": 0, "pasadas_sin_ver": pasadas_sin_ver}
+    for id_ in actuales:
+        consecutivas_previas = anterior.get(id_, {}).get("consecutivas", 0)
+        nuevo[id_] = {"consecutivas": consecutivas_previas + 1, "pasadas_sin_ver": 0}
+    if nuevo:
+        cripto.asegurar_directorio_datos(Path(directorio_fuente))
+        contenido = json.dumps({"mensajes": nuevo}).encode("utf-8")
+        cripto.escribir_archivo_sensible(_ruta_mensajes_aislados(directorio_fuente), contenido)
+    else:
+        _ruta_mensajes_aislados(directorio_fuente).unlink(missing_ok=True)
+    return {id_: entrada["consecutivas"] for id_, entrada in nuevo.items()}
 
 
 def cargar_finanzas_transitorio_consecutivas(directorio_fuente: str) -> int:

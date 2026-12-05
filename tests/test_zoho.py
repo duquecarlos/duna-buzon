@@ -433,6 +433,9 @@ def test_fila_malformada_se_omite_y_se_cuenta_sin_matar_las_demas() -> None:
 
     assert [m.id for m in mensajes] == ["bueno"]
     assert cliente.omitidos_por_error_proveedor == 1
+    # No `messageId` at all for this row -- nothing stable to track it by
+    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO).
+    assert cliente.mensajes_aislados == []
 
 
 def test_receivedtime_numerico_fuera_de_rango_se_omite_sin_matar_las_demas() -> None:
@@ -469,6 +472,7 @@ def test_receivedtime_numerico_fuera_de_rango_se_omite_sin_matar_las_demas() -> 
 
     assert [m.id for m in mensajes] == ["bueno"]
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["rota"]
 
 
 def test_listar_401_lanza_error_de_autenticacion() -> None:

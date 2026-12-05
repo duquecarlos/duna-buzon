@@ -141,12 +141,30 @@ never a new wire member, for an ordinary source only (a `reenvio` source
 has no heartbeat row at all, unchanged) -- the Cuenta heartbeat too. Carlos
 now has a signal that points at FINANZAS, not at the mailbox or at Buzon
 itself, when this is what is actually stuck.
+
+`aislados.json` above had a real bug (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-
+AO`): it counted CONSECUTIVE passes with at least one isolated message,
+whichever message that was each time, so a source whose isolated message
+changed every pass (five different malformed rows on five different passes,
+never the same one twice) read EXACTLY like one truly wedged retrying and
+re-skipping the SAME message forever -- and once a source crossed the
+threshold, a DIFFERENT message newly failing kept the alert alive even after
+the ORIGINAL message had long since recovered. `alerta.py`'s new `mensajes_
+aislados.json` tracks the streak per the provider's own STABLE message id
+instead (`alerta.py`'s own docstring has the exact shape); `_ejecutar_una_
+fuente` now writes `aislados.json` as the MAXIMUM of those per-message
+streaks, so every existing reader (`estado`, `alertas --json`, the Cuenta
+heartbeat) keeps the same threshold and the same wire value, now measuring
+the right thing. `alertas --json`'s own `"tipo": "mensaje_aislado"` entry
+gained one new field, `mensajes`, naming which id(s) are actually the ones
+past the threshold -- every existing field is untouched.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import datetime
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -220,6 +238,32 @@ PREFIJO_ERROR_INESPERADO = "error inesperado="
 # count of passes instead of hours since this condition has no natural
 # clock of its own (a source can run every few minutes or once a day).
 UMBRAL_AISLADOS_CONSECUTIVOS = 3
+
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO -- the shared identity used for an
+# isolated message a provider counted (`omitidos_por_error_proveedor`) but gave
+# no id of its own for (none does, today -- `getattr(proveedor, "mensajes_
+# aislados", [])`'s own default protects a future one). Never hashed (see
+# `_huella_mensaje_aislado` below): it carries no provider identity at all, so
+# there is nothing in it invariant 2 could ever apply to.
+_ID_AISLADO_SIN_IDENTIDAD = "_sin_identidad"
+
+
+def _huella_mensaje_aislado(id_bruto: str) -> str:
+    """A provider's own raw message id (a Gmail/Graph/Zoho message id, or
+    `ClienteImap`'s own `<carpeta>:<uidvalidity>:<uid>`) never crosses this
+    boundary as-is -- invariant 2 (`CLAUDE.md`) forbids printing or logging a
+    Graph message id, or any provider's own equivalent, ANYWHERE in this
+    codebase, and `alertas --json`'s own `mensajes` field (`_entrada_mensaje_
+    aislado` below) prints exactly the identity this function returns. A
+    SHA-256 digest is a stable identity for the SAME message across passes --
+    the one thing this slice's own tracking needs -- while revealing nothing
+    about the message itself and, unlike the raw id, giving nobody a key they
+    could use to fetch the real message back from the provider's own API.
+    `identidad.py`'s own `identidad_de_contenido` already set this exact
+    convention (a full, untruncated SHA-256 hex digest) for a different
+    purpose (Finanzas dedupe); this reuses it rather than inventing a second
+    one."""
+    return hashlib.sha256(id_bruto.encode("utf-8")).hexdigest()
 
 # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- the same reasoning as
 # `UMBRAL_AISLADOS_CONSECUTIVOS` above, applied to a source whose pass
@@ -445,10 +489,23 @@ def _entrada_mensaje_aislado(config: Config, fuente: FuenteConfig) -> dict[str, 
     consecutivas = modulo_alerta.cargar_aislados_consecutivos(directorio)
     if consecutivas < UMBRAL_AISLADOS_CONSECUTIVOS:
         return None
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO -- every existing field above
+    # is untouched, so nothing that already reads `alertas --json` breaks;
+    # `mensajes` is new, naming WHICH message HASH(es) (`_huella_mensaje_
+    # aislado`, never the raw provider id -- invariant 2) are the one(s)
+    # actually past the threshold (there can be more than one at once, each
+    # on its own streak) -- never a sender, subject or body, the same hash
+    # `mensajes_aislados.json` itself stores.
+    mensajes_en_el_umbral = sorted(
+        id_
+        for id_, racha in modulo_alerta.cargar_mensajes_aislados(directorio).items()
+        if racha >= UMBRAL_AISLADOS_CONSECUTIVOS
+    )
     return {
         "fuente": fuente.id,
         "tipo": "mensaje_aislado",
         "pasadas_consecutivas": consecutivas,
+        "mensajes": mensajes_en_el_umbral,
         "remedio": _remedio_mensaje_aislado(fuente),
     }
 
@@ -1086,14 +1143,34 @@ def _ejecutar_una_fuente(
     # here via `getattr`'s own default, never a guess, though none does
     # today.
     omitidos_proveedor = getattr(proveedor, "omitidos_por_error_proveedor", 0)
-    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- one more consecutive
-    # pass with at least one isolated message, or back to zero ("a
-    # success clears the count") the moment a pass has none. Written
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO -- every id THIS pass's own
+    # provider isolated, each HASHED (`_huella_mensaje_aislado`) before it
+    # ever reaches `alerta.py` or `alertas --json` -- invariant 2 forbids the
+    # raw provider id from ever being printed or logged, so the raw value
+    # from `proveedor.mensajes_aislados` lives only in this provider object,
+    # in memory, for this one pass, exactly like it already did before this
+    # slice (only its own COUNT ever left the provider). A provider that
+    # counted an omission with no id of its own (none does, today) falls
+    # back to one shared synthetic id, so that omission still accumulates a
+    # streak through `marcar_mensajes_aislados` below instead of vanishing
+    # from this mechanism entirely.
+    ids_aislados_esta_pasada = [
+        _huella_mensaje_aislado(id_bruto) for id_bruto in getattr(proveedor, "mensajes_aislados", [])
+    ]
+    if not ids_aislados_esta_pasada and omitidos_proveedor:
+        ids_aislados_esta_pasada = [_ID_AISLADO_SIN_IDENTIDAD]
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG/-AO -- `aislados_consecutivos`
+    # is now the MAXIMUM per-message streak `marcar_mensajes_aislados` just
+    # computed, never "did any message fail this pass" (that conflated a
+    # source stuck re-skipping the SAME message forever with one whose
+    # isolated message changes every pass, which is a very different, far
+    # less urgent, condition -- see `alerta.py`'s own docstring). Written
     # unconditionally, every pass, so a marker from an old failing streak
-    # never lingers once the streak actually ends.
-    aislados_consecutivos = (
-        modulo_alerta.cargar_aislados_consecutivos(directorio) + 1 if omitidos_proveedor else 0
-    )
+    # never lingers once the streak actually ends; every existing reader of
+    # `cargar_aislados_consecutivos` (`alertas --json`, `estado`, the Cuenta
+    # heartbeat) keeps working unchanged, now measuring the right thing.
+    rachas_mensajes_aislados = modulo_alerta.marcar_mensajes_aislados(directorio, ids_aislados_esta_pasada)
+    aislados_consecutivos = max(rachas_mensajes_aislados.values(), default=0)
     modulo_alerta.marcar_aislados_consecutivos(directorio, aislados_consecutivos)
     # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- one more consecutive
     # pass stopped on the SAME Finanzas-specific transient condition, or

@@ -179,6 +179,75 @@ def test_marcar_aislados_consecutivos_cero_sin_marcador_no_falla(tmp_path: Path)
 
 
 # ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO -- `mensajes_aislados`: the
+# streak per message IDENTITY, fixing `aislados_consecutivos` above's own
+# conflation of "any message isolated this pass" with "the SAME one, every
+# pass".
+# ---------------------------------------------------------------------------
+
+
+def test_cargar_mensajes_aislados_sin_marcador_es_vacio(tmp_path: Path) -> None:
+    assert alerta.cargar_mensajes_aislados(str(tmp_path)) == {}
+
+
+def test_marcar_mensajes_aislados_la_misma_id_cada_pasada_acumula_la_racha(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    rachas = alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    assert rachas == {"msg-1": 3}
+    assert alerta.cargar_mensajes_aislados(str(tmp_path)) == {"msg-1": 3}
+
+
+def test_marcar_mensajes_aislados_una_id_distinta_cada_pasada_nunca_acumula(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-2"])
+    rachas = alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-3"])
+    # Each one is its own id -- a recovered id drops straight back to 0
+    # rather than ever accumulating with a DIFFERENT one (it is still kept
+    # around, at 0, until `LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO` passes
+    # unseen -- see the bounding tests below).
+    assert rachas["msg-3"] == 1
+    assert max(rachas.values()) == 1
+
+
+def test_marcar_mensajes_aislados_recuperada_vuelve_a_cero_de_inmediato(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    rachas = alerta.marcar_mensajes_aislados(str(tmp_path), [])
+    assert rachas == {"msg-1": 0}
+    assert alerta.cargar_mensajes_aislados(str(tmp_path)) == {"msg-1": 0}
+
+
+def test_marcar_mensajes_aislados_dos_ids_a_la_vez_cada_una_su_propia_racha(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1", "msg-2"])
+    rachas = alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    assert rachas == {"msg-1": 2, "msg-2": 0}
+
+
+def test_marcar_mensajes_aislados_sin_nada_nunca_escribe_marcador(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), [])
+    assert alerta.cargar_mensajes_aislados(str(tmp_path)) == {}
+    assert not (tmp_path / "mensajes_aislados.json").is_file()
+
+
+def test_marcar_mensajes_aislados_acotado_descarta_tras_el_limite(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    rachas: dict[str, int] = {}
+    for _ in range(alerta.LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO):
+        rachas = alerta.marcar_mensajes_aislados(str(tmp_path), [])
+    assert "msg-1" not in rachas
+    assert alerta.cargar_mensajes_aislados(str(tmp_path)) == {}
+
+
+def test_marcar_mensajes_aislados_sigue_acotado_justo_antes_del_limite(tmp_path: Path) -> None:
+    alerta.marcar_mensajes_aislados(str(tmp_path), ["msg-1"])
+    rachas: dict[str, int] = {}
+    for _ in range(alerta.LIMITE_PASADAS_SIN_VER_MENSAJE_AISLADO - 1):
+        rachas = alerta.marcar_mensajes_aislados(str(tmp_path), [])
+    assert rachas == {"msg-1": 0}
+
+
+# ---------------------------------------------------------------------------
 # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- `finanzas_transitorio_
 # consecutivas`: the number of consecutive passes, ending with the most
 # recent one, where this source's own pass stopped specifically on the SAME

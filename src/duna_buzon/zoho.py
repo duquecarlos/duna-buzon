@@ -363,6 +363,12 @@ class ZohoMailClient:
         # client could not make sense of and skipped rather than let block
         # every other row in the same page.
         self.omitidos_por_error_proveedor: int = 0
+        # Public, read the same way (`cli.py`'s own `getattr(proveedor, ...,
+        # [])`) -- the STABLE Zoho `messageId` of every row counted above
+        # that still had one (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO), in
+        # the same order; a row malformed enough to be missing even that
+        # contributes to the count above but nothing here.
+        self.mensajes_aislados: list[str] = []
         # BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1 -- read by `sincronizar.
         # ejecutar_pasada` the same `getattr` way as the field above.
         # `False` because `listar_mensajes` requests `sortorder=false`,
@@ -466,6 +472,9 @@ class ZohoMailClient:
                     carpeta_id = str(fila["folderId"])
                 except _ERRORES_DE_FILA_AISLABLES:
                     self.omitidos_por_error_proveedor += 1
+                    id_fila = fila.get("messageId") if isinstance(fila, dict) else None
+                    if id_fila is not None:
+                        self.mensajes_aislados.append(str(id_fila))
                     continue
                 # `sortorder=false` is DOCUMENTED as newest-first, so the
                 # first row older than `desde` means every row after it

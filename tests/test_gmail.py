@@ -848,6 +848,7 @@ def test_fallo_transitorio_en_un_mensaje_no_bloquea_los_siguientes() -> None:
 
     assert {m.id for m in mensajes} == {"m1", "m3"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["m2"]
 
 
 def test_internal_date_invalida_se_omite_y_no_bloquea_el_resto() -> None:
@@ -868,6 +869,7 @@ def test_internal_date_invalida_se_omite_y_no_bloquea_el_resto() -> None:
 
     assert {m.id for m in mensajes} == {"m1"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["m2"]
 
 
 def test_internal_date_numerico_fuera_de_rango_se_omite_y_no_bloquea_el_resto() -> None:
@@ -890,6 +892,7 @@ def test_internal_date_numerico_fuera_de_rango_se_omite_y_no_bloquea_el_resto() 
 
     assert {m.id for m in mensajes} == {"m1"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["m2"]
 
 
 def test_401_a_mitad_del_listado_sigue_deteniendo_la_pasada() -> None:

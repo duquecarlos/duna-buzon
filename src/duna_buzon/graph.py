@@ -517,6 +517,12 @@ class GraphClient:
         # every other row in the same page (BUZON-GMAIL-MENSAJE-AISLADO-1's
         # own census of this client).
         self.omitidos_por_error_proveedor: int = 0
+        # Public, read the same way (`cli.py`'s own `getattr(proveedor, ...,
+        # [])`) -- the STABLE Graph message id of every row counted above
+        # that still had one (`fila.get("id")`, BUZON-SIGUIENTE-SEGUIMIENTO-
+        # 2026-12-04-AO), in the same order; a row malformed enough to be
+        # missing even that contributes to the count above but nothing here.
+        self.mensajes_aislados: list[str] = []
         # Public, read the same way `ClienteImap.carpetas_uidnext` already
         # is (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- `medir_marca_buzon`'s
         # own one-entry snapshot, under `_CLAVE_MARCA_BUZON`, or `{}` when
@@ -643,6 +649,9 @@ class GraphClient:
                     # date -- see `sincronizar.py`), so it is retried, and
                     # re-skipped if still malformed, harmlessly.
                     self.omitidos_por_error_proveedor += 1
+                    id_fila = fila.get("id") if isinstance(fila, dict) else None
+                    if isinstance(id_fila, str) and id_fila:
+                        self.mensajes_aislados.append(id_fila)
                     continue
                 yield resumen
             siguiente = cuerpo.get("@odata.nextLink")
