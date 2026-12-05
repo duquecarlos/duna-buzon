@@ -38,6 +38,14 @@ before this field existed never had this condition tracked at all, and
 simply was never flagged by the alert this field now drives
 (`cli._entrada_rechazo_permanente`).
 
+`reintentos_finanzas` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ) is how many
+in-pass retries `FinanzasClient` used posting THIS source's own entries this
+pass -- a delta the caller computes from `FinanzasClient.reintentos_usados`
+(shared across every source in the pass), never that client's own running
+total. `0` for every line written before this field existed, same reasoning
+as `rechazo_permanente`'s own default above: that pass's own Finanzas
+retries, if any, were simply never recorded, not a measurement of zero.
+
 `ultimo_exito.json`, beside this same file (BUZON-ESTADO-REAL-2), carries the
 LATEST pass whose `leyo_buzon` was `True` -- finish time, `vistos`,
 `reenviados` only, the same three numbers the heartbeat reports -- kept
@@ -101,6 +109,9 @@ class RegistroPasada:
     # `False` for every line written before BUZON-SIGUIENTE-SEGUIMIENTO-
     # 2026-12-04-A -- see this module's own docstring.
     rechazo_permanente: bool = False
+    # `0` for every line written before BUZON-SIGUIENTE-SEGUIMIENTO-
+    # 2026-12-04-AJ -- see this module's own docstring.
+    reintentos_finanzas: int = 0
 
 
 @dataclass(frozen=True)
@@ -149,6 +160,7 @@ def _a_dict(registro: RegistroPasada) -> dict[str, object]:
         "errors": registro.errors,
         "leyo_buzon": registro.leyo_buzon,
         "rechazo_permanente": registro.rechazo_permanente,
+        "reintentos_finanzas": registro.reintentos_finanzas,
     }
 
 
@@ -170,6 +182,10 @@ def _registro_desde_dict(datos: dict[str, object]) -> RegistroPasada:
         # never flagged by the alert this field drives, not a fact being
         # guessed.
         rechazo_permanente=bool(datos.get("rechazo_permanente", False)),
+        # `.get(..., 0)`: absent on a line written before this field
+        # existed, and `0` is simply correct there -- see this module's own
+        # docstring.
+        reintentos_finanzas=int(datos.get("reintentos_finanzas", 0)),  # type: ignore[arg-type]
     )
 
 

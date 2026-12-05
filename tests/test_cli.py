@@ -1203,6 +1203,52 @@ def test_sincronizar_registra_finalizado_en_y_reintentos_en_estado(
     assert "finalizado_en=2026-11-12T17:05:00Z" in salida_estado.out
 
 
+def test_reintentos_finanzas_se_atribuye_a_la_fuente_que_los_causo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ -- `cliente_finanzas` is
+    ONE `FinanzasClient` shared across every source in a pass, so its own
+    `reintentos_usados` is a RUNNING TOTAL across the whole pass. `estado`
+    (and `linea_resumen`'s own printed line) must report each source's own
+    SHARE of it -- a delta measured right before and right after that
+    source's own pass -- never the client's cumulative total, or a source
+    that never once retried Finanzas would read as having done so simply
+    because an EARLIER source in the same pass did."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    directorio_b = _escribir_fuente(tmp_path, id="otra-fuente", direccion="otra@hotmail.com")
+    _escribir_reglas_vacias(directorio_b)
+
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    def falso_ejecutar_pasada(**kwargs):  # type: ignore[no-untyped-def]
+        # Sources run sorted by id (`hotmail-carlos` before `otra-fuente`);
+        # only the FIRST source to run this pass hits the simulated
+        # Finanzas retry, on the SAME shared `cliente_finanzas` every
+        # source gets -- exactly what a real `enviar_entrada` retry would
+        # have done to this same counter.
+        if kwargs["cliente_finanzas"].reintentos_usados == 0:
+            kwargs["cliente_finanzas"].reintentos_usados += 2
+        return ResultadoPasada(contadores=Contadores(vistos=1, reenviados=1))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", falso_ejecutar_pasada)
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    lineas = {
+        linea.split(" ", 1)[0].removeprefix("fuente="): linea
+        for linea in salida.out.splitlines()
+        if linea.startswith("fuente=") and "vistos=" in linea
+    }
+    assert "reintentos_finanzas=2" in lineas["hotmail-carlos"]
+    assert "reintentos_finanzas" not in lineas["otra-fuente"]
+
+
 def test_sincronizar_registra_el_top_de_graph_en_estado(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

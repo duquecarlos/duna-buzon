@@ -744,6 +744,7 @@ def _agregar_historial(
     omitidos_por_error_proveedor: int = 0,
     omitidos_por_fecha_proveedor: int = 0,
     rechazo_permanente: bool = False,
+    reintentos_finanzas: int = 0,
 ) -> None:
     """Appends this pass's summary to the source's bounded history
     (`historial.py`), right beside the `estado.json` write that already
@@ -777,6 +778,13 @@ def _agregar_historial(
     `ultimo_visto_en` keeps moving and the silence alert never fires) --
     `_entrada_rechazo_permanente` is the one place that reads it back.
 
+    `reintentos_finanzas` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ) is how
+    many in-pass retries `FinanzasClient` used posting THIS source's own
+    entries this pass -- the caller computes it as a delta of `FinanzasClient.
+    reintentos_usados` (taken before and after this source's own pass), since
+    one client is shared across every source and its running total would
+    otherwise misattribute an earlier source's retries to this one.
+
     Also folds this pass's own counts into `total_diario.json`
     (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H), keyed by `finalizado_en`'s
     own UTC date -- unconditionally, success or stop alike, the one place
@@ -796,6 +804,7 @@ def _agregar_historial(
         errors=motivo,
         leyo_buzon=leyo_buzon,
         rechazo_permanente=rechazo_permanente,
+        reintentos_finanzas=reintentos_finanzas,
     )
     modulo_historial.agregar_pasada(directorio, registro_pasada)
     modulo_historial.acumular_total_diario(directorio, registro_pasada, fecha=finalizado_en.date().isoformat())
@@ -851,13 +860,18 @@ def _ejecutar_una_fuente(
 
     def _detenida(motivo: str) -> tuple[str, str | None, bool, bool]:
         # No provider exists yet at this point (auth/rules both run before
-        # `construir_proveedor`), so there were never any Graph retries to
-        # report -- `reintentos=0` is exact, not a placeholder.
+        # `construir_proveedor`), so there were never any Graph retries, nor
+        # any Finanzas POST at all, to report -- `reintentos=0`/
+        # `reintentos_finanzas=0` are exact, not a placeholder.
         momento = _ahora()
-        linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
+        linea = registro.linea_resumen(
+            Contadores(), motivo, finalizado_en=momento, reintentos=0, reintentos_finanzas=0
+        )
         cripto.asegurar_directorio_datos(Path(directorio))
         cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-        _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
+        _agregar_historial(
+            directorio, Contadores(), motivo, momento, leyo_buzon=False, reintentos_finanzas=0
+        )
         return linea, motivo, False, False
 
     try:
@@ -937,6 +951,12 @@ def _ejecutar_una_fuente(
         )
 
     proveedor = construir_proveedor(fuente, token, cursor_proveedor_inicial=cursor_proveedor_inicial)
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ -- snapshot `cliente_
+    # finanzas.reintentos_usados` BEFORE this source's own pass: that client
+    # is shared across every source in this run, so only the DELTA across
+    # this call is this source's own retries -- the running total itself
+    # would fold in whatever an earlier source already used.
+    reintentos_finanzas_antes = cliente_finanzas.reintentos_usados
     try:
         resultado = ejecutar_pasada(
             proveedor=proveedor,
@@ -1009,6 +1029,11 @@ def _ejecutar_una_fuente(
     # every provider shares the same `getattr(..., 0)` read here, so no
     # change was needed in this function itself.
     reintentos = getattr(proveedor, "reintentos_usados", 0)
+    # The delta since the snapshot taken right before `ejecutar_pasada` ran
+    # -- this source's own share of `cliente_finanzas.reintentos_usados`,
+    # never its running total across every other source already processed
+    # this pass (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ).
+    reintentos_finanzas = cliente_finanzas.reintentos_usados - reintentos_finanzas_antes
     # `top_lista_usado` is `GraphClient`'s own (BUZON-GRAPH-502-1); every
     # other provider has no such concept, so this omits it for them rather
     # than guessing a number that means nothing there.
@@ -1106,6 +1131,7 @@ def _ejecutar_una_fuente(
         omitidos_por_error_proveedor=omitidos_proveedor,
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
         marca_buzon_fallo=marca_buzon_fallo,
+        reintentos_finanzas=reintentos_finanzas,
     )
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
@@ -1118,6 +1144,7 @@ def _ejecutar_una_fuente(
         omitidos_por_error_proveedor=omitidos_proveedor,
         omitidos_por_fecha_proveedor=omitidos_fecha_proveedor,
         rechazo_permanente=resultado.detenida_por_rechazo_permanente,
+        reintentos_finanzas=reintentos_finanzas,
     )
     return linea, resultado.motivo, resultado.detenida_por_autenticacion, resultado.detenida_por_rechazo_permanente
 
@@ -1143,11 +1170,18 @@ def _ejecutar_una_fuente_reenvio(
     directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
 
     def _detenida(motivo: str) -> tuple[str, str | None, bool, bool]:
+        # Stopped before `ejecutar_pasada_reenvio` ever ran (no R2 client, or
+        # a rules error), so there was never a Finanzas POST to retry either
+        # -- `reintentos_finanzas=0` is exact, not a placeholder.
         momento = _ahora()
-        linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
+        linea = registro.linea_resumen(
+            Contadores(), motivo, finalizado_en=momento, reintentos=0, reintentos_finanzas=0
+        )
         cripto.asegurar_directorio_datos(Path(directorio))
         cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-        _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
+        _agregar_historial(
+            directorio, Contadores(), motivo, momento, leyo_buzon=False, reintentos_finanzas=0
+        )
         return linea, motivo, False, False
 
     if cliente_r2 is None:
@@ -1185,6 +1219,10 @@ def _ejecutar_una_fuente_reenvio(
             f"reenviados={contadores.reenviados} duplicados={contadores.duplicados}"
         )
 
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ -- same snapshot/delta as
+    # `_ejecutar_una_fuente`'s own: `cliente_finanzas` is the SAME shared
+    # client, so only this source's own share of its retries is this delta.
+    reintentos_finanzas_antes = cliente_finanzas.reintentos_usados
     resultado: ResultadoPasadaReenvio = ejecutar_pasada_reenvio(
         cliente_r2=cliente_r2,
         cliente_finanzas=cliente_finanzas,
@@ -1194,9 +1232,16 @@ def _ejecutar_una_fuente_reenvio(
         etiqueta_origen=etiqueta_origen,
         progreso=_progreso_reenvio,
     )
+    reintentos_finanzas = cliente_finanzas.reintentos_usados - reintentos_finanzas_antes
 
     momento = _ahora()
-    linea = registro.linea_resumen(resultado.contadores, resultado.motivo, finalizado_en=momento, reintentos=0)
+    linea = registro.linea_resumen(
+        resultado.contadores,
+        resultado.motivo,
+        finalizado_en=momento,
+        reintentos=0,
+        reintentos_finanzas=reintentos_finanzas,
+    )
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
     _agregar_historial(
@@ -1206,6 +1251,7 @@ def _ejecutar_una_fuente_reenvio(
         momento,
         leyo_buzon=True,
         rechazo_permanente=resultado.detenida_por_rechazo_permanente,
+        reintentos_finanzas=reintentos_finanzas,
     )
     # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- the SAME per-source
     # marker `_ejecutar_una_fuente` writes above, for a `reenvio` source: it
@@ -1580,10 +1626,18 @@ def _fallo_inesperado_fuente(directorio: str, exc: Exception) -> tuple[str, str]
     stop."""
     motivo = f"{PREFIJO_ERROR_INESPERADO}{type(exc).__name__}"
     momento = _ahora()
-    linea = registro.linea_resumen(Contadores(), motivo, finalizado_en=momento, reintentos=0)
+    # This catchall only ever fires OUTSIDE `ejecutar_pasada`'s own
+    # per-message loop (see this function's own docstring), so there was
+    # never a Finanzas POST to retry either -- `reintentos_finanzas=0` is
+    # exact, not a placeholder.
+    linea = registro.linea_resumen(
+        Contadores(), motivo, finalizado_en=momento, reintentos=0, reintentos_finanzas=0
+    )
     cripto.asegurar_directorio_datos(Path(directorio))
     cripto.escribir_archivo_sensible(Path(directorio) / NOMBRE_ARCHIVO_ESTADO, linea.encode("utf-8"))
-    _agregar_historial(directorio, Contadores(), motivo, momento, leyo_buzon=False)
+    _agregar_historial(
+        directorio, Contadores(), motivo, momento, leyo_buzon=False, reintentos_finanzas=0
+    )
     return linea, motivo
 
 
@@ -1746,10 +1800,17 @@ def _imprimir_historial(id_fuente: str, directorio: str, limite: int) -> None:
         return
     for pasada in reversed(previas[-limite:]):
         errors_txt = pasada.errors if pasada.errors is not None else "-"
+        # Only shown when that past pass actually retried a Finanzas POST --
+        # same "only shown when nonzero" rule `registro.linea_resumen` already
+        # follows for this field (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ),
+        # so a row with nothing to report there stays exactly as it was.
+        reintentos_finanzas_txt = (
+            f" reintentos_finanzas={pasada.reintentos_finanzas}" if pasada.reintentos_finanzas else ""
+        )
         print(
             f"fuente={id_fuente} historial finalizado_en={pasada.finalizado_en} "
             f"vistos={pasada.vistos} reenviados={pasada.reenviados} duplicados={pasada.duplicados} "
-            f"omitidos={pasada.omitidos} errors={errors_txt}"
+            f"omitidos={pasada.omitidos} errors={errors_txt}{reintentos_finanzas_txt}"
         )
 
 
