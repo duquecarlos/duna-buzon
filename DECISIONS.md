@@ -16569,3 +16569,168 @@ named the second clearly enough that a future sweep can build it without re-deri
 7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-
    CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+## BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- a revoked `reenvio` source's own `pendientes/<token>/` backlog is kept 30 days, then deleted (2026-12-05)
+
+### Why
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec carried a TAKE FIRST item with the ruling already given by the orchestrator, named by
+`-AP`'s own re-verified discussion and its own ranked list's item 1 (`DECISIONS.md:16500-16515`,
+`16556-16558`) and, before that, by `-R` through `-AO` across twelve sweeps as a ruling outside a plain bug
+fix: a revoked `reenvio` source's own `pendientes/<token>/` backlog
+in R2 sits there unread forever, since nothing ever runs `ejecutar_pasada_reenvio` again for a source
+`fuentes_activas` has filtered out. The ruling: keep it 30 days after revocation (a named constant, so a
+mistaken revocation can still be undone), then let the next ordinary pass delete it, with one log line per
+deletion and a count in the summary; never touch an active source; a source with no recorded revocation
+time records one starting now, never backdated.
+
+### What this slice found, verified against the code, not the sentence
+
+`cli._pull_fuentes_cuenta`'s own inactivation loop (`cli.py:1477-1481`, unchanged by this slice until this
+build) is the ONLY place a `reenvio` source's `activa` ever flips to `False`: `grep -n "activa=False"
+src/duna_buzon/cli.py` found exactly that one call site, confirming a `reenvio` source can never be
+deactivated any other way (the Zoho-only `servidor_cuentas is None` case in the same function's pull loop
+never applies to `proveedor == "reenvio"`, which has no such field). `fuentes_activas` (`fuentes.py:398-399`)
+filters every inactive source out of `comando_sincronizar`'s own loop, confirming `-AP`'s own claim that a
+revoked source is never iterated again.
+
+`-AP`'s own ruling suggested a new `FuenteConfig` field recording WHEN a source went inactive, which would
+have been a schema change to `fuente.json`'s own shape. This slice found a smaller path that needs no such
+field: `alerta.py` already carries exactly this pattern -- a per-source, set-once timestamp marker file
+beside `cursor.json`/`historial.jsonl` (`auth_fallando_desde` in `alerta.json`, `primera_pasada_en` in
+`primera_pasada.json`) -- so the revocation instant is tracked the SAME way, in a new `revocada.json`, never
+touching `fuente.json`'s own shape at all. `NONE NEW THIS ROUND` applies in full: no database schema, no
+cross-repo wire, no new outward channel.
+
+**A stale open follow-up, corrected.** `-AN`'s own ranked list (`DECISIONS.md:16170-16175`) carried
+`"FinanzasClient.reintentos_usados not surfaced in estado/historial.jsonl"` forward as unchanged, and `-AO`
+and `-AP` both repeated it unverified. Re-checked against the code this slice: `-AJ`
+(`DECISIONS.md:15500-15691`) built exactly this -- `cli.py`'s own `_ejecutar_una_fuente`/`_ejecutar_una_
+fuente_reenvio` already snapshot the delta and `registro.linea_resumen`/`historial.RegistroPasada` already
+carry `reintentos_finanzas` (`grep -n reintentos_finanzas src/duna_buzon/registro.py src/duna_buzon/
+historial.py` finds it threaded through both) -- and `-AJ`'s own "Open follow-ups" section
+(`DECISIONS.md:15661-15681`) correctly dropped the item the moment it built it. `-AN` reintroduced it,
+apparently by copying an older list without re-verifying against the code; this slice's own ranked list
+below removes it again.
+
+### What this slice built
+
+1. `alerta.py` gains `revocada.json` and three functions following the EXACT shape of `auth_fallando_desde`'s
+   own trio: `cargar_revocada_desde` (the UTC instant this `reenvio` source was first seen revoked, or `None`),
+   `marcar_revocada` (set-once -- the first pass that sees a source revoked is the one that sticks), and
+   `limpiar_revocada` (removes the marker, called on reconnect).
+2. `cli._pull_fuentes_cuenta`: the inactivation loop now calls `alerta.marcar_revocada` for a `reenvio` source
+   the moment it first disappears from Cuenta Duna's own pull, from THIS pass's own `momento` (moved earlier in
+   the function so both the mark and the success line below share one instant); the per-pulled-source loop
+   calls `alerta.limpiar_revocada` for a `reenvio` source that is active again, so a reconnect-then-revoke-again
+   cycle starts its own 30-day clock fresh.
+3. `reenvio.py` gains `DIAS_RETENCION_REVOCADO: Final[int] = 30` and `eliminar_pendientes_revocado(cliente_r2,
+   token, *, cada_eliminacion=None)` -- lists and deletes every object under `pendientes/<token>/` ONLY (never
+   `procesados/`/`descartados/`, which are finished work, not a backlog), calling `cada_eliminacion` once per
+   object actually deleted so the caller can log a content-free line as each deletion happens rather than only
+   after every one succeeded.
+4. `cli._limpiar_reenvio_revocados` (new): the per-pass sweep over every `proveedor == "reenvio" and not
+   activa` source -- `alerta.cargar_revocada_desde` absent records it now (never backdated, never deleted this
+   same pass); present and under 30 days, skipped; at or past 30 days, calls `eliminar_pendientes_revocado` and
+   prints `fuente=<id> revocado limpieza eliminado` once per object, plus one summary line (`reenvio: limpieza
+   revocados eliminados=<n> fuentes_revisadas=<n>`) ONLY when at least one object was actually deleted this pass
+   -- never "eliminados=0" noise for a source still within its own retention window. An `R2Error` on one
+   source's own listing or delete is reported on its own line and never stops the sweep from checking every
+   OTHER revoked source. Called from `_comando_sincronizar_pasada` after the main per-source loop, inside the
+   same `try` that already holds `cliente_r2` open.
+5. `_comando_sincronizar_pasada`'s own `cliente_r2` construction now also fires for a REVOKED `reenvio` source
+   with no active `reenvio` source at all (previously gated on `activas` alone), so this cleanup never waits on
+   an active `reenvio` source existing -- it still waits on at least one OTHER active source existing at all
+   (the pre-existing "no active sources configured" early return, unchanged by this slice and named below as a
+   known limit, not fixed this round: Carlos's real install always has at least one active source, so this
+   never actually blocks him).
+
+### Tests, measured
+
+17 new `def test_`:
+
+In `tests/test_alerta.py` (5), the identical "absent is `None`, set writes it, set-twice keeps the first, clear
+removes it, clear-without-a-marker doesn't fail" quintet every other set-once marker in that file already has:
+`test_cargar_revocada_sin_marcador_es_none`, `test_marcar_revocada_escribe_el_momento`,
+`test_marcar_revocada_dos_veces_conserva_el_primer_momento`, `test_limpiar_revocada_borra_el_marcador`,
+`test_limpiar_revocada_sin_marcador_no_falla`.
+
+In `tests/test_reenvio.py` (6), `eliminar_pendientes_revocado` directly against a `FakeR2` (extended with
+`eliminar_objeto`): deletes everything under the token's own `pendientes/` (`test_elimina_todo_lo_que_queda_
+bajo_pendientes_del_token`), never touches `procesados/`/`descartados/` of the SAME token
+(`test_nunca_toca_procesados_ni_descartados_del_mismo_token`) or `pendientes/` of a DIFFERENT token
+(`test_nunca_toca_el_pendientes_de_otro_token`), nothing pending is a no-op
+(`test_sin_nada_pendiente_no_elimina_nada`), `cada_eliminacion` fires once per object
+(`test_llama_cada_eliminacion_una_vez_por_objeto_eliminado`), and an `R2Error` mid-loop propagates with
+whatever was already deleted staying deleted (`test_un_error_de_r2_al_eliminar_propaga_y_lo_ya_eliminado_
+queda_eliminado`).
+
+In `tests/test_cli.py` (6), end to end through `comando_sincronizar` (a new `_R2Falso` stand-in for `R2Client`
+and `_escribir_fuente_reenvio_revocada` helper): a revocation marks `revocada_desde` to that pass's own instant
+(`test_revocar_una_fuente_reenvio_marca_revocada_desde`), a reconnect clears it
+(`test_reconectar_una_fuente_reenvio_limpia_revocada_desde`), 31 days past revocation deletes and prints both
+the per-object and summary lines (`test_limpieza_elimina_tras_30_dias_e_informa_en_el_resumen`), 5 days past
+revocation deletes nothing and prints no `limpieza` line at all (`test_limpieza_antes_de_30_dias_no_elimina_
+nada`), a source revoked before this marker existed records one now without deleting
+(`test_limpieza_sin_marcador_previo_lo_registra_ahora_y_no_elimina`), and a still-active `reenvio` source's own
+backlog is never touched (`test_limpieza_nunca_toca_una_fuente_reenvio_todavia_activa`).
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1502 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1478 passed, 24 skipped in 260.63s (0:04:20)
+
+Reconciled against the prior floor (`-AP`'s own measured 1485 collected / 1461 passed / 24 skipped,
+`DECISIONS.md:16479-16483`): 1502 - 1485 = 17 new collected, 1478 - 1461 = 17 new passed, 24 - 24 = 0 new
+skipped -- matching the 17 new test functions exactly, 0 new failures, nothing pre-existing broke.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- `fuente.json`'s own shape is completely untouched by this slice; `revocada.json` is
+a brand-new per-source marker file following the exact same pattern `alerta.json`/`primera_pasada.json`/
+`aislados.json` already established, never a migration of an existing file's shape. No cross-repo contract or
+DTO change -- `finanzas.py` and `cuenta.py` are both untouched, and the R2 wire this slice reads/writes
+(`listar_objetos`/`eliminar_objeto` on `pendientes/<token>/`) is the SAME client and the SAME bucket layout
+`reenvio.py` already uses, never a new endpoint or a new object shape. No customer-facing bytes in the
+cross-repo sense -- this repository has no product or UI; the two new printed lines are the same kind of
+operator console text (Carlos's own CLI, over SSH) `-AC`/`-AG`/`-AH`/`-AI`/`-AM` already classified this way.
+All three clear, so this slice merges on green without waiting for further approval, inside the standing
+deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own TAKE FIRST carried a ruling already given by the orchestrator, first named by `-R` and carried
+forward unbuilt across twelve sweeps; this slice built it with a smaller, schema-free mechanism than the
+ruling's own suggested field, and corrected a stale open-follow-up claim three sweeps had carried forward
+unverified.
+
+### Open follow-ups, ranked
+
+1. `gmail.py`'s own real listing order (unchanged, `-AN`): highest-value item needing a live account this
+   dispatch has no access to.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live Zoho
+   source or its own docs.
+3. `zoho.py`'s missing `es_html`, `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged): need a live account or a real forward to confirm.
+4. A far-past `Date` header's own bound (a ruling, unchanged): needs a decision outside this repository's own
+   `touches:`.
+5. **New, named here:** `_comando_sincronizar_pasada`'s own "no active sources configured" early return
+   (`cli.py`, unchanged by this slice) runs BEFORE `_limpiar_reenvio_revocados`, so an install whose ONLY
+   source ever configured is a now-revoked `reenvio` one would never reach its own cleanup sweep at all. Never
+   hit by Carlos's real install (always at least one other active source) and not fixed this round: avoiding it
+   would mean building a second `R2Client` construction path solely for that edge case, a second-order
+   complication for a case that cannot occur today.
+6. One cross-repo census (`BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`) and the remaining operator-clarity/cosmetic
+   items (the Gmail-and-Zoho `carpetas` gap, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822`
+   gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1`, `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`, the `duna-deploy-
+   buzon status` line-prefix ambiguity named by `-AM`), unchanged. **`FinanzasClient.reintentos_usados` removed
+   from this list** -- closed by `-AJ`, re-verified against the code this slice; see "A stale open follow-up,
+   corrected" above.
+7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`, `BUZON-ALERTA-CONSOLE-
+   LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
