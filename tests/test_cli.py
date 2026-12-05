@@ -6362,6 +6362,92 @@ def test_sincronizar_proveedor_sin_concepto_de_carpetas_nunca_revienta(
     assert capsys.readouterr().err == ""
 
 
+class _ProveedorFalsoConCarpetasYCuentasZoho:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- stands in for
+    `ZohoMailClient`: exposes `carpetas_vistas`/`cuentas_totales`, neither
+    of which `_ProveedorFalso`/`_ProveedorFalsoConCarpetas` above has."""
+
+    def __init__(self, carpetas_vistas: dict[str, object], cuentas_totales: int | None) -> None:
+        self.carpetas_vistas = carpetas_vistas
+        self.cuentas_totales = cuentas_totales
+
+    def cerrar(self) -> None:
+        pass
+
+
+def test_sincronizar_zoho_varias_carpetas_vistas_aparece_en_la_linea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli,
+        "construir_proveedor",
+        lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalsoConCarpetasYCuentasZoho(
+            {"f1": object(), "f9": object()}, 1
+        ),
+    )
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=2, reenviados=2))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr().out
+    assert "zoho_carpetas_vistas=2" in salida
+    assert "zoho_cuentas_totales" not in salida
+
+
+def test_sincronizar_zoho_mas_de_una_cuenta_aparece_en_la_linea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli,
+        "construir_proveedor",
+        lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalsoConCarpetasYCuentasZoho(
+            {"f1": object()}, 2
+        ),
+    )
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores()))
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr().out
+    assert "zoho_cuentas_totales=2" in salida
+    assert "zoho_carpetas_vistas" not in salida
+
+
+def test_sincronizar_zoho_una_sola_carpeta_y_cuenta_no_imprime_nada_nuevo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ordinary case: a Zoho mailbox whose own pass saw exactly one
+    folder and one account -- a byte-identical line to before this slice."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli,
+        "construir_proveedor",
+        lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalsoConCarpetasYCuentasZoho(
+            {"f1": object()}, 1
+        ),
+    )
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores()))
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr().out
+    assert "zoho_carpetas_vistas" not in salida
+    assert "zoho_cuentas_totales" not in salida
+
+
 # ---------------------------------------------------------------------------
 # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph get the SAME split, fed
 # by their own dedicated `medir_marca_buzon` call rather than a byproduct of

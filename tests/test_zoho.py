@@ -475,6 +475,127 @@ def test_receivedtime_numerico_fuera_de_rango_se_omite_sin_matar_las_demas() -> 
     assert cliente.mensajes_aislados == ["rota"]
 
 
+# ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- the two things already
+# reachable from `GET /api/accounts`/`messages/view` without any new call:
+# how many accounts the mailbox actually has, and how many DISTINCT folders
+# this pass's own rows actually came from.
+# ---------------------------------------------------------------------------
+
+
+def test_cuentas_totales_refleja_una_sola_cuenta() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(200, json=_envoltura([_fila_mensaje("m1")]))
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert cliente.cuentas_totales == 1
+
+
+def test_cuentas_totales_refleja_mas_de_una_cuenta_sin_dejar_de_usar_la_primera() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return httpx.Response(
+                200, json=_envoltura([{"accountId": _ACCOUNT_ID}, {"accountId": "acc-2"}])
+            )
+        assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/messages/view"
+        return httpx.Response(200, json=_envoltura([_fila_mensaje("m1")]))
+
+    cliente = _cliente_con(handler)
+    mensajes = list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    # Still reads the FIRST account's own mail (unchanged behaviour) --
+    # this slice only makes the real count VISIBLE, never changes which
+    # account is read.
+    assert [m.id for m in mensajes] == ["m1"]
+    assert cliente.cuentas_totales == 2
+
+
+def test_cuentas_totales_es_none_antes_de_cualquier_pasada() -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(200, json=_envoltura([])))
+    assert cliente.cuentas_totales is None
+    cliente.cerrar()
+
+
+def test_carpetas_vistas_una_sola_carpeta_con_varios_mensajes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    _fila_mensaje("m2", carpeta="f1", fecha=_DESDE + datetime.timedelta(hours=5)),
+                    _fila_mensaje("m1", carpeta="f1", fecha=_DESDE + datetime.timedelta(hours=1)),
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    # The NEWEST `recibido_en` for that one folder, never the oldest and
+    # never a running count of rows.
+    assert cliente.carpetas_vistas == {"f1": _DESDE + datetime.timedelta(hours=5)}
+
+
+def test_carpetas_vistas_mas_de_una_carpeta_en_la_misma_pasada() -> None:
+    """If a real Zoho mailbox's own `messages/view` ever answers with rows
+    from more than one `folderId` in a single call with no `folderId`
+    parameter, THIS is the only thing that can prove it -- see `zoho.py`'s
+    own module docstring for why this slice never guesses the reverse."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    _fila_mensaje("m1", carpeta="f1", fecha=_DESDE + datetime.timedelta(hours=1)),
+                    _fila_mensaje("m2", carpeta="f9", fecha=_DESDE + datetime.timedelta(hours=2)),
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert set(cliente.carpetas_vistas) == {"f1", "f9"}
+
+
+def test_carpetas_vistas_nunca_incluye_una_fila_anterior_a_desde() -> None:
+    """A row older than `desde` stops the generator (newest-first,
+    confirmed order) before it is ever yielded -- `carpetas_vistas` must
+    never carry a folder whose only row this pass was that stale one."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        return httpx.Response(
+            200,
+            json=_envoltura(
+                [
+                    _fila_mensaje("m1", carpeta="f1", fecha=_DESDE + datetime.timedelta(hours=1)),
+                    _fila_mensaje("m0", carpeta="f9", fecha=_DESDE - datetime.timedelta(hours=1)),
+                ]
+            ),
+        )
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    cliente.cerrar()
+
+    assert set(cliente.carpetas_vistas) == {"f1"}
+
+
 def test_listar_401_lanza_error_de_autenticacion() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/accounts":

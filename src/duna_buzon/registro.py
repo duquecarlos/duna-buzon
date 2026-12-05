@@ -34,9 +34,13 @@ BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI), plus -- only when nonzero -- how
 many in-pass retries `FinanzasClient` itself used posting THIS source's own
 entries this pass (`reintentos_finanzas`, a delta the caller computes from
 `FinanzasClient.reintentos_usados`, never that client's own running total
-across every source, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ) -- never a
-sender, a subject, a body, a filename, a token, a cache or a Graph message
-id."""
+across every source, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ), plus -- only
+when it is more than 1, for a Zoho source -- how many DISTINCT folders this
+pass's own `messages/view` rows actually came from (`zoho_carpetas_vistas`),
+and how many accounts Zoho's own `/api/accounts` actually returned on this
+mailbox (`zoho_cuentas_totales`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS)
+-- never a sender, a subject, a body, a filename, a token, a cache or a
+Graph message id."""
 
 from __future__ import annotations
 
@@ -65,6 +69,8 @@ def linea_resumen(
     omitidos_por_fecha_proveedor: int = 0,
     marca_buzon_fallo: int = 0,
     reintentos_finanzas: int = 0,
+    zoho_carpetas_vistas: int = 0,
+    zoho_cuentas_totales: int = 0,
 ) -> str:
     partes = [
         f"vistos={contadores.vistos}",
@@ -153,6 +159,21 @@ def linea_resumen(
     # here, so no existing line changes.
     if reintentos_finanzas:
         partes.append(f"reintentos_finanzas={reintentos_finanzas}")
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS -- only shown when a Zoho
+    # pass's own rows actually came from MORE than one folder: this is the
+    # one thing `carpetas_vistas` can prove outright (this call reaches more
+    # than a single default folder, at least sometimes); seeing exactly one
+    # folder proves nothing either way, so a plain Zoho pass, and every pass
+    # for every other provider, never has anything to show here -- no
+    # existing line changes.
+    if zoho_carpetas_vistas > 1:
+        partes.append(f"zoho_carpetas_vistas={zoho_carpetas_vistas}")
+    # Same shape, for `ZohoMailClient.cuentas_totales`: only shown when
+    # Zoho's own `/api/accounts` actually returned more than the ONE this
+    # client has ever read (`cuentas[0]`) -- a plain single-account mailbox
+    # never has anything to show here either.
+    if zoho_cuentas_totales > 1:
+        partes.append(f"zoho_cuentas_totales={zoho_cuentas_totales}")
     if reintentos is not None:
         partes.append(f"reintentos={reintentos}")
     if top is not None:
