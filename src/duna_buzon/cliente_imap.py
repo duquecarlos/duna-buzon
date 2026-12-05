@@ -946,6 +946,12 @@ class ClienteImap:
         # call, or any other message) simply misses and fetches fresh --
         # see `_obtener_hojas`.
         self._cache_hojas: tuple[int, list[_ParteHoja]] | None = None
+        # The server's own `LIST` response `_carpetas_a_examinar` already
+        # issues at the top of every `listar_mensajes` pass, kept here as a
+        # free byproduct (BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1) so
+        # `carpetas_configuradas_sin_coincidencia` below never issues a
+        # second `LIST` of its own. `None` until the first pass runs.
+        self._ultima_lista_carpetas_cruda: list[tuple[list[str], str | None, str]] | None = None
 
     def cerrar(self) -> None:
         if self._conexion is None:
@@ -1085,10 +1091,37 @@ class ClienteImap:
         """Every folder this pass should `EXAMINE` -- every folder
         `_incluida` keeps, sorted for a deterministic, repeatable order
         across passes."""
-        return sorted(
-            nombre
-            for banderas, delimitador, nombre in self._listar_carpetas_crudo()
-            if self._incluida(banderas, delimitador, nombre)
+        crudo = self._listar_carpetas_crudo()
+        self._ultima_lista_carpetas_cruda = crudo
+        return sorted(nombre for banderas, delimitador, nombre in crudo if self._incluida(banderas, delimitador, nombre))
+
+    def carpetas_configuradas_sin_coincidencia(self) -> tuple[str, ...]:
+        """Which of `self._carpetas`' own entries (an operator's
+        `--carpeta` filter, `BUZON-IMAP-CARPETAS-INCLUIDAS-1`) matched NO
+        folder the server's `LIST` returned on the LAST `listar_mensajes`
+        pass -- a folder renamed or deleted AFTER this source already
+        synced successfully once (`BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1`):
+        `cli.py`'s own `_verificar_carpetas_tras_entrar` only ever asked
+        this ONCE, at `entrar` time, and a LATER rename of one of several
+        configured folders stays invisible forever as long as any sibling
+        folder keeps seeing mail (the whole-source silence alert resets on
+        ANY folder's own `vistos > 0`). Reuses the exact matching
+        `_carpeta_en_lista` already applies the other way around (a real
+        folder name against the whole filter list) for each configured
+        entry on its own, so a rename that only drops ONE of several
+        entries is caught too, not only the degenerate case where every
+        entry stops matching at once. Returns `()` when `self._carpetas`
+        is `None` (no filter configured -- nothing to miss) or no pass has
+        run yet; never issues its own `LIST` call."""
+        if not self._carpetas or self._ultima_lista_carpetas_cruda is None:
+            return ()
+        return tuple(
+            entrada
+            for entrada in self._carpetas
+            if not any(
+                _carpeta_en_lista(nombre, delimitador, (entrada,))
+                for _banderas, delimitador, nombre in self._ultima_lista_carpetas_cruda
+            )
         )
 
     def listar_carpetas_con_estado(self) -> list[tuple[str, tuple[str, ...], bool]]:
