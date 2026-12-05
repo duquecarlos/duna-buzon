@@ -274,11 +274,28 @@ def _huella_mensaje_aislado(id_bruto: str) -> str:
 # means Finanzas itself, not this mailbox, needs a human to look.
 UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS = 3
 
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP -- Carlos's own business runs on
+# Bogota time, not UTC's; Colombia has used a fixed UTC-05:00 offset with no
+# DST since 1993, so a plain `timezone` (never `zoneinfo`, which needs a
+# `tzdata` package this project does not otherwise depend on) is exact and
+# needs no external time-zone database on any host this runs on, including
+# this one. `total_diario.json`'s own `fecha` is keyed by this, below.
+ZONA_NEGOCIO = datetime.timezone(datetime.timedelta(hours=-5), name="America/Bogota")
+
 
 def _ahora() -> datetime.datetime:
     """BUZON-GRAPH-TIMEOUT-1 -- the one clock read this module does, so a
     test can pin it with `monkeypatch.setattr(cli, "_ahora", ...)`."""
     return datetime.datetime.now(datetime.UTC)
+
+
+def _fecha_negocio(momento: datetime.datetime) -> str:
+    """`momento` (an aware UTC datetime, same as every `_ahora()` this
+    module reads) as a calendar date in `ZONA_NEGOCIO` -- never UTC's own
+    date, which from 19:00 Bogota time onward already reads as tomorrow
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP). The one date `total_diario.
+    json` is keyed by."""
+    return momento.astimezone(ZONA_NEGOCIO).date().isoformat()
 
 
 def _comando_entrar_host(id_fuente: str) -> str:
@@ -881,8 +898,10 @@ def _agregar_historial(
 
     Also folds this pass's own counts into `total_diario.json`
     (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H), keyed by `finalizado_en`'s
-    own UTC date -- unconditionally, success or stop alike, the one place
-    every pass of every source already passes through."""
+    own `ZONA_NEGOCIO` (America/Bogota) date, never UTC's
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP) -- unconditionally, success
+    or stop alike, the one place every pass of every source already passes
+    through."""
     registro_pasada = modulo_historial.RegistroPasada(
         finalizado_en=registro.formato_fecha_utc(finalizado_en),
         vistos=contadores.vistos,
@@ -901,7 +920,7 @@ def _agregar_historial(
         reintentos_finanzas=reintentos_finanzas,
     )
     modulo_historial.agregar_pasada(directorio, registro_pasada)
-    modulo_historial.acumular_total_diario(directorio, registro_pasada, fecha=finalizado_en.date().isoformat())
+    modulo_historial.acumular_total_diario(directorio, registro_pasada, fecha=_fecha_negocio(finalizado_en))
     if leyo_buzon:
         modulo_historial.guardar_ultimo_exito(
             directorio,
@@ -1880,16 +1899,18 @@ def _comando_sincronizar_pasada(config: Config) -> int:
 
 def _imprimir_total_diario(id_fuente: str, directorio: str, ahora: datetime.datetime) -> None:
     """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H -- this source's own running
-    total since UTC midnight, from `total_diario.json`, which survives
-    `historial.jsonl`'s own 20-pass (roughly 3-hour, at the timer's 10-minute
-    cadence) window. Printed only when the file's own `fecha` matches
-    TODAY's, by `ahora`'s own clock: a source stuck for days shows a stale
-    date there (correctly -- see `historial`'s own module docstring), and
-    repeating a day-old total labelled as "today" would mislead rather than
-    help, so this stays silent and lets the ALERTA/silence line above
-    explain why there is nothing to add up today."""
+    total since midnight in `ZONA_NEGOCIO` (America/Bogota, never UTC --
+    BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP), from `total_diario.json`,
+    which survives `historial.jsonl`'s own 20-pass (roughly 3-hour, at the
+    timer's 10-minute cadence) window. Printed only when the file's own
+    `fecha` matches TODAY's, by `ahora`'s own clock: a source stuck for days
+    shows a stale date there (correctly -- see `historial`'s own module
+    docstring), and repeating a day-old total labelled as "today" would
+    mislead rather than help, so this stays silent and lets the
+    ALERTA/silence line above explain why there is nothing to add up
+    today."""
     total = modulo_historial.cargar_total_diario(directorio)
-    if total is None or total.fecha != ahora.date().isoformat():
+    if total is None or total.fecha != _fecha_negocio(ahora):
         return
     print(
         f"fuente={id_fuente} hoy({total.fecha}) vistos={total.vistos} reenviados={total.reenviados} "

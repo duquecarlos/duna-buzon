@@ -112,8 +112,9 @@ fuentes/<id>/historial.jsonl        -- this source's own last 20 pass summaries 
                                        even after a pass that forwarded nothing or failed overwrote
                                        estado.json -- see `historial.py` and BUZON-ESTADO-HISTORIAL-PASADAS-1
 fuentes/<id>/total_diario.json     -- this source's own running total (vistos/reenviados/duplicados/omitidos/
-                                       pasadas) for ONE UTC calendar date, surviving `historial.jsonl`'s own
-                                       20-pass window (at the timer's 10-minute cadence, roughly 3 hours) --
+                                       pasadas) for ONE America/Bogota calendar date (never UTC's --
+                                       BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP), surviving `historial.jsonl`'s
+                                       own 20-pass window (at the timer's 10-minute cadence, roughly 3 hours) --
                                        see `historial.py` and BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H
 fuentes/<id>/alerta.json            -- ABSENT unless this source's own auth is currently failing: the UTC
                                        instant the FIRST failure of the current unbroken run happened. Set on
@@ -1118,8 +1119,11 @@ a warning repeats forever or ages out.
 
 **The fix.** `historial.acumular_total_diario`/`cargar_total_diario` (`historial.py`) keep one running total
 per source -- `vistos`/`reenviados`/`duplicados`/`omitidos` (the same four `historial.jsonl` already
-carries per pass) plus `pasadas` -- in a new `total_diario.json`, keyed by its own UTC calendar date. Every
-pass, through the single choke point every source's own pass already goes through (`cli._agregar_historial`),
+carries per pass) plus `pasadas` -- in a new `total_diario.json`, keyed by its own calendar date (originally
+UTC's own date; corrected to `cli.ZONA_NEGOCIO` -- America/Bogota -- by
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP, below, since Carlos reads `estado` on Bogota time and UTC's date
+already reads as tomorrow from 19:00 Bogota onward). Every pass, through the single choke point every
+source's own pass already goes through (`cli._agregar_historial`),
 folds its own counts in: a new day never inherits the one before it (the date simply does not match, so the
 next pass starts fresh), and a pass that saw nothing or failed outright still truthfully adds
 `vistos=0 reenviados=0 duplicados=0 omitidos=0`, exactly like every other counter here. `estado` prints it
@@ -1218,7 +1222,7 @@ on disk.
 | Two passes overlapping | `duna-buzon.service` is `Type=oneshot`, started only by its own timer -- systemd does not start a second instance of a unit still active, so the TIMER itself cannot produce two concurrent passes of the same source (already named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census). That guarantee is about the unit, never about this program: an operator running `python -m duna_buzon sincronizar` directly on the host, bypassing `systemctl`, while the timer-triggered instance is still active, is a second process systemd knows nothing about. **No lock existed anywhere in this codebase for that case -- found and fixed by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`, see that section below.** |
 | A pass longer than `TimeoutStartSec` | Built by `BUZON-PASE-LARGO-RECUPERACION-1`, see that section below. |
 | A full disk / an unwritable state directory -- does it fail loudly, or corrupt a state file? | `cursor.json`/`cursor_proveedor.json`/`historial.jsonl`/`ultimo_exito.json`/`total_diario.json`/`fuente.json` already write via a temp file plus `os.replace`, so a write that cannot complete leaves the PREVIOUS file in place. But `cache.bin`/`credencial.bin` (`auth.py`/`credencial_imap.py`), `alerta.json`/`visto.json`/`primera_pasada.json`/`carpetas_actual.json`/`carpetas_base.json` (`alerta.py`), and `estado.json` (`cli.py`) -- every one of them written through `cripto.escribir_archivo_sensible` -- were the one remaining truncate-in-place writer: `O_TRUNC`, write, done. A kill mid-write there left the file truncated. **Found and fixed below.** |
-| Clock skew | `_ahora()` (`cli.py`) is the one clock every pass reads, for `total_diario.json`'s own UTC calendar date and the auth/silence alert thresholds -- a skewed host clock could misfile a day's totals or misjudge a threshold, but nothing on this host corrects a clock from software; outside what a code change here can fix. |
+| Clock skew | `_ahora()` (`cli.py`) is the one clock every pass reads, for `total_diario.json`'s own `ZONA_NEGOCIO` (America/Bogota) calendar date and the auth/silence alert thresholds -- a skewed host clock could misfile a day's totals or misjudge a threshold, but nothing on this host corrects a clock from software; outside what a code change here can fix. |
 | Log volume and rotation | The systemd journal owns rotation; this connector's own one-line-per-pass summary (invariant 2) is already as small as a useful log line can be. No code-level lever here. |
 | The unit's hardening (`ProtectSystem`, `NoNewPrivileges`, `ReadWritePaths`) | `duna-buzon.service` already runs as `User=duna` (never root) but sets none of these -- a real defense-in-depth gap, smaller and less urgent than the write-corruption gap above. Named as a follow-up below, not built here. **Built by `BUZON-SYSTEMD-ENDURECIMIENTO-1`, see that section below.** |
 
