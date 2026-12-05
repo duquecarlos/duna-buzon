@@ -918,6 +918,10 @@ class ClienteImap:
         # rather than let block every other folder or message this pass
         # (BUZON-IMAP-MENSAJE-AISLADO-1).
         self.omitidos_por_error_proveedor: int = 0
+        # Public, read the same way (`cli.py`'s own `getattr(proveedor, ...,
+        # [])`) -- the STABLE identity of every folder or message counted
+        # above, in the same order (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO).
+        self.mensajes_aislados: list[str] = []
         # Public, read the same way -- a message the date-bounded SINCE
         # fallback returned whose own INTERNALDATE is still before `desde`
         # (day granularity): a deliberate, permanent skip, never a message
@@ -1337,8 +1341,11 @@ class ClienteImap:
                 # OTHER folder must still get its own chance
                 # (BUZON-IMAP-MENSAJE-AISLADO-1); this folder's own stored
                 # cursor is left untouched, so it is retried, not lost,
-                # the next time this folder's own problem clears.
+                # the next time this folder's own problem clears. Identified
+                # by the folder's own name, never a UID -- no message was
+                # ever fetched here (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO).
                 self.omitidos_por_error_proveedor += 1
+                self.mensajes_aislados.append(f"carpeta:{nombre_carpeta}")
                 continue
 
             if uidnext is not None:
@@ -1381,7 +1388,13 @@ class ClienteImap:
                     # again (never advanced past on its own), so it is
                     # retried, and re-skipped, harmlessly -- it never
                     # blocks a genuinely newer message in the same result.
+                    # Identified by its own UID, scoped to this folder and
+                    # UIDVALIDITY -- the FETCH that just failed is exactly
+                    # what would have surfaced its own Message-Id header
+                    # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO), so the UID
+                    # is the only stable identity available here.
                     self.omitidos_por_error_proveedor += 1
+                    self.mensajes_aislados.append(f"{nombre_carpeta}:{uidvalidity}:{uid}")
                     continue
 
                 if not usa_resumen_por_uid and recibido_en < desde:

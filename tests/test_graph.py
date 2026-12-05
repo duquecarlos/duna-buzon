@@ -128,6 +128,7 @@ def test_fila_sin_received_date_time_se_omite_y_no_bloquea_el_resto() -> None:
 
     assert {m.id for m in mensajes} == {"m1", "m3"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["m2"]
 
 
 def test_fila_con_fecha_invalida_se_omite_y_no_bloquea_el_resto() -> None:
@@ -141,6 +142,7 @@ def test_fila_con_fecha_invalida_se_omite_y_no_bloquea_el_resto() -> None:
 
     assert {m.id for m in mensajes} == {"m1", "m3"}
     assert cliente.omitidos_por_error_proveedor == 1
+    assert cliente.mensajes_aislados == ["m2"]
 
 
 def test_fila_sin_id_se_omite_y_no_bloquea_el_resto() -> None:
@@ -155,6 +157,9 @@ def test_fila_sin_id_se_omite_y_no_bloquea_el_resto() -> None:
 
     assert {m.id for m in mensajes} == {"m1", "m3"}
     assert cliente.omitidos_por_error_proveedor == 1
+    # No id at all for this row -- nothing stable to track it by, unlike
+    # the two tests above (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO).
+    assert cliente.mensajes_aislados == []
 
 
 def test_sin_omisiones_el_contador_queda_en_cero() -> None:

@@ -411,6 +411,10 @@ class GmailClient:
         # and skipped rather than let block every other message this pass
         # (BUZON-GMAIL-MENSAJE-AISLADO-1).
         self.omitidos_por_error_proveedor: int = 0
+        # Public, read the same way (`cli.py`'s own `getattr(proveedor, ...,
+        # [])`) -- the STABLE Gmail message id of every message counted
+        # above, in the same order (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO).
+        self.mensajes_aislados: list[str] = []
         # Public, read the same way `ClienteImap.carpetas_uidnext` already
         # is (BUZON-SILENCIO-INFO-GMAIL-GRAPH-1) -- `medir_marca_buzon`'s
         # own one-entry snapshot, under `_CLAVE_MARCA_BUZON`, or `{}` when
@@ -550,7 +554,12 @@ class GmailClient:
                     # (the datetime cursor is never advanced past an
                     # unlearned date -- see `sincronizar.py`), so it is
                     # retried, and re-skipped if still broken, harmlessly.
+                    # Identified by Gmail's own message id -- the one thing
+                    # that survived even a failed fetch, since `fila["id"]`
+                    # comes from the LIST page, never the fetch that just
+                    # failed (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO).
                     self.omitidos_por_error_proveedor += 1
+                    self.mensajes_aislados.append(id_mensaje)
                     # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B -- a message
                     # whose RESUMEN parse failed (not its fetch) still left
                     # an entry in `_mensaje_completo_crudo`'s own cache;

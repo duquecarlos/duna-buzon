@@ -4945,6 +4945,132 @@ def test_sincronizar_cuenta_consecutivas_y_una_pasada_limpia_las_reinicia(
 
 
 # ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AO -- `aislados_consecutivos`'s own
+# fix: it must track the streak of the SAME message id, never "any message
+# isolated this pass", so a source whose isolated message changes every pass
+# never alerts, and one truly wedged on the same message does, and recovers
+# cleanly.
+# ---------------------------------------------------------------------------
+
+
+def _preparar_fuente_con_mensajes_aislados(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids_por_pasada: list[list[str]]
+) -> Config:
+    """Runs one pass per entry of `ids_por_pasada`, each isolating exactly
+    those message ids (`ClienteImap`'s own shape: a provider that counts
+    `omitidos_por_error_proveedor` and names each one in `mensajes_
+    aislados`), and returns the config so the caller can inspect `alertas
+    --json`/`estado` afterwards."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+
+    class _ProveedorConMensajesAislados:
+        def __init__(self, ids: list[str]) -> None:
+            self.omitidos_por_error_proveedor = len(ids)
+            self.mensajes_aislados = list(ids)
+
+        def cerrar(self) -> None:
+            pass
+
+    estado_pasada = {"indice": 0}
+
+    def _construir(fuente: object, token: object, cursor_proveedor_inicial: object = None) -> object:
+        ids = ids_por_pasada[estado_pasada["indice"]]
+        estado_pasada["indice"] += 1
+        return _ProveedorConMensajesAislados(ids)
+
+    monkeypatch.setattr(cli, "construir_proveedor", _construir)
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+    for ids in ids_por_pasada:
+        assert cli.comando_sincronizar(config) == 0
+    return config
+
+
+def test_mensaje_aislado_distinto_cada_pasada_nunca_alerta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exact bug this slice fixes: a DIFFERENT message isolated on each
+    of `UMBRAL_AISLADOS_CONSECUTIVOS` passes in a row must never read as one
+    message stuck forever."""
+    umbral = cli.UMBRAL_AISLADOS_CONSECUTIVOS
+    config = _preparar_fuente_con_mensajes_aislados(
+        tmp_path, monkeypatch, [[f"msg-{i}"] for i in range(umbral + 2)]
+    )
+    capsys.readouterr()
+
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    assert cli.comando_estado(config) == 0
+    assert "ALERTA mensaje aislado" not in capsys.readouterr().out
+
+
+def test_mensaje_aislado_la_misma_id_cada_pasada_alerta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The SAME message id isolated on every pass, past the threshold, must
+    still alert exactly as `aislados_consecutivos` always has -- and now
+    names the culprit id."""
+    umbral = cli.UMBRAL_AISLADOS_CONSECUTIVOS
+    config = _preparar_fuente_con_mensajes_aislados(tmp_path, monkeypatch, [["msg-stuck"]] * umbral)
+    capsys.readouterr()
+
+    salida_cruda = capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    salida_texto = capsys.readouterr().out
+    salida = json.loads(salida_texto)
+    assert len(salida) == 1
+    assert salida[0]["tipo"] == "mensaje_aislado"
+    assert salida[0]["pasadas_consecutivas"] == umbral
+    # Never the raw provider id -- invariant 2 (`CLAUDE.md`) forbids it from
+    # ever being printed. `mensajes` names its HASH instead
+    # (`cli._huella_mensaje_aislado`), which still lets an operator tell "the
+    # same one" apart from "a new one" without ever seeing the real id.
+    assert salida[0]["mensajes"] == [cli._huella_mensaje_aislado("msg-stuck")]
+    assert "msg-stuck" not in salida_texto
+    assert "msg-stuck" not in salida_cruda.out
+
+
+def test_mensaje_aislado_recuperado_limpia_la_alerta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same message stuck for `UMBRAL_AISLADOS_CONSECUTIVOS` passes
+    alerts; the pass after it finally clears (nothing isolated) must clear
+    the alert immediately, even though `historial`/`estado` already crossed
+    the threshold once."""
+    umbral = cli.UMBRAL_AISLADOS_CONSECUTIVOS
+    config = _preparar_fuente_con_mensajes_aislados(
+        tmp_path, monkeypatch, [["msg-stuck"]] * umbral + [[]]
+    )
+    capsys.readouterr()
+
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_mensaje_aislado_otro_mensaje_distinto_no_mantiene_viva_la_alerta_del_primero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second half of the bug: once the ORIGINAL stuck message recovers,
+    a brand-new, unrelated message failing on the very next pass must not
+    keep the old alert alive -- it starts its own streak at 1, below the
+    threshold."""
+    umbral = cli.UMBRAL_AISLADOS_CONSECUTIVOS
+    config = _preparar_fuente_con_mensajes_aislados(
+        tmp_path, monkeypatch, [["msg-stuck"]] * umbral + [["msg-nuevo"]]
+    )
+    capsys.readouterr()
+
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+# ---------------------------------------------------------------------------
 # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a source that hits the SAME
 # Finanzas-specific transient condition on every pass, after its own
 # in-pass retries run out, has no dedicated alert; this counts consecutive
