@@ -1898,8 +1898,9 @@ source kind, not guessed:
 
 ### Open follow-ups, ranked
 
-1. **A watched IMAP `carpetas` folder renamed or deleted AFTER the source already synced successfully is
-   never detected.** `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W` only checks this ONCE, at `entrar` time
+1. `BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1` -- **a watched IMAP `carpetas` folder renamed or deleted AFTER
+   the source already synced successfully is never detected.** `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W`
+   only checks this ONCE, at `entrar` time
    (`_verificar_carpetas_tras_entrar`) -- `cliente_imap.py`'s own `_carpetas_a_examinar` silently narrows
    to fewer folders on every LATER pass with no signal at all, and the generic whole-source silence alert
    (`BUZON-ALERTA-SILENCIO-1`) never engages as long as ANY other folder of the same source keeps seeing
@@ -1909,8 +1910,9 @@ source kind, not guessed:
    round: the existing `_verificar_carpetas_tras_entrar` check (reused by `carpetas <id>`) already has the
    right logic -- the fix is running it once per `sincronizar` pass too and surfacing a loud, per-pass
    warning, which is a second, separate change from this slice's own one-defect budget.
-2. Gmail and Zoho were not censused against this round's own fresh lens (a message vanishing between
-   listing and a later fetch) -- only Microsoft Graph and IMAP were. `gmail.py`/`zoho.py` each have their
+2. `BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1` -- Gmail and Zoho were not censused against this round's own
+   fresh lens (a message vanishing between listing and a later fetch) -- only Microsoft Graph and IMAP
+   were. `gmail.py`/`zoho.py` each have their
    own `_ERRORES_DE_CONTENIDO_AISLABLES`-shaped isolation for a ROW this client cannot parse
    (`BUZON-GMAIL-MENSAJE-AISLADO-1`), but whether either one's own per-id fetch (`messages.get`/Zoho's
    `viewMail`) also misclassifies a 404-shaped "message not found" as that SAME client's transient type

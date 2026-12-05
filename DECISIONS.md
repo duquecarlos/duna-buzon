@@ -14248,17 +14248,18 @@ clear, so this slice merges on green without waiting for further approval, insid
 
 ### Open follow-ups, ranked
 
-1. **A watched IMAP `carpetas` folder renamed or deleted AFTER the source already synced successfully is
-   never detected** (named by this slice's own census above) -- `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W`
+1. `BUZON-CARPETAS-RENOMBRADA-TRAS-SYNC-1` -- **a watched IMAP `carpetas` folder renamed or deleted AFTER
+   the source already synced successfully is never detected** (named by this slice's own census above) --
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W`
    only checks it once, at `entrar` time; a later rename stays invisible as long as any sibling folder of
    the same source keeps seeing mail. Fix: run `_verificar_carpetas_tras_entrar`'s own check once per
    `sincronizar` pass too, and print a loud, per-pass, content-free warning on zero matches -- a second,
    separate change from this slice's own one-defect budget.
-2. Gmail and Zoho were not censused against this round's own fresh lens -- only Microsoft Graph and IMAP
-   were (Carlos's own two real mail sources; Gmail/Zoho are this connector's own secondary providers).
-   Whether `gmail.py`'s `messages.get`/`zoho.py`'s `viewMail` also misclassify a "message not found"
-   response as that SAME client's transient type -- the identical defect class this slice fixes for
-   Graph/IMAP -- was never checked.
+2. `BUZON-GMAIL-ZOHO-MENSAJE-AUSENTE-1` -- Gmail and Zoho were not censused against this round's own
+   fresh lens -- only Microsoft Graph and IMAP were (Carlos's own two real mail sources; Gmail/Zoho are
+   this connector's own secondary providers). Whether `gmail.py`'s `messages.get`/`zoho.py`'s `viewMail`
+   also misclassify a "message not found" response as that SAME client's transient type -- the identical
+   defect class this slice fixes for Graph/IMAP -- was never checked.
 3. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1`, `duna-deploy-buzon`'s missing manual-pass subcommand,
    `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by earlier slices, carried
    forward unchanged by this one -- none touch `graph.py`, `cliente_imap.py`, or any file this slice's
