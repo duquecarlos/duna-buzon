@@ -223,6 +223,36 @@ class GraphErrorTransitorio(GraphError, ProveedorErrorTransitorio):
     advance past it, the next timer run tries again."""
 
 
+class GraphMensajeAusenteError(GraphError):
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB -- Graph answered 404 to a
+    call keyed by a SPECIFIC message or attachment id (`paso` one of
+    `"mensaje"`/`"adjuntos"`/`"adjunto"`, never the mailbox-wide `"listar"`/
+    `"carpetas"`/`"marca_buzon"`): the message `listar_mensajes` already
+    listed is simply GONE by now -- moved, archived or deleted by the
+    account's own owner, between that listing and whichever later call
+    `sincronizar.ejecutar_pasada` makes to actually fetch its content or
+    attachments. Deliberately NOT a `ProveedorErrorTransitorio`, unlike
+    `GraphErrorTransitorio`: before this slice, this exact 404 raised THAT
+    type instead, which `ejecutar_pasada`'s own per-message `try`
+    explicitly re-raises rather than isolates (it exists for a genuine,
+    possibly-recurring protocol problem) -- so one email Carlos happened to
+    read, move or delete on his phone while a scheduled pass was reading
+    the SAME mailbox stopped the WHOLE pass right there, every later
+    message in that run left unprocessed until the next 10-minute timer.
+    A vanished message is neither transient (retrying changes nothing) nor
+    a reason to stop the source -- it is this ONE message's own content no
+    longer there, the same shape `sincronizar.py`'s generic per-message
+    `except Exception` already isolates for any other provider-specific
+    content problem."""
+
+
+# Exactly the `paso` values `_exigir_ok` sees for a call keyed by one
+# specific message or attachment id -- never `"listar"` (a collection
+# query: a 404 there is a real mailbox/folder problem, not "one message is
+# gone") and never `"carpetas"`/`"marca_buzon"` either.
+_PASOS_MENSAJE_ESPECIFICOS = frozenset({"mensaje", "adjuntos", "adjunto"})
+
+
 # Raised by `_mensaje_resumen_desde_json` against one row this client
 # cannot make sense of -- a required field missing (`KeyError`, a
 # `LookupError`), or present but not in the shape expected (`ValueError`
@@ -542,6 +572,12 @@ class GraphClient:
             return
         if respuesta.status_code == 401:
             raise GraphAutenticacionError(paso, http_status=401)
+        if respuesta.status_code == 404 and paso in _PASOS_MENSAJE_ESPECIFICOS:
+            # The command reached Graph fine; there is simply nothing left
+            # at this id -- never a protocol problem (BUZON-SIGUIENTE-
+            # SEGUIMIENTO-2026-12-04-AB, see `GraphMensajeAusenteError`'s
+            # own docstring).
+            raise GraphMensajeAusenteError(paso, http_status=404)
         raise GraphErrorTransitorio(paso, http_status=respuesta.status_code)
 
     def _listar_pagina(
@@ -965,7 +1001,7 @@ class GraphClient:
             self._exigir_ok(respuesta, paso="adjunto")
             item = respuesta.json().get("item") or {}
             return _mensaje_item_a_rfc822(item)
-        except GraphErrorTransitorio:
+        except (GraphErrorTransitorio, GraphMensajeAusenteError):
             return None
         except (binascii.Error, ValueError, TypeError, AttributeError, LookupError):
             # The response was not the shape this method assumes (an

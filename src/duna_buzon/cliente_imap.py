@@ -339,6 +339,33 @@ class ClienteImapErrorTransitorio(ClienteImapError, ProveedorErrorTransitorio):
     is still up. Treated as transient."""
 
 
+class ClienteImapMensajeAusenteError(ClienteImapError):
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB -- a `UID FETCH` the server
+    answered `OK` to, carrying no data at all for that UID: the command
+    itself worked, but the message is simply gone BY NOW -- moved to another
+    folder, archived, or deleted, between `listar_mensajes`'s own `UID
+    SEARCH` (which is what put this UID in the candidate list in the first
+    place) and whichever FETCH ran moments later, in the SAME pass, either
+    `listar_mensajes`'s own combined header/BODYSTRUCTURE fetch or a later
+    one `obtener_mensaje_completo`/`listar_adjuntos_metadata`/
+    `obtener_adjunto_crudo` issues once this message was already yielded.
+    This is NOT `ClienteImapErrorTransitorio` and deliberately never a
+    `ProveedorErrorTransitorio`: before this slice, a vanished message at
+    the SECOND fetch raised that transient type instead, which `sincronizar.
+    ejecutar_pasada`'s own per-message `try` explicitly re-raises rather
+    than isolates (it is meant for a genuine, possibly-recurring protocol
+    problem) -- so one email the account's own owner happened to move or
+    delete while a pass was reading it stopped the WHOLE pass for this
+    source, mid-folder, leaving every later message in this and every
+    other included folder unprocessed until the next scheduled run. A
+    vanished message is neither transient (retrying changes nothing -- it
+    stays gone) nor a reason to stop: it is this ONE message's own content
+    now unreadable, exactly the shape `_ERRORES_DE_CONTENIDO_AISLABLES`
+    already exists for, and exactly what `sincronizar.py`'s generic
+    per-message `except Exception` already isolates for any OTHER
+    provider-specific content problem."""
+
+
 class ClienteImapConexionError(ClienteImapError, ProveedorErrorTransitorio):
     """A genuine connection-level failure: a broken socket (`OSError`) or
     imaplib's own `abort` (the server closed the connection, or sent
@@ -393,6 +420,7 @@ class ClienteImapConexionError(ClienteImapError, ProveedorErrorTransitorio):
 # next pass, never blocking a genuinely newer message behind it.
 _ERRORES_DE_CONTENIDO_AISLABLES = (
     ClienteImapErrorTransitorio,
+    ClienteImapMensajeAusenteError,
     ValueError,
     IndexError,
     LookupError,
@@ -1202,8 +1230,14 @@ class ClienteImap:
         typ, dat = self._invocar_con_reintento(
             "fetch", lambda conexion: conexion.uid("FETCH", str(uid), f"({items})"), carpeta=self._carpeta_actual
         )
-        if typ != "OK" or not dat or dat[0] is None:
+        if typ != "OK":
             raise ClienteImapErrorTransitorio("fetch", detalle=typ)
+        if not dat or dat[0] is None:
+            # The command itself succeeded -- this is NOT a protocol
+            # problem, so it must never be mistaken for one (BUZON-
+            # SIGUIENTE-SEGUIMIENTO-2026-12-04-AB, see
+            # `ClienteImapMensajeAusenteError`'s own docstring).
+            raise ClienteImapMensajeAusenteError("fetch", detalle=typ)
         return _unir_respuesta_fetch(dat)
 
     def _buscar_uids(

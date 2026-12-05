@@ -384,6 +384,71 @@ def test_graph_error_transitorio_nombra_el_paso_de_adjuntos(tmp_path) -> None:
     assert resultado.motivo == "graph adjuntos http=500"
 
 
+def test_mensaje_desaparecido_de_graph_no_detiene_la_pasada_ni_el_siguiente(tmp_path) -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB -- `m1` matches the rule in
+    # the listing, but is already gone (moved, archived or deleted by the
+    # account's own owner) by the time this pass fetches its content: Graph
+    # answers 404 to every call keyed by `m1`'s own id, while `m2`, listed
+    # right behind it, is untouched. Before this slice, that 404 raised
+    # `GraphErrorTransitorio` -- a `ProveedorErrorTransitorio`
+    # `ejecutar_pasada`'s own per-message `try` re-raises rather than
+    # isolates -- so the WHOLE pass stopped on `m1` and `m2` was never even
+    # attempted.
+    def handler_graph(request: httpx.Request) -> httpx.Response:
+        segmentos = [s for s in request.url.path.split("/") if s]
+        if segmentos[-1] == "messages":
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {
+                            "id": m_id,
+                            "internetMessageId": f"<{m_id}@mail.example>",
+                            "from": {"emailAddress": {"address": "notificaciones@banco-ejemplo.com"}},
+                            "subject": asunto,
+                            "receivedDateTime": recibido,
+                            "hasAttachments": False,
+                        }
+                        for m_id, asunto, recibido in (
+                            ("m1", "factura 1 (se movera)", "2026-03-01T10:00:00Z"),
+                            ("m2", "factura 2", "2026-03-01T11:00:00Z"),
+                        )
+                    ]
+                },
+            )
+        id_mensaje = segmentos[-2] if segmentos[-1] == "attachments" else segmentos[-1]
+        if id_mensaje == "m1":
+            return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+        if segmentos[-1] == "attachments":
+            return httpx.Response(200, json={"value": []})
+        return httpx.Response(200, json={"body": {"content": "<p>cuerpo</p>"}})
+
+    cliente_graph = GraphClient("token", transport=httpx.MockTransport(handler_graph))
+
+    asuntos_recibidos: list[str | None] = []
+
+    def handler_finanzas(request: httpx.Request) -> httpx.Response:
+        asuntos_recibidos.append(_meta_json_desde_multipart(request.content)["asunto"])
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, handler_finanzas)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.detenida_por_error_transitorio is False
+    assert resultado.motivo is None
+    assert asuntos_recibidos == ["factura 2"]
+    assert resultado.contadores.omitidos_por_413_422 == 1
+    assert resultado.contadores.reenviados == 1
+    assert resultado.debe_persistir_cursor
+    assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 11, 0, tzinfo=datetime.UTC)
+
+
 def test_413_o_422_se_omiten_como_defecto_permanente_y_el_cursor_avanza(tmp_path) -> None:
     mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
     cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
