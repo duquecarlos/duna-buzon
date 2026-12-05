@@ -15784,3 +15784,136 @@ Both items this slice closed were already implemented by a worker whose session 
 slice's own contribution was reading that work in full, verifying each claim against the code rather
 than the diff's own comments, running the complete gate itself on both the inherited branch tree and
 the final merged tree, and landing it. No line of the implementation was rewritten.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AL -- a far-past Date header on a `reenvio` object no longer reaches Finanzas verbatim (2026-12-04)
+
+### Why
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named a TAKE FIRST item: `-U`'s own follow-up #2 (`DECISIONS.md:13043-13047`,
+re-ranked as item 2 by `-AK`, `DECISIONS.md:15762-15764`) -- a far-past `Date` header on a `reenvio`
+object is still trusted without bound, exactly as `-U` left it, because bounding it needs a business
+threshold ("how old is too old for Carlos's own forwarding address") that slice had no standing to pick
+alone. This dispatch's own spec resolved that standing question directly: handle the far-past case with
+the SAME mechanism `-U` already built for the far-future one -- the same field (`Date`), the same marker
+(`fecha = None`) and the same fallback (`recibido_en` falls through to `_fecha_desde_clave`'s own
+trusted timestamp), with a named threshold constant and a reason, never changing the shape of what
+reaches Finanzas beyond what `-U` already sends for the far-future case.
+
+### What this slice built
+
+`reenvio.extraer_origen` (`src/duna_buzon/reenvio.py`) now checks the SAME `fecha`/`fecha_clave`
+comparison on both sides: `fecha > fecha_clave + MARGEN_RELOJ_FUTURO` (unchanged, `-U`'s own guard) or
+`fecha < fecha_clave - MARGEN_RELOJ_PASADO` (new). `MARGEN_RELOJ_PASADO` is ten years
+(`datetime.timedelta(days=365 * 10)`), measured against `_fecha_desde_clave`'s own trusted anchor --
+never a fixed calendar year, which would only get less generous as time passes. Unlike
+`MARGEN_RELOJ_FUTURO`, this bound enforces no physical impossibility (an old, legitimately re-sent email
+is possible; nothing rules it out the way a future-dated one is ruled out by the object's own upload
+time) -- it is a business threshold, reasoned as follows: this forwarding address exists to carry RECENT
+financial notices (bank/employer mail Carlos forwards close to when he receives it), so a header placing
+one more than ten years before the object's own trusted upload time is never a genuine old forward of
+this kind of mail -- it is the paradigm case `-U`'s own follow-up named: a sender's mail-server clock
+stuck at or near the Unix epoch (1970), not a borderline real one. Ten years is generous on purpose, the
+same way `MARGEN_RELOJ_FUTURO`'s own one-day margin is: wide enough that no plausible recent financial
+forward is ever caught by it, narrow enough that an epoch-stuck clock (decades away, not years) always
+is.
+
+When this guard trips, the message's `fecha` becomes `None` exactly as the far-future case already makes
+it `None`, so every downstream choice already built by `-U` applies unchanged: `recibido_en` falls
+through to `fecha_clave` (the trusted key timestamp), and `id_externo` falls through from the
+content-derived identity (`identidad_de_contenido`, which needs a real `fecha`) to `clave_objeto` --
+exactly the same two fallbacks the far-future case already exercises, proven by the same assertions in
+the tests below. Nothing about the WIRE to Finanzas changes: `MetaEntrada`'s own fields (restated here,
+verbatim, from `src/duna_buzon/finanzas.py`, never guessed at) are untouched in name, type or presence --
+this fix only changes which value is chosen for one field's own content, for one source, exactly as
+`-U`'s own entry already states for the far-future case.
+
+A database schema, a cross-repo wire change or a new outward channel were all considered and none is
+needed: `NONE NEW THIS ROUND` applies.
+
+### Tests, measured
+
+2 new `def test_` directly on the new guard, plus 1 new `def test_` on the still-open no-trusted-key gap
+(mirroring `-U`'s own third test for the far-future case), in `tests/test_reenvio.py`:
+
+1. `test_fecha_de_encabezado_pasada_mas_alla_del_margen_se_descarta_por_la_de_la_clave` -- a `Date`
+   header of `"Thu, 01 Jan 1970 00:00:00 +0000"` with a key matching the real trusted-timestamp format.
+   Asserts `recibido_en` is the key's own timestamp (2026-12-01T10:05:00.123+00:00) and `id_externo` is
+   the `clave_objeto` itself -- both fallbacks, proven, not merely claimed.
+2. `test_fecha_de_encabezado_pasada_dentro_del_margen_se_mantiene` -- a `Date` header 6 years before the
+   same key's own timestamp (well inside `MARGEN_RELOJ_PASADO`'s ten-year margin). Proves no regression
+   for a plausible, if unusual, old header: it still wins, unchanged.
+3. `test_fecha_de_encabezado_pasada_sin_clave_con_marca_confiable_se_mantiene` -- the same 1970 header,
+   but with a `clave_objeto` that does not match the trusted-timestamp key format. Documents the
+   still-open residual gap named below: with nothing to compare against, the header is used exactly as
+   before this slice.
+
+Collected and run on the final merged tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1459 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1435 passed, 24 skipped in 361.42s (0:06:01)
+
+Reconciled against the prior floor (`-AK`'s own measured 1432 passed / 24 skipped, no separate
+collect-only count given; 1432 + 24 = 1456 total): 1459 - 1456 = 3 new collected, 1435 - 1432 = 3 new
+passed, 24 - 24 = 0 new skipped -- matching the 3 new test items exactly, 0 new failures, nothing
+pre-existing broke.
+
+### Tree identity, proven
+
+`git rev-parse feat/buzon-siguiente-seguimiento-2026-12-04-al^{tree}` (`0dca3250c8d42a388623c017ed397dd
+d8e06ba22`) and `git rev-parse HEAD^{tree}` (the merge commit, `931cefacbf4898092a8af427725fe59a7c774101
+`) read identically, and `git diff --stat HEAD feat/buzon-siguiente-seguimiento-2026-12-04-al` is empty.
+The merge added no third-party change: what the branch held is exactly what main now holds.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and no on-disk state file's own shape
+changed (`cursor.json`/`estado.json`/`historial.jsonl`/`total_diario.json` untouched;
+`MARGEN_RELOJ_PASADO` is an in-memory constant, never serialized, exactly like `MARGEN_RELOJ_FUTURO`
+already is). No cross-repo contract or DTO change -- the wire this connector sends to Finanzas is
+entirely unchanged in shape; this fix only changes WHICH value is chosen for one field's own content for
+one source, never the field's name, type, or presence. No customer-facing bytes -- this repository has
+no product or UI, and this diff touches no CLI-printed text at all. All three conditions clear, so this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec carried a TAKE FIRST item -- `-U`'s own follow-up #2, re-ranked by `-AK` as the
+highest-value BUILDABLE item still open (item 1, `gmail.py`'s own listing order, needs a real account
+this repository has no access to) -- and resolved the standing question that follow-up had been waiting
+on: what bound, and why. This slice built exactly that bound, reusing `-U`'s own mechanism rather than
+inventing a new one.
+
+### Open follow-ups, ranked
+
+`-U`'s own follow-up #2 (the far-past `Date` header) is now closed. Everything else in `-AK`'s own ranked
+list (`DECISIONS.md:15760-15779`) is unchanged and still open, re-ranked here by what a person loses
+(mail lost/duplicated, then a silent stop, then operator clarity):
+
+1. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`): the
+   highest remaining mail-loss risk, needing a real account this repository has no access to.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1`: not buildable without a confirmed error code from a live Zoho source
+   or its own docs -- a silent-stop risk, blocked on access, not on a decision.
+3. Per-message (rather than per-source) isolation tracking: would need a new field on each of the four
+   providers' own listing calls, a second, separate change.
+4. `total_diario.json`'s UTC-midnight label (`-U`, a ruling), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`
+   (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) -- each needs a decision or a wire
+   change outside this repository's own `touches:`, not a build.
+5. Operator-clarity and cosmetic items, unchanged: the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `zoho.py` never setting `MensajeCompleto.es_html`,
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+   `BUZON-IMAP-FILENAME-RFC2231-1`, `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`.
+6. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+7. The no-trusted-key gap named by `-U`'s own entry (`_fecha_desde_clave` returns `None` for a
+   `clave_objeto` that does not match the real key format): both the far-future and far-past guards have
+   nothing to compare against on such a key, so either header is still used unbounded -- true for every
+   `clave_objeto` outside `worker/src/index.ts`'s own format, documented by this slice's own third new
+   test and `-U`'s own third test before it, never guessed at as a new item.
