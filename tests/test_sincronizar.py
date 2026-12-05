@@ -11,6 +11,7 @@ import pytest
 
 from duna_buzon.config import Config
 from duna_buzon.finanzas import FinanzasClient
+from duna_buzon.gmail import GmailClient
 from duna_buzon.graph import GraphClient, MensajeCompleto, MensajeResumen
 from duna_buzon.limites import LIMITE_ASUNTO, LIMITE_ID_EXTERNO, LIMITE_REMITENTE
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
@@ -447,6 +448,77 @@ def test_mensaje_desaparecido_de_graph_no_detiene_la_pasada_ni_el_siguiente(tmp_
     assert resultado.contadores.reenviados == 1
     assert resultado.debe_persistir_cursor
     assert resultado.cursor_final == datetime.datetime(2026, 3, 1, 11, 0, tzinfo=datetime.UTC)
+
+
+def test_adjunto_desaparecido_de_gmail_no_detiene_la_pasada_ni_el_siguiente(tmp_path) -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AD -- the identical shape
+    # `-AB` fixed for Graph/IMAP, for Gmail's own one call that can still
+    # hit the network AFTER a message is already cached and matched:
+    # `m1`'s own attachment is gone by the time `obtener_mensaje_completo`
+    # fetches its content (`attachments.get` 404s), while `m2`, listed
+    # right behind it, is untouched. Before this slice, that 404 raised
+    # `GmailErrorTransitorio` -- a `ProveedorErrorTransitorio`
+    # `ejecutar_pasada`'s own per-message `try` re-raises rather than
+    # isolates -- so the WHOLE pass stopped on `m1` and `m2` was never even
+    # attempted.
+    def b64url(texto: bytes) -> str:
+        return base64.urlsafe_b64encode(texto).decode("ascii").rstrip("=")
+
+    def mensaje_gmail_json(id_: str, *, con_adjunto: bool) -> dict:
+        headers = [
+            {"name": "From", "value": "notificaciones@banco-ejemplo.com"},
+            {"name": "Subject", "value": "factura"},
+            {"name": "Message-ID", "value": f"<{id_}@mail.example>"},
+        ]
+        partes = [
+            {"mimeType": "text/plain", "headers": [], "body": {"size": 6, "data": b64url(b"cuerpo")}}
+        ]
+        if con_adjunto:
+            partes.append(
+                {
+                    "mimeType": "application/pdf",
+                    "filename": "factura.pdf",
+                    "headers": [{"name": "Content-Disposition", "value": "attachment"}],
+                    "body": {"attachmentId": "a1", "size": 123},
+                }
+            )
+        return {
+            "id": id_,
+            "internalDate": "1772618400000",
+            "payload": {"mimeType": "multipart/mixed", "headers": headers, "parts": partes},
+        }
+
+    def handler_gmail(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/attachments/a1"):
+            return httpx.Response(404, json={"error": {"code": 404, "message": "Not Found"}})
+        if request.url.path.endswith("/users/me/messages/m1"):
+            return httpx.Response(200, json=mensaje_gmail_json("m1", con_adjunto=True))
+        if request.url.path.endswith("/users/me/messages/m2"):
+            return httpx.Response(200, json=mensaje_gmail_json("m2", con_adjunto=False))
+        return httpx.Response(200, json={"messages": [{"id": "m1"}, {"id": "m2"}]})
+
+    cliente_gmail = GmailClient("token", transport=httpx.MockTransport(handler_gmail))
+
+    ids_recibidos: list[str] = []
+
+    def handler_finanzas(request: httpx.Request) -> httpx.Response:
+        ids_recibidos.append(_meta_json_desde_multipart(request.content)["id_externo"])
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, handler_finanzas)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_gmail,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.detenida_por_error_transitorio is False
+    assert resultado.motivo is None
+    assert ids_recibidos == ["<m2@mail.example>"]
+    assert resultado.contadores.omitidos_por_413_422 == 1
+    assert resultado.contadores.reenviados == 1
 
 
 def test_413_o_422_se_omiten_como_defecto_permanente_y_el_cursor_avanza(tmp_path) -> None:
