@@ -34,6 +34,27 @@ which is exactly the failure BUZON-ALERTA-SILENCIO-1 was meant to end.
 `visto.json` is absent, so a source that used to see mail still measures
 silence from its own last sighting, never from this older marker.
 
+`aislados.json` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG) carries only
+`{"aislados_consecutivos": <int>}`: the number of CONSECUTIVE passes,
+ending with the most recent one, where this source's own provider
+reported `omitidos_por_error_proveedor > 0` -- the same counter
+`cli.py` already prints and folds into `historial.jsonl`'s `omitidos`
+(BUZON-IMAP-MENSAJE-AISLADO-1/BUZON-GMAIL-MENSAJE-AISLADO-1), but never
+itself persisted across passes before this slice, so a message a
+provider isolates (its own FETCH or parse failing deterministically, the
+cursor therefore never advancing past it) was retried, and re-skipped, on
+every later pass forever with nothing anywhere naming how long that had
+been going on. The caller (`cli.py`'s own `_ejecutar_una_fuente`) decides
+the count each pass -- `0` whenever that pass's own `omitidos_por_error_
+proveedor` is `0` (a "success": nothing isolated THIS pass, whether
+because the stuck item finally cleared or there never was one), one more
+than whatever was stored otherwise -- and calls `marcar_aislados_
+consecutivos` unconditionally with that number; `0` deletes the file
+rather than writing it, so "never counted" and "cleared back to zero"
+read identically (absent). `cli.py`'s own `UMBRAL_AISLADOS_CONSECUTIVOS`
+is the one place that decides when this count is high enough to raise an
+ALERTA -- this module only persists the number.
+
 `carpetas_actual.json`/`carpetas_base.json` (BUZON-SILENCIO-SIN-CORREO-
 NUEVO-1) each carry one `{"carpetas_uidnext": {<carpeta>: <uidnext>}}`
 map -- counts and UIDs only, never a subject, sender or address. `actual`
@@ -67,6 +88,7 @@ from duna_buzon import cripto
 NOMBRE_ARCHIVO = "alerta.json"
 NOMBRE_ARCHIVO_VISTO = "visto.json"
 NOMBRE_ARCHIVO_PRIMERA_PASADA = "primera_pasada.json"
+NOMBRE_ARCHIVO_AISLADOS = "aislados.json"
 NOMBRE_ARCHIVO_CARPETAS_ACTUAL = "carpetas_actual.json"
 NOMBRE_ARCHIVO_CARPETAS_BASE = "carpetas_base.json"
 
@@ -81,6 +103,10 @@ def _ruta_visto(directorio_fuente: str) -> Path:
 
 def _ruta_primera_pasada(directorio_fuente: str) -> Path:
     return Path(directorio_fuente) / NOMBRE_ARCHIVO_PRIMERA_PASADA
+
+
+def _ruta_aislados(directorio_fuente: str) -> Path:
+    return Path(directorio_fuente) / NOMBRE_ARCHIVO_AISLADOS
 
 
 def _ruta_carpetas_actual(directorio_fuente: str) -> Path:
@@ -156,6 +182,30 @@ def marcar_primera_pasada(directorio_fuente: str, momento: datetime.datetime) ->
     cripto.asegurar_directorio_datos(Path(directorio_fuente))
     contenido = json.dumps({"primera_pasada_en": momento.isoformat()}).encode("utf-8")
     cripto.escribir_archivo_sensible(_ruta_primera_pasada(directorio_fuente), contenido)
+
+
+def cargar_aislados_consecutivos(directorio_fuente: str) -> int:
+    """`0` when no marker is stored -- never counted yet, or cleared back
+    to zero by a pass with nothing isolated; both read identically."""
+    ruta = _ruta_aislados(directorio_fuente)
+    if not ruta.is_file():
+        return 0
+    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    return int(datos["aislados_consecutivos"])
+
+
+def marcar_aislados_consecutivos(directorio_fuente: str, consecutivas: int) -> None:
+    """Overwrites the stored count with `consecutivas` -- the caller
+    (`cli.py`) decides each pass whether that is `0` (a success) or one
+    more than before. `0` removes the file instead of writing it, so a
+    source that has never once isolated a message leaves no marker at
+    all, exactly like a cleared one."""
+    if consecutivas <= 0:
+        _ruta_aislados(directorio_fuente).unlink(missing_ok=True)
+        return
+    cripto.asegurar_directorio_datos(Path(directorio_fuente))
+    contenido = json.dumps({"aislados_consecutivos": consecutivas}).encode("utf-8")
+    cripto.escribir_archivo_sensible(_ruta_aislados(directorio_fuente), contenido)
 
 
 def _cargar_mapa_carpetas(ruta: Path) -> dict[str, int | str] | None:

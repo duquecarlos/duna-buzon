@@ -93,6 +93,24 @@ contract's already-agreed `alerta="error"` value, never a new wire member --
 the Cuenta heartbeat too. Deliberately no time threshold, unlike the auth or
 silence alerts: a permanent rejection is already final the moment it
 happens, not merely at risk of becoming one.
+
+A message a provider ISOLATES -- its own FETCH or parse failing
+deterministically, never reaching Finanzas at all -- gets a visibility of
+its own too (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG`): before this
+slice, `omitidos_por_error_proveedor` was printed in `estado`'s own line
+and folded into `historial.jsonl`'s `omitidos` total, and nowhere else --
+the SAME message is retried, and re-skipped, on every later pass forever
+(the cursor can never advance past one that keeps failing), yet nothing
+ever escalated, however many passes that ran for. `alerta.py`'s new
+`aislados.json` now counts CONSECUTIVE passes where this source's own
+`omitidos_por_error_proveedor` was nonzero, written every pass by
+`_ejecutar_una_fuente` (`0` the moment a pass has none -- "a success
+clears the count"); `UMBRAL_AISLADOS_CONSECUTIVOS` or more drives a new
+`estado` ALERTA line, a new `"tipo": "mensaje_aislado"` entry in `alertas
+--json`, and -- reusing the SAME already-agreed `alerta="error"` value
+`rechazo_permanente` above already sends, never a new wire member -- the
+Cuenta heartbeat too. The message itself keeps being retried exactly as
+before; this only makes the fact that it is stuck visible to a person.
 """
 
 from __future__ import annotations
@@ -158,6 +176,20 @@ LIMITE_REBOBINAR_DIAS = 90
 # read-only) -- `leyo_buzon=False` is set directly at this prefix's one call
 # site instead, so that legacy fallback never needs to learn this new shape.
 PREFIJO_ERROR_INESPERADO = "error inesperado="
+
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- a message a provider
+# isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, on
+# every later pass with no escalation at all until this many CONSECUTIVE
+# passes in a row have each isolated at least one message
+# (`alerta.cargar_aislados_consecutivos`). Named, not a magic number: one
+# pass is very plausibly a one-off blip (a message that arrived mid-FETCH,
+# a transient server hiccup this provider's own retry already absorbs
+# elsewhere); three in a row is long past that and means a human needs to
+# look, not more automatic retries -- the same reasoning `alerta_auth_
+# horas`/`alerta_silencio_horas` already apply to their own alerts, as a
+# count of passes instead of hours since this condition has no natural
+# clock of its own (a source can run every few minutes or once a day).
+UMBRAL_AISLADOS_CONSECUTIVOS = 3
 
 
 def _ahora() -> datetime.datetime:
@@ -342,6 +374,43 @@ def _entrada_rechazo_permanente(config: Config, fuente: FuenteConfig) -> dict[st
         "tipo": "rechazo_permanente",
         "desde": ultimo.finalizado_en,
         "remedio": _remedio_rechazo_permanente(fuente, ultimo.errors),
+    }
+
+
+def _remedio_mensaje_aislado(fuente: FuenteConfig) -> str:
+    """Never a token, address or message content -- only what to go
+    check: unlike a permanent Finanzas rejection, this message never even
+    reached Finanzas -- the provider itself could not make sense of it
+    (a malformed FETCH, an unparseable row), so there is nothing on the
+    Finanzas side to revise; the mailbox itself is where to look."""
+    return (
+        f"la fuente {fuente.id!r} viene reintentando el mismo mensaje aislado durante "
+        f"{UMBRAL_AISLADOS_CONSECUTIVOS} o mas pasadas seguidas sin avanzar -- revise esa "
+        "fuente directamente (el proveedor no logra interpretar ese mensaje); Buzon lo "
+        "sigue reintentando solo, sin perder ni duplicar lo demas"
+    )
+
+
+def _entrada_mensaje_aislado(config: Config, fuente: FuenteConfig) -> dict[str, object] | None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- `None` unless this
+    source's own `alerta.cargar_aislados_consecutivos` has reached
+    `UMBRAL_AISLADOS_CONSECUTIVOS`: that many passes IN A ROW where this
+    source's provider isolated at least one message
+    (`omitidos_por_error_proveedor > 0`), set by `_ejecutar_una_fuente`
+    every pass. Unlike `_entrada_rechazo_permanente`, this never stops the
+    pass or Finanzas from seeing every OTHER message -- it only means the
+    SAME isolated message keeps getting retried and re-skipped with no one
+    told. Shared by `estado` and `alertas --json`, the same convention
+    `_entrada_silencio`/`_entrada_rechazo_permanente` already set."""
+    directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+    consecutivas = modulo_alerta.cargar_aislados_consecutivos(directorio)
+    if consecutivas < UMBRAL_AISLADOS_CONSECUTIVOS:
+        return None
+    return {
+        "fuente": fuente.id,
+        "tipo": "mensaje_aislado",
+        "pasadas_consecutivas": consecutivas,
+        "remedio": _remedio_mensaje_aislado(fuente),
     }
 
 
@@ -875,6 +944,15 @@ def _ejecutar_una_fuente(
     # here via `getattr`'s own default, never a guess, though none does
     # today.
     omitidos_proveedor = getattr(proveedor, "omitidos_por_error_proveedor", 0)
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- one more consecutive
+    # pass with at least one isolated message, or back to zero ("a
+    # success clears the count") the moment a pass has none. Written
+    # unconditionally, every pass, so a marker from an old failing streak
+    # never lingers once the streak actually ends.
+    aislados_consecutivos = (
+        modulo_alerta.cargar_aislados_consecutivos(directorio) + 1 if omitidos_proveedor else 0
+    )
+    modulo_alerta.marcar_aislados_consecutivos(directorio, aislados_consecutivos)
     # `omitidos_por_fecha_proveedor` is `ClienteImap`'s own counter
     # (BUZON-IMAP-FECHA-DROP-VISIBLE-1): a message its own date-bounded
     # SINCE fallback deliberately skipped. Microsoft and Gmail have no such
@@ -1216,12 +1294,16 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     tell the person on Cuenta's screen their mail is flowing when it is
     not.
 
-    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for two cases this
+    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for three cases this
     connector can now attribute to a single source, checked in this order:
     its MOST RECENT retained pass stopped on a permanent Finanzas rejection
     (`registros[-1].rechazo_permanente`, BUZON-SIGUIENTE-SEGUIMIENTO-
     2026-12-04-A -- the cursor never advances past it, so it never self-
-    heals), or it stopped on something `comando_sincronizar`'s own
+    heals); `UMBRAL_AISLADOS_CONSECUTIVOS` or more consecutive passes each
+    isolating at least one message (`alerta.cargar_aislados_consecutivos`,
+    BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- the SAME message retried
+    and re-skipped every pass, while every other message in this source
+    still flows); or it stopped on something `comando_sincronizar`'s own
     per-source boundary caught (`_fallo_inesperado_fuente` -- rules
     loading, a cursor read, a token-cache read, building the provider...),
     never an auth problem (checked first, above, and never both at once by
@@ -1269,6 +1351,13 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
         # value, never a new one. `leyo_buzon` is `True` for this pass (the
         # mailbox WAS reached), so the existing `PREFIJO_ERROR_INESPERADO`
         # check below never also fires for it.
+        alerta = "error"
+    elif modulo_alerta.cargar_aislados_consecutivos(directorio) >= UMBRAL_AISLADOS_CONSECUTIVOS:
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- a third already-
+        # agreed path to the SAME `alerta="error"` wire value: this source
+        # keeps retrying and re-skipping one isolated message, pass after
+        # pass, with every OTHER message still flowing normally (unlike
+        # `rechazo_permanente`, nothing here is blocked behind it).
         alerta = "error"
     elif (
         registros
@@ -1617,7 +1706,22 @@ def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
                     f"fuente={fuente.id} ALERTA rechazo permanente desde "
                     f"{entrada_rechazo['desde']} -- {entrada_rechazo['remedio']}"
                 )
+                entrada_aislado = None
             else:
+                # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- checked next,
+                # same priority as the rechazo check above: a source stuck
+                # retrying one isolated message is not "silent" either
+                # (every OTHER message keeps flowing, so `ultimo_visto_en`
+                # keeps moving and the silence check below would never
+                # catch it on its own).
+                entrada_aislado = _entrada_mensaje_aislado(config, fuente)
+            if entrada_aislado is not None:
+                print(
+                    f"fuente={fuente.id} ALERTA mensaje aislado durante "
+                    f"{entrada_aislado['pasadas_consecutivas']} pasadas seguidas -- "
+                    f"{entrada_aislado['remedio']}"
+                )
+            elif entrada_rechazo is None:
                 # BUZON-ESTADO-ALERTA-SILENCIO-1 -- `comando_alertas` has shown
                 # a silence alert since BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1, but
                 # `estado` (what `duna-deploy-buzon status` actually runs) never
@@ -1655,8 +1759,12 @@ def comando_alertas(config: Config) -> int:
     alert -- stopped on a permanent Finanzas rejection
     (`"tipo": "rechazo_permanente"`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-A,
     no threshold: see `_entrada_rechazo_permanente`), OR -- when neither of
-    those explains it -- past its own mail-silence threshold
-    (BUZON-ALERTA-SILENCIO-1), as a JSON list -- `[]` when none. A silence
+    those explains it -- stuck retrying and re-skipping the same provider-
+    isolated message for `UMBRAL_AISLADOS_CONSECUTIVOS` or more passes in a
+    row (`"tipo": "mensaje_aislado"`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-
+    AG: see `_entrada_mensaje_aislado`), OR -- when none of those explains it
+    -- past its own mail-silence threshold (BUZON-ALERTA-SILENCIO-1), as a
+    JSON list -- `[]` when none. A silence
     entry's own `tipo` (BUZON-SILENCIO-SIN-CORREO-NUEVO-1) is
     `"silencio_info"` when the provider itself has nothing new (no action
     needed) or `"silencio"` when it moved while Buzon forwarded nothing --
@@ -1687,6 +1795,10 @@ def comando_alertas(config: Config) -> int:
         entrada_rechazo = _entrada_rechazo_permanente(config, fuente)
         if entrada_rechazo is not None:
             alertas.append(entrada_rechazo)
+            continue
+        entrada_aislado = _entrada_mensaje_aislado(config, fuente)
+        if entrada_aislado is not None:
+            alertas.append(entrada_aislado)
             continue
         entrada_silencio = _entrada_silencio(config, fuente, ahora)
         if entrada_silencio is None:

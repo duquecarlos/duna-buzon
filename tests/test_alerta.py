@@ -141,3 +141,38 @@ def test_marcar_carpetas_base_dos_veces_conserva_el_segundo_mapa(tmp_path: Path)
     alerta.marcar_carpetas_base(str(tmp_path), {"INBOX": 36})
     alerta.marcar_carpetas_base(str(tmp_path), {"INBOX": 40})
     assert alerta.cargar_carpetas_base(str(tmp_path)) == {"INBOX": 40}
+
+
+# ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- `aislados_consecutivos`: the
+# number of consecutive passes, ending with the most recent one, where this
+# source's provider isolated at least one message. `0` and "never written"
+# read identically (absent).
+# ---------------------------------------------------------------------------
+
+
+def test_cargar_aislados_consecutivos_sin_marcador_es_cero(tmp_path: Path) -> None:
+    assert alerta.cargar_aislados_consecutivos(str(tmp_path)) == 0
+
+
+def test_marcar_aislados_consecutivos_escribe_el_numero(tmp_path: Path) -> None:
+    alerta.marcar_aislados_consecutivos(str(tmp_path), 2)
+    assert alerta.cargar_aislados_consecutivos(str(tmp_path)) == 2
+
+
+def test_marcar_aislados_consecutivos_dos_veces_conserva_el_segundo_numero(tmp_path: Path) -> None:
+    alerta.marcar_aislados_consecutivos(str(tmp_path), 1)
+    alerta.marcar_aislados_consecutivos(str(tmp_path), 2)
+    assert alerta.cargar_aislados_consecutivos(str(tmp_path)) == 2
+
+
+def test_marcar_aislados_consecutivos_con_cero_borra_el_marcador(tmp_path: Path) -> None:
+    alerta.marcar_aislados_consecutivos(str(tmp_path), 3)
+    alerta.marcar_aislados_consecutivos(str(tmp_path), 0)
+    assert alerta.cargar_aislados_consecutivos(str(tmp_path)) == 0
+    assert not (tmp_path / "aislados.json").is_file()
+
+
+def test_marcar_aislados_consecutivos_cero_sin_marcador_no_falla(tmp_path: Path) -> None:
+    alerta.marcar_aislados_consecutivos(str(tmp_path), 0)
+    assert alerta.cargar_aislados_consecutivos(str(tmp_path)) == 0
