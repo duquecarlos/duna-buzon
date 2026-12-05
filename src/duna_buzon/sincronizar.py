@@ -92,7 +92,12 @@ from duna_buzon.limites import FUENTE_CORREO, excede_limites_no_truncables, trun
 from duna_buzon.proveedor import Proveedor
 from duna_buzon.proveedor_errores import ProveedorAutenticacionError, ProveedorErrorTransitorio
 from duna_buzon.reglas import MensajeCandidato, Reglas, coincide, parece_financiero_sin_coincidir
-from duna_buzon.texto import LIMITE_CARACTERES, html_a_texto, html_a_texto_con_saltos
+from duna_buzon.texto import (
+    LIMITE_CARACTERES,
+    entrada_excede_limite,
+    html_a_texto,
+    html_a_texto_con_saltos,
+)
 
 
 # BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1 -- closed by
@@ -207,6 +212,17 @@ class Contadores:
     # connector's own pre-POST drops) -- a sum across every entry this pass
     # posted, never a filename or an entry id.
     adjuntos_omitidos_por_finanzas: int = 0
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI -- a matched message whose
+    # own HTML body was over `texto.LIMITE_CARACTERES_ENTRADA` BEFORE
+    # `texto.html_a_texto` ever parsed it (named by `BUZON-SIGUIENTE-
+    # SEGUIMIENTO-2026-12-04-T`'s own census: no provider caps a body's
+    # size before fetching or decoding it). The message is still recorded
+    # and posted -- `cuerpo_texto` carries a real, if truncated, prefix of
+    # the body, never dropped -- and its attachments are fetched and
+    # forwarded exactly as for any other message; this counts ONLY that
+    # the text Finanzas received started from a capped body, never a
+    # sender, a subject or a byte of the body itself.
+    cuerpos_truncados_por_tamano: int = 0
 
 
 @dataclass(frozen=True)
@@ -623,6 +639,8 @@ def ejecutar_pasada(
                     if not completo.cuerpo_html:
                         cuerpo_texto = None
                     elif completo.es_html:
+                        if entrada_excede_limite(completo.cuerpo_html):
+                            contadores.cuerpos_truncados_por_tamano += 1
                         cuerpo_texto = html_a_texto(completo.cuerpo_html)
                     else:
                         # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-S -- a

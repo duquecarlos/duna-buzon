@@ -15,6 +15,20 @@ from html.parser import HTMLParser
 
 LIMITE_CARACTERES = 20_000
 
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI -- how much of a body's own HTML
+# is ever handed to `html.parser` at all. Named by `BUZON-SIGUIENTE-
+# SEGUIMIENTO-2026-12-04-T`'s own census: no provider caps a body's size
+# before fetching or decoding it, so a hostile or merely huge message (tens
+# of MB) was held in memory and fed to the parser whole -- reasoned there as
+# a bandwidth/memory cost, never a crash, but never measured end to end.
+# 2,000,000 characters is generous for any real bank/employer email (which
+# this repository has only ever seen in the tens of KB) while bounding the
+# parser's own CPU and the fragment list it builds to a fixed size,
+# regardless of how large the source string already is. Applied to the
+# INPUT, before `HTMLParser.feed` -- `LIMITE_CARACTERES` above is a
+# different, much smaller cap on the OUTPUT already applied after parsing.
+LIMITE_CARACTERES_ENTRADA = 2_000_000
+
 _ETIQUETAS_SIN_TEXTO = frozenset({"script", "style"})
 
 # Every tag that a real bank's own HTML layout uses to separate one field
@@ -90,9 +104,19 @@ class _ExtractorDeTexto(HTMLParser):
         return "".join(self._fragmentos)
 
 
+def entrada_excede_limite(html: str) -> bool:
+    """Whether `html` is over `LIMITE_CARACTERES_ENTRADA` -- a cheap `len`
+    check callers can make BEFORE calling `html_a_texto`/`html_a_texto_
+    con_saltos` below, to count a truncation their own counters track.
+    Both functions apply the SAME cap internally either way, so calling
+    this first is only for a caller that wants to know, never required for
+    safety."""
+    return len(html) > LIMITE_CARACTERES_ENTRADA
+
+
 def html_a_texto(html: str) -> str:
     extractor = _ExtractorDeTexto()
-    extractor.feed(html)
+    extractor.feed(html[:LIMITE_CARACTERES_ENTRADA])
     extractor.close()
     colapsado = " ".join(extractor.texto().split())
     return colapsado[:LIMITE_CARACTERES]
@@ -111,7 +135,7 @@ def html_a_texto_con_saltos(html: str) -> str:
     `cuerpo_texto` actually posted to Finanzas, which stays `html_a_texto`'s
     own form, unchanged by this function's existence."""
     extractor = _ExtractorDeTexto(separador="\n")
-    extractor.feed(html)
+    extractor.feed(html[:LIMITE_CARACTERES_ENTRADA])
     extractor.close()
     lineas = (" ".join(linea.split()) for linea in extractor.texto().splitlines())
     return "\n".join(lineas)[:LIMITE_CARACTERES]

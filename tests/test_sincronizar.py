@@ -1107,6 +1107,77 @@ def test_cuerpo_html_explicito_sigue_pasando_por_html_a_texto(tmp_path) -> None:
     assert meta_enviada["cuerpo_texto"] == "Monto $150.000"
 
 
+def test_cuerpo_html_sobredimensionado_se_cuenta_y_el_mensaje_igual_se_reenvia(
+    tmp_path,
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AI, end to end through a REAL
+    `GraphClient`: a body over `texto.LIMITE_CARACTERES_ENTRADA` is counted
+    under `cuerpos_truncados_por_tamano`, never silently dropped -- the
+    message still forwards, with a real (if truncated) prefix of the body
+    as `cuerpo_texto`, and `reenviados` still counts it exactly once."""
+    from duna_buzon.texto import LIMITE_CARACTERES, LIMITE_CARACTERES_ENTRADA
+
+    mensaje = MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")
+    cuerpo_enorme = "<p>" + ("a" * (LIMITE_CARACTERES_ENTRADA + 1_000)) + "</p>"
+    cliente_graph = GraphClient(
+        "token",
+        transport=_transporte_graph_con_cuerpo(
+            mensaje, content_type="html", contenido=cuerpo_enorme
+        ),
+    )
+
+    capturado: dict[str, bytes] = {}
+
+    def finanzas_capturar(request: httpx.Request) -> httpx.Response:
+        capturado["cuerpo"] = request.read()
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_capturar)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.cuerpos_truncados_por_tamano == 1
+    meta_enviada = _meta_json_desde_multipart(capturado["cuerpo"])
+    assert meta_enviada["cuerpo_texto"] == "a" * LIMITE_CARACTERES
+
+
+def test_cuerpo_html_normal_no_se_cuenta_como_truncado(tmp_path) -> None:
+    """The companion to the test above: an ordinary-sized body (well under
+    `texto.LIMITE_CARACTERES_ENTRADA`, exactly as every real bank/employer
+    email this connector has ever seen) is untouched by this cap --
+    `cuerpos_truncados_por_tamano` stays 0, same as before this slice."""
+    mensaje = MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")
+    cliente_graph = GraphClient(
+        "token",
+        transport=_transporte_graph_con_cuerpo(
+            mensaje, content_type="html", contenido="<p>Monto</p><p>$150.000</p>"
+        ),
+    )
+
+    cliente_finanzas = _cliente_finanzas(
+        tmp_path,
+        lambda request: httpx.Response(
+            201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0}
+        ),
+    )
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.contadores.reenviados == 1
+    assert resultado.contadores.cuerpos_truncados_por_tamano == 0
+
+
 def test_timeout_de_graph_se_reintenta_y_el_cursor_avanza(tmp_path) -> None:
     """BUZON-GRAPH-TIMEOUT-1: a Graph timeout that resolves on retry never
     reaches `ejecutar_pasada` at all -- the pass finishes normally."""
