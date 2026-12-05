@@ -15496,3 +15496,195 @@ dispatch's own spec named this exact item, TAKE FIRST: the top-ranked open follo
 item 3 as recently as `-AH`. Closed with the smallest change that actually bounds the cost `-T` named --
 a cap on the shared parsing functions' own input, never a provider-level streaming rewrite or a change
 to what reaches Finanzas.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ -- `FinanzasClient`'s own in-pass retries are now surfaced per source (2026-12-04)
+
+### Why
+
+This dispatch's own spec named this item explicitly, TAKE FIRST: ranked item 1, "not surfaced in
+`estado`/`historial.jsonl`", in `-AI`'s own "Open follow-ups" section (`DECISIONS.md:15468-15471`), named
+twice by `-R` itself and carried forward unbuilt across the `-S` through `-AI` sweeps -- nine entries.
+
+Verified against the code, not the sentence, before building: `finanzas.FinanzasClient.__init__`
+(`finanzas.py:172`) sets `self.reintentos_usados = 0`, incremented at `finanzas.py:194`/`203` on each
+in-pass retry `enviar_entrada` performs (a transport failure, or a transient 408/429/5xx reply,
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`). `cli.py`'s own `reintentos = getattr(proveedor,
+"reintentos_usados", 0)` (`cli.py:1031`, unchanged by this slice) reads each PROVIDER's own identical-named
+counter (Graph/Gmail/Zoho/IMAP) into `linea_resumen`/`historial.jsonl`; `grep -rn
+"cliente_finanzas.reintentos_usados\|FinanzasClient.*reintentos_usados"` across `src/` before this slice
+found no read of `FinanzasClient`'s own counter anywhere outside `finanzas.py` itself -- confirmed, exactly
+as `-R` through `-AI` all said.
+
+One `FinanzasClient` instance is constructed once per pass (`cli.py`'s own `comando_sincronizar`,
+`cliente_finanzas = FinanzasClient(config)`) and shared across EVERY active source that pass -- unlike a
+provider, which is a fresh instance per source. Its own `reintentos_usados` is therefore a RUNNING TOTAL
+across the whole pass, not any one source's own count; reading it directly into a per-source line (the
+naive fix) would misattribute an earlier source's retries to every later source in the same pass, which is
+exactly why `finanzas.py`'s own docstring (`finanzas.py:164-172`, unchanged) flagged that risk before this
+slice ever started.
+
+Per the build instructions' own fallback rule, a database schema, a cross-repo wire change or a new
+outward channel were all considered and are not needed: this is purely plumbing an existing in-memory
+counter through to the same three places every sibling counter already reaches, inside this repository's
+own process -- so `NONE NEW THIS ROUND` applies, and the fix proceeds.
+
+A second pass over every other open follow-up named across this file's `-R` through `-AI` entries (the
+same nine-sweep window) found nothing that outranks this one by the stated criterion (mail lost or
+duplicated first, a silent stop second, operator clarity third): `gmail.py`'s own listing order
+(`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`) and `BUZON-ZOHO-MENSAJE-AUSENTE-1` are both blocked on a real
+account this slice has no access to; per-message isolation tracking is a genuine design question (a new
+field on every provider's own listing call); `zoho.py`'s missing `es_html` (`-S`, re-confirmed absent by
+`grep -n es_html src/duna_buzon/zoho.py` returning nothing this slice), the Gmail/Zoho `carpetas` gap
+(`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), and the smaller named items below are all either cosmetic,
+consistency-only, or a ruling, never a correctness gap that loses or duplicates mail or stops a pass
+silently; every `FIN-API-*`/`BUZON-ALERTA-CONSOLE-LINE-1` item is cross-repo and outside this repository's
+own `touches:`. `FinanzasClient.reintentos_usados` is the only remaining candidate that is both a real,
+verified gap in THIS repository's own observability and buildable with the grants this slice has.
+
+### What this slice built
+
+`cli.py`'s own `_ejecutar_una_fuente` and `_ejecutar_una_fuente_reenvio` each snapshot `cliente_finanzas.
+reintentos_usados` right before that source's own `ejecutar_pasada`/`ejecutar_pasada_reenvio` call and read
+it again right after; the DELTA between the two -- never the client's own running total -- is this
+source's own share of the pass's Finanzas retries, since `cliente_finanzas` is the one instance shared
+across every source this pass. Every `_detenida` early-return path (auth/rules failure before a provider
+even exists, the `reenvio` early-returns before any R2/Finanzas call, and `_fallo_inesperado_fuente`'s own
+catchall, which by construction only ever fires OUTSIDE `ejecutar_pasada`'s per-message loop) reports this
+delta as exactly `0`, never a placeholder -- there was genuinely no Finanzas POST attempted on any of those
+paths.
+
+`registro.linea_resumen` gains one new optional parameter, `reintentos_finanzas: int = 0`, printed as
+`reintentos_finanzas=<n>` right after `marca_buzon_fallo` and before `reintentos`/`top` -- shown ONLY when
+nonzero, the same "only shown when it found something" rule every other optional counter in that function
+already follows, so a pass where `FinanzasClient` never retried has a byte-identical summary line to
+before this slice.
+
+`historial.RegistroPasada` gains the matching field, `reintentos_finanzas: int = 0`, written by `cli.
+_agregar_historial` (a new keyword parameter, threaded through every one of its five call sites) and
+persisted in `historial.jsonl` beside `rechazo_permanente`. `0` for every line written before this field
+existed -- the same reasoning `rechazo_permanente`'s own docstring already gives for ITS default: that
+pass's own Finanzas retries, if there were any, were simply never recorded, not a measurement of zero.
+`_imprimir_historial`'s own compact table shows it per row under the identical "only when nonzero" rule,
+so an operator reading `estado --pasadas N` sees exactly which past pass, if any, made Finanzas retry.
+
+`total_diario.json` is deliberately left untouched -- the spec named `linea_resumen`, `estado` and
+`historial` only, and folding a retry count into a running SUM across many passes would answer a different
+question ("how many retries today") nobody asked for; this stays a per-pass number, like `reintentos`
+(the provider's own) already is.
+
+No schema or migration change -- `historial.jsonl`'s own per-line shape gains one more field with a safe,
+non-fabricated default, the exact same kind of change `rechazo_permanente` already made to this same file
+without being called a schema change; this repository has no database. No cross-repo contract or DTO
+change -- `finanzas.py`'s own wire fields, status codes and retry constants are read, never written;
+`FinanzasClient.reintentos_usados` was already a public attribute before this slice, now read from one
+more place in the SAME process, never serialized onto any wire. No new outward channel -- `estado.json`,
+`historial.jsonl` and their own stdout readers (`estado`, `comando_sincronizar`'s own printed line) all
+already exist; this is one more field flowing through machinery already there. No customer-facing bytes --
+this repository has no product or UI, and Carlos is this system's own administrator running this CLI by
+hand, the same precedent every earlier slice here has used.
+
+### Tests, measured
+
+6 new `def test_` (`git diff 761dca28eaa95649dc1c21e8b83a4dbc6d9cb90e...HEAD -- tests/ | grep -c
+"^+def test_"`):
+
+In `tests/test_registro.py`, the same "ausente when zero / appears when not / coexists in order" triple
+every other optional counter in `linea_resumen` already has:
+
+1. `test_reintentos_finanzas_ausente_cuando_es_cero`
+2. `test_reintentos_finanzas_aparece_cuando_no_es_cero`
+3. `test_reintentos_finanzas_convive_con_reintentos_y_top_en_ese_orden`
+
+In `tests/test_historial.py`, the same ida-y-vuelta pair `rechazo_permanente`'s own tests already
+established for its default:
+
+4. `test_reintentos_finanzas_ausente_en_una_linea_legada_es_cero`
+5. `test_reintentos_finanzas_se_conserva_ida_y_vuelta`
+
+In `tests/test_cli.py`, through a real two-source pass (never a stub that only proves the field exists):
+
+6. `test_reintentos_finanzas_se_atribuye_a_la_fuente_que_los_causo` -- two sources, sorted `hotmail-carlos`
+   before `otra-fuente`; a fake `ejecutar_pasada` increments the SAME shared `cliente_finanzas.
+   reintentos_usados` by 2 only while processing the FIRST source. Proves the delta attribution directly:
+   `hotmail-carlos`'s own printed line carries `reintentos_finanzas=2`, `otra-fuente`'s carries none at
+   all -- the one assertion that would fail if this slice had read the client's running total instead of a
+   per-source delta.
+
+Targeted run on this slice's own final tree:
+
+    .venv/Scripts/python.exe -m pytest tests/test_registro.py tests/test_historial.py -q
+    51 passed, 3 skipped in 1.20s
+
+    .venv/Scripts/python.exe -m pytest tests/test_cli.py -q -k "reintentos_finanzas or reintentos_en_estado or fuentes_sanas or una_fuente_auth"
+    4 passed, 243 deselected in 4.95s
+
+Full gate, run once on this slice's own final tree (one foreground call, no background polling, no shell
+redirection -- `--junitxml` is the runner's own artifact):
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate-out/report.xml
+    1419 passed, 24 skipped in 337.80s (0:05:37)
+
+Collected once, on the same tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1443 tests collected in 6.30s
+
+Reconciled against this slice's own base (`main` at `761dca28eaa95649dc1c21e8b83a4dbc6d9cb90e` -- `-AI`'s
+own ledger-entry commit, measured 1413 passed / 24 skipped / 1437 collected in the entry directly above):
+1419 - 1413 = 6 new passed, 1443 - 1437 = 6 new collected, matching the 6 new test functions exactly, 0 new
+skipped, 0 new failures, nothing pre-existing broke. The gate ran BEFORE the merge, on the feature branch's
+own tip; the merge commit's tree is proven identical to that tip's tree below, so this one run covers both.
+
+### Tree identity
+
+Slice commit `463a936cccdc8d2fa1e0d8af61733c9470a4c8cf` on `feat/buzon-siguiente-seguimiento-2026-12-04-aj`,
+branched from `main` at `761dca28eaa95649dc1c21e8b83a4dbc6d9cb90e` (this file's own prior entry) with no
+other change (confirmed: `git merge-base main feat/buzon-siguiente-seguimiento-2026-12-04-aj` equalled
+`main`'s own HEAD exactly before the merge). Merged `--no-ff` into `main` as
+`f4712a678695d9975a4e6d5e82145261b88bc46d`; the merge commit's own tree
+(`764f2c94314ffd4bd154d0117657498dae438811`) is IDENTICAL to the branch tip's own tree (same hash, measured
+with `git rev-parse <ref>^{tree}` on both, and `git diff HEAD feat/buzon-siguiente-seguimiento-2026-12-04-aj
+--stat` returning nothing after the merge), so the merge itself changed nothing beyond fast-forwarding
+history.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- `historial.jsonl`'s own per-line shape gains one field with a safe,
+non-fabricated default, the same kind of change `rechazo_permanente` already made to this file; this
+repository has no database. No cross-repo contract or DTO change -- `finanzas.py`'s own wire is read, never
+written, and `FinanzasClient.reintentos_usados` stays an in-process attribute, never serialized onto any
+wire or any other repository's own contract. No customer-facing bytes -- this repository has no product or
+UI, and Carlos is this system's own administrator running this CLI by hand, the same precedent every
+earlier slice here has used. All three conditions clear, so this slice merges on green without waiting for
+further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`, unchanged):
+   the highest-value remaining item needing a real account this slice has no access to.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+3. Per-message (rather than per-source) isolation tracking (unchanged): would need a new field on each of
+   the four providers' own listing calls -- a second, separate change.
+4. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged, re-confirmed absent this slice),
+   the Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`),
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`,
+   consistency-only).
+5. `duna-deploy-buzon`'s missing manual-pass subcommand, the hand-run `entrar` vs scheduled `sincronizar`
+   race on `credencial.bin` (`-AA`, not a corruption risk), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a
+   ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), `total_diario.json`'s UTC-midnight label
+   (`-U`, a ruling), a far-past `Date` header trusted without bound (`-U`, a ruling).
+6. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named this exact item, TAKE FIRST: `FinanzasClient.reintentos_usados`, the top-ranked
+open follow-up `-AI`'s own section carried, first named by `-R` itself and carried unbuilt across eight
+later sweeps. Surfaced with a per-source delta over the shared client's own running total, field for field
+the same "only when nonzero" convention every sibling counter in `linea_resumen`/`historial.jsonl` already
+follows -- never a new counter shape, a new file, or a change to what reaches Finanzas.
