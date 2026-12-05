@@ -14,6 +14,7 @@
 #   sudo -n /usr/local/sbin/duna-deploy-buzon fijar-carpetas <id> --todas [--dry-run]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon registros <unidad> [n]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon rebobinar-cursor <id> <fecha> [--aplicar]
+#   sudo -n /usr/local/sbin/duna-deploy-buzon pasada [--aplicar]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon reglas-ver <fuente>
 #   sudo -n /usr/local/sbin/duna-deploy-buzon reglas <fuente> [--aplicar]
 #   sudo -n /usr/local/sbin/duna-deploy-buzon env-tiene <CLAVE>
@@ -148,6 +149,23 @@
 # and changes nothing. A flag this script does not recognize refuses with
 # usage (a non-zero exit), never by guessing and acting on it.
 #
+# `pasada [--aplicar]` -- BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK: lets
+# Carlos, or the desk relaying his own go, check a fix right after `deploy`
+# without waiting for `duna-buzon.timer`'s own next *:0/10 slot. Dry-run by
+# default (no flag means preview, the same convention `rebobinar-cursor`/
+# `reglas`/`env-set` already use); `--aplicar` runs `systemctl start --wait
+# duna-buzon.service` -- the EXACT SAME unit the timer itself starts, never a
+# separate systemd-run invocation of its own: running through the INSTALLED
+# unit inherits every sandbox directive, both EnvironmentFile entries and
+# ReadWritePaths= straight from deploy/systemd/duna-buzon.service, so this
+# can never drift from what the timer actually runs. It also inherits BOTH
+# locks a concurrent pass already has to clear -- systemd's own "a
+# Type=oneshot unit already active is not started a second time" rule at
+# the unit level, and `bloqueo.py`'s own pass lock inside `comando_
+# sincronizar` itself, since that is exactly what this unit's `ExecStart`
+# runs. `--wait` blocks until the pass finishes and this call's own exit
+# code reflects whether it succeeded.
+#
 # Every path below is a CONSTANT, never taken from argv or the environment:
 # every subcommand this script accepts, --dry-run/--aplicar, --help/-h, and
 # --internal-reexec (set only by autoactualizar's own re-exec, never meant
@@ -274,6 +292,7 @@ _texto_uso() {
         '  fijar-carpetas <id> <carpeta>... [--dry-run]' \
         '  fijar-carpetas <id> --todas [--dry-run]' \
         '  rebobinar-cursor <id> <fecha ISO> [--aplicar]  (no flag = preview)' \
+        '  pasada [--aplicar]                             (no flag = preview; runs one sincronizar pass now)' \
         '  reglas <fuente> [--aplicar]                    (no flag = preview)' \
         '  env-set <clave> <valor> [--aplicar]            (no flag = preview)' \
         '' \
@@ -330,6 +349,7 @@ parse_args() {
     REBOBINAR_ID=""
     REBOBINAR_FECHA=""
     REBOBINAR_APLICAR=0
+    PASADA_APLICAR=0
     REGLAS_VER_ID=""
     REGLAS_ID=""
     REGLAS_APLICAR=0
@@ -436,6 +456,13 @@ parse_args() {
             if [[ $# -eq 3 ]]; then
                 [[ "$3" == "--aplicar" ]] || usage
                 REBOBINAR_APLICAR=1
+            fi
+            ;;
+        pasada)
+            [[ $# -eq 0 || $# -eq 1 ]] || usage
+            if [[ $# -eq 1 ]]; then
+                [[ "$1" == "--aplicar" ]] || usage
+                PASADA_APLICAR=1
             fi
             ;;
         reglas-ver)
@@ -1245,6 +1272,27 @@ cmd_rebobinar_cursor() {
         --property="ReadWritePaths=$DATOS_DIR" -- "${comando[@]}"
 }
 
+# `pasada [--aplicar]` -- see this script's own top-of-file comment
+# (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK) for why this goes through
+# `systemctl start --wait $SERVICIO` -- the installed unit itself -- rather
+# than a one-off systemd-run call the way every OTHER cmd_* above builds.
+cmd_pasada() {
+    local aplicar="$1"
+    if [[ "$aplicar" != "1" ]]; then
+        echo "+ systemctl start --wait $SERVICIO"
+        echo "duna-deploy-buzon: dry-run: nothing run (pass --aplicar to run one pass now)"
+        return 0
+    fi
+    echo "duna-deploy-buzon: running one $SERVICIO pass now (this may take a while)"
+    local salida=0
+    systemctl start --wait "$SERVICIO" || salida=$?
+    if [[ "$salida" -ne 0 ]]; then
+        echo "duna-deploy-buzon: pass failed (systemctl start --wait $SERVICIO exited $salida)" >&2
+        exit "$salida"
+    fi
+    echo "duna-deploy-buzon: pass finished"
+}
+
 # For Carlos, at his own terminal: never systemd-run, never --pty -- a real
 # tty is already attached, and this just hands it straight to `duna`. `duna`
 # cannot traverse /srv/duna/env/ on this host, so it can never source either
@@ -1338,6 +1386,7 @@ dispatch() {
         fijar-carpetas) cmd_fijar_carpetas "$FIJAR_ID" "$FIJAR_TODAS" "$dry_run" "${FIJAR_CARPETAS[@]+"${FIJAR_CARPETAS[@]}"}" ;;
         registros) cmd_registros "$REGISTROS_UNIDAD" "$REGISTROS_N" ;;
         rebobinar-cursor) cmd_rebobinar_cursor "$REBOBINAR_ID" "$REBOBINAR_FECHA" "$REBOBINAR_APLICAR" ;;
+        pasada) cmd_pasada "$PASADA_APLICAR" ;;
         reglas-ver) cmd_reglas_ver "$REGLAS_VER_ID" ;;
         reglas) cmd_reglas "$REGLAS_ID" "$REGLAS_APLICAR" ;;
         env-tiene) cmd_env_tiene "$ENV_TIENE_CLAVE" ;;

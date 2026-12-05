@@ -647,6 +647,43 @@ def comando_validar_reglas() -> int:
 
 
 def comando_entrar(config: Config, id_fuente: str | None) -> int:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK -- holds `bloqueo.py`'s own
+    pass-level lock for the whole command, the same lock `comando_sincronizar`
+    and `comando_rebobinar_cursor --aplicar` already take: a Microsoft source's
+    own `credencial.bin` is a read-modify-write both `auth.entrar` (a fresh
+    device-code sign-in here) and `auth.obtener_token` (the silent refresh a
+    running `sincronizar` pass already calls once per pass for that source,
+    `cli.py:_ejecutar_una_fuente`) can perform concurrently -- each reads the
+    SAME serialized MSAL cache, then writes back its own updated copy
+    (`auth._guardar_cache_si_cambio`) via `cripto.escribir_archivo_sensible`'s
+    crash-safe `os.replace`, which makes each individual write atomic but does
+    nothing to order two WRITERS against each other: whichever finishes last
+    simply overwrites the other's, exactly the lost-update shape
+    `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`'s own docstring already
+    describes for the cursor/historial/estado files. An operator re-authorising
+    a source while the timer-triggered pass is still mid-flight on that SAME
+    source could therefore have their brand-new sign-in silently discarded by
+    the pass's own refresh-and-write landing after it. Refused the same clean,
+    non-blocking way `comando_sincronizar` already refuses: the one-line,
+    content-free `error:` and `1`, never a wait. An IMAP source's own `entrar`
+    (`credencial_imap.entrar`) never races this way -- `credencial_imap.
+    obtener_credencial` only ever reads `credencial.bin`, never writes it -- but
+    the lock is held unconditionally here anyway, before this command even
+    knows which provider the named source is, which keeps this one lock
+    covering every source kind the same way `comando_sincronizar`'s own single
+    lock already does, rather than branching on provider first."""
+    try:
+        modulo_bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    except modulo_bloqueo.BloqueoActivoError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        return _comando_entrar_con_bloqueo(config, id_fuente)
+    finally:
+        modulo_bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
+
+
+def _comando_entrar_con_bloqueo(config: Config, id_fuente: str | None) -> int:
     _migrar_si_necesario(config)
     todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
 
