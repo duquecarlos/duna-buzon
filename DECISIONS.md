@@ -15917,3 +15917,155 @@ list (`DECISIONS.md:15760-15779`) is unchanged and still open, re-ranked here by
    nothing to compare against on such a key, so either header is still used unbounded -- true for every
    `clave_objeto` outside `worker/src/index.ts`'s own format, documented by this slice's own third new
    test and `-U`'s own third test before it, never guessed at as a new item.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AM -- `pasada --aplicar` names whether any source is still alerted, not just "pass finished" (2026-12-04)
+
+### Why
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named a FRESH LENS, reasoning from `-AL`'s own ranked list (`DECISIONS.md:15894-15919`)
+that every open follow-up by name now needs either a real account (`gmail.py`'s own listing order,
+`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`) or a confirmed error code from a live source
+(`BUZON-ZOHO-MENSAJE-AUSENTE-1`) this repository has no access to, or a cross-repo/ruling decision outside
+`touches:` -- none buildable this round. So, as instructed, this slice read the operator's view as the desk
+actually sees it (`estado`, `alertas --json`, the pass summary line, and `deploy/host/duna-deploy-buzon`'s
+own `pasada`/`registros` output) looking for the ONE line most likely to be misread, rather than picking
+from the named list.
+
+### What this slice found
+
+`pasada [--aplicar]` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK`) is the one subcommand Carlos, or the
+desk relaying his go, runs right after `deploy` specifically to confirm a fix worked without waiting for
+`duna-buzon.timer`'s own next *:0/10 slot. It deliberately runs through `systemctl start --wait
+$SERVICIO` -- the installed unit itself, never a one-off `systemd-run` call -- so it inherits the exact
+sandbox and lock the timer's own run already has (`-AK`'s own reasoning, `DECISIONS.md:15692-15788`, read
+again here, not re-guessed). But `systemctl start --wait` does NOT stream the unit's own stdout back to
+the caller the way every OTHER `cmd_*` in this script does with `systemd-run --pipe` -- the unit's own
+per-source summary lines, and any `ALERTA` that very pass just printed, reach only the journal (readable
+separately through `registros`), never the terminal `pasada` ran in. Before this slice, a pass that
+finished (`systemctl start --wait` exiting 0) always printed the bare, unconditional `"duna-deploy-buzon:
+pass finished"` -- and `comando_sincronizar`'s own exit code is 0 for exactly this case even when a source
+is sitting on a dead credential or a permanent Finanzas rejection, BY DESIGN
+(`BUZON-ESTADO-UNIDAD-HONESTA-1`, since both are already alerted elsewhere), and a source stuck retrying
+the same isolated message or the same Finanzas-transient condition never even stops the pass at all
+(`-AG`/`-AH`). So the one moment Carlos is specifically watching for confirmation that a fix landed could
+read "pass finished" -- which reads as "everything is fine" -- while a source genuinely needs attention,
+with nothing on screen hinting he should run `alertas` to check.
+
+### What this slice built
+
+After a successful `systemctl start --wait $SERVICIO`, `cmd_pasada` now also runs `cmd_alertas` -- the
+SAME read-only `alertas --json` check the `alertas` subcommand itself already runs, no new outward
+channel, called as a plain function call so the literal string `systemd-run` never appears inside
+`cmd_pasada`'s own body (it still goes through the installed unit alone for the pass itself, exactly as
+`-AK` built it) -- and counts how many sources it reports via a new pure helper, `_contar_alertas` (greps
+the fixed `"fuente"` key shape `alertas --json` always emits for each entry, the same
+grep-on-a-fixed-shape technique `_proveedor_desde_archivo` already uses instead of a real JSON parser).
+Three outcomes, each its own line:
+
+- No alert at all: `"duna-deploy-buzon: pass finished, no active alerts"`.
+- One or more sources alerted: `"duna-deploy-buzon: pass finished, but N source(s) still show an active
+  alert -- run 'alertas' for detail"`.
+- The alerts check itself failed (never the pass, which already succeeded): `"duna-deploy-buzon: pass
+  finished (could not check alertas: exited N)"` -- the pass's own success is never hidden behind a
+  second check failing.
+
+The dry-run preview (`pasada` with no `--aplicar`) gained one matching plan line naming the new check, so
+the preview still lists everything `--aplicar` will do. `_contar_alertas` ends its own pipeline with `||
+true`: under this script's `set -o pipefail`, zero matches makes `grep` itself exit non-zero even though
+`wc -l` (the pipeline's own last command) always succeeds and already printed `"0"` -- without the guard,
+the all-clear case (genuinely no alerts, the common and GOOD outcome) would have tripped `errexit` at the
+caller's own command substitution instead of ever printing "no active alerts" at all; caught here, with a
+dedicated regression test, before it ever shipped.
+
+Operator text only: nothing posted to Finanzas or Cuenta Duna changes in shape or content, and nothing
+sent over either wire changes at all -- this only adds one more read of an already-existing, already-
+read-only endpoint (`alertas --json`) from inside a script that already calls it for a different
+subcommand, and prints its own count. A database schema, a cross-repo wire change or a new outward
+channel were all considered and none is needed: `NONE NEW THIS ROUND` applies in full.
+
+### Tests, measured
+
+9 new `def test_` in `tests/test_host_deploy_entry_script.py`:
+
+1. `test_contar_alertas_cuenta_las_claves_fuente` (parametrized, 4 cases) -- `_contar_alertas` directly,
+   via `_source_and_echo`: `"[]"` and `""` both count 0 (never a non-zero exit propagated, the `pipefail`
+   guard above, proven by `resultado.returncode == 0`), one alert object counts 1, two count 2.
+2. `test_pasada_aplicar_informa_sin_alertas_activas` -- `cmd_pasada "1"` with `systemctl` and `cmd_alertas`
+   stubbed (the real ones need a live systemd unit this suite never touches, the same constraint every
+   existing test in this file already works around): an empty alerts list prints "no active alerts".
+3. `test_pasada_aplicar_informa_cuantas_fuentes_siguen_en_alerta` -- one alert object in the stub prints
+   "but 1 source(s) still show an active alert" and names `alertas` as the next step.
+4. `test_pasada_aplicar_informa_si_la_propia_revision_de_alertas_falla` -- the `cmd_alertas` stub itself
+   returns 1: the pass is still reported as finished, the failure to check is named, and "no active
+   alerts" is never falsely printed.
+5. `test_pasada_aplicar_sigue_fallando_igual_si_el_pase_en_si_falla` -- regression: the `systemctl` stub
+   itself fails; the alerts check never runs at all, the original "pass failed" exit-code-propagation
+   behaviour (`-AK`'s own contract) is unchanged, byte for byte.
+6. `test_pasada_dry_run_menciona_la_revision_de_alertas` -- the preview block's own text, read statically
+   (the same technique `test_pasada_sin_aplicar_es_preview_por_defecto` already uses, since `require_root`
+   runs before any dry-run echo and this suite never runs as root), names the new check.
+
+Collected and run on the final tree:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1468 tests collected
+
+    .venv/Scripts/python.exe -m pytest -q
+    1444 passed, 24 skipped in 337.28s (0:05:37)
+
+Reconciled against the prior floor (`-AL`'s own measured 1459 collected / 1435 passed / 24 skipped):
+1468 - 1459 = 9 new collected, 1444 - 1435 = 9 new passed, 24 - 24 = 0 new skipped -- matching the 9 new
+test items exactly, 0 new failures, nothing pre-existing broke.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- no on-disk state file's own shape changed; the new logic reads an existing
+in-memory JSON response and prints a line, nothing is serialized. No cross-repo contract or DTO change --
+`finanzas.py` and `cuenta.py` are both untouched; this diff touches only `deploy/host/duna-deploy-buzon`
+(a root-owned operator script) and its own test file. No customer-facing bytes under this repository's own
+standing precedent -- `-AC`, `-AG`, `-AH` and `-AI` each already printed new operator-visible CLI text (a
+per-pass folder warning, two new `ALERTA` lines, a new counter) and classified themselves this same way,
+reasoning that Carlos is this system's own administrator running this CLI by hand over SSH, not a tenant
+or a distinct operator role of a multi-tenant product: this repository has no customers and no product UI
+at all. All three clear, so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec asked for a fresh lens on the operator's own view precisely because the named
+follow-up list had run out of anything buildable without a real account or a cross-repo decision; this
+slice found and fixed the one line most likely to be misread in exactly the surface the spec named
+(`pasada`), with a test proving both the fix and the `pipefail` edge case the fix itself could have
+introduced.
+
+### Open follow-ups, ranked
+
+Nothing on `-AL`'s own ranked list (`DECISIONS.md:15894-15919`) is touched by this slice's diff -- it adds
+one read-only check and a counting helper to `deploy/host/duna-deploy-buzon` alone, none of which any item
+below depends on. Carried forward unchanged, same order:
+
+1. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`): the
+   highest remaining mail-loss risk, needing a real account this repository has no access to.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1`: not buildable without a confirmed error code from a live Zoho source
+   or its own docs -- a silent-stop risk, blocked on access, not on a decision.
+3. Per-message (rather than per-source) isolation tracking: would need a new field on each of the four
+   providers' own listing calls, a second, separate change.
+4. `total_diario.json`'s UTC-midnight label (`-U`, a ruling), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`
+   (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), the no-trusted-key gap named by `-U`
+   (both margin guards have nothing to compare against on a `clave_objeto` outside the real key format) --
+   each needs a decision or a wire change outside this repository's own `touches:`, not a build.
+5. Operator-clarity and cosmetic items, unchanged: the Gmail-and-Zoho `carpetas` gap
+   (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `zoho.py` never setting `MensajeCompleto.es_html`,
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+   `BUZON-IMAP-FILENAME-RFC2231-1`, `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`. **New, named here**: `status`
+   prints each unit's own `systemctl is-active` value and its own file-drift value (`coincide`/`distinta`/
+   `falta`) on separate lines sharing the exact same `"<unidad>: <valor>"` prefix (`cmd_status`) -- an
+   operator skimming the two `duna-buzon.service:`/`duna-buzon.timer:` pairs has to already know which
+   vocabulary belongs to which line; not misleading once read carefully (the value sets never overlap), so
+   ranked here as cosmetic, not built this round.
+6. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.

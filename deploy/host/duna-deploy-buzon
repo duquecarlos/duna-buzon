@@ -1272,14 +1272,47 @@ cmd_rebobinar_cursor() {
         --property="ReadWritePaths=$DATOS_DIR" -- "${comando[@]}"
 }
 
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AM -- counts the "fuente" keys in
+# `alertas --json`'s own output (a JSON array of objects, each with exactly
+# one such key): the same grep-on-a-fixed-shape technique
+# `_proveedor_desde_archivo` already uses instead of a real JSON parser.
+# Pure, read-only; `cmd_pasada` is the one caller.
+_contar_alertas() {
+    local json="$1"
+    # `|| true` -- under this script's own `set -o pipefail`, zero matches
+    # makes `grep` exit non-zero even though `wc -l` (the pipeline's own
+    # LAST command) always succeeds and already printed "0"; without this,
+    # the all-clear case (no alerts at all) would trip `errexit` at the
+    # caller's own command substitution instead of reporting "0".
+    printf '%s' "$json" | grep -o '"fuente"' | wc -l || true
+}
+
 # `pasada [--aplicar]` -- see this script's own top-of-file comment
 # (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK) for why this goes through
 # `systemctl start --wait $SERVICIO` -- the installed unit itself -- rather
 # than a one-off systemd-run call the way every OTHER cmd_* above builds.
+#
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AM -- `systemctl start --wait`
+# never streams the unit's own stdout back to this terminal (unlike every
+# other cmd_* above, which uses `systemd-run --pipe`): the per-source
+# summary lines and any ALERTA this very pass just printed only reach the
+# journal, never here. Before this slice, a successful run always printed
+# the bare "pass finished" -- which reads as "everything is fine" even when
+# a source is sitting on a dead credential or a permanent Finanzas
+# rejection (BUZON-ESTADO-UNIDAD-HONESTA-1 deliberately keeps the unit's
+# own exit code 0 for exactly those two cases, since they are alerted
+# elsewhere) or stuck retrying the same isolated message or the same
+# Finanzas-transient condition (neither of those ever stops the pass at
+# all). So, once the pass itself has already succeeded, this also runs
+# `cmd_alertas` -- the SAME read-only check `alertas` itself runs, no new
+# outward channel -- and names how many sources it found still alerted, or
+# that it could not check, instead of letting a silent "pass finished"
+# stand in for "nothing to see here".
 cmd_pasada() {
     local aplicar="$1"
     if [[ "$aplicar" != "1" ]]; then
         echo "+ systemctl start --wait $SERVICIO"
+        echo "+ alertas (after a successful pass, to report any source still alerted)"
         echo "duna-deploy-buzon: dry-run: nothing run (pass --aplicar to run one pass now)"
         return 0
     fi
@@ -1290,7 +1323,19 @@ cmd_pasada() {
         echo "duna-deploy-buzon: pass failed (systemctl start --wait $SERVICIO exited $salida)" >&2
         exit "$salida"
     fi
-    echo "duna-deploy-buzon: pass finished"
+    local alertas_json="" alertas_salida=0
+    alertas_json="$(cmd_alertas)" || alertas_salida=$?
+    if [[ "$alertas_salida" -ne 0 ]]; then
+        echo "duna-deploy-buzon: pass finished (could not check alertas: exited $alertas_salida)"
+        return 0
+    fi
+    local n_alertas
+    n_alertas="$(_contar_alertas "$alertas_json")"
+    if [[ "$n_alertas" -gt 0 ]]; then
+        echo "duna-deploy-buzon: pass finished, but $n_alertas source(s) still show an active alert -- run 'alertas' for detail"
+    else
+        echo "duna-deploy-buzon: pass finished, no active alerts"
+    fi
 }
 
 # For Carlos, at his own terminal: never systemd-run, never --pty -- a real

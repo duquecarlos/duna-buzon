@@ -1052,6 +1052,103 @@ def test_pasada_aplicar_propaga_el_codigo_de_salida_de_systemctl() -> None:
     assert indice_llamada < indice_check < indice_exit
 
 
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AM -- `pasada --aplicar` never
+# streams the pass's own per-source lines back to this terminal
+# (`systemctl start --wait` logs to the journal, not here), so a bare
+# "pass finished" used to read as "everything is fine" even when a source
+# is still alerted. These prove the fix: `_contar_alertas` (the pure
+# counting helper) directly, and `cmd_pasada`'s own branching with
+# `systemctl`/`cmd_alertas` stubbed out, since the real ones need a live
+# systemd unit this suite never touches.
+
+
+@pytest.mark.parametrize(
+    "json_alertas,esperado",
+    [
+        ("[]", "0"),
+        ("", "0"),
+        ('[{"fuente": "hotmail", "tipo": "auth", "horas": 30}]', "1"),
+        (
+            '[{"fuente": "hotmail", "tipo": "auth", "horas": 30}, '
+            '{"fuente": "zoho-legal", "tipo": "rechazo_permanente"}]',
+            "2",
+        ),
+    ],
+)
+def test_contar_alertas_cuenta_las_claves_fuente(json_alertas: str, esperado: str) -> None:
+    resultado = _source_and_echo("_contar_alertas", json_alertas)
+    assert resultado.returncode == 0, resultado.stderr
+    assert resultado.stdout.strip() == esperado
+
+
+def _run_cmd_pasada_con_dobles(
+    aplicar: str, *, systemctl_rc: int = 0, alertas_json: str = "[]", alertas_rc: int = 0
+) -> subprocess.CompletedProcess[str]:
+    # Sources the real script (so `cmd_pasada` and `_contar_alertas` are the
+    # real, unmodified functions) and only replaces `systemctl` and
+    # `cmd_alertas` -- the two calls that need a live systemd unit -- with
+    # stubs defined AFTER the source, which bash resolves at call time.
+    comando = """
+source {script}
+systemctl() {{ return {systemctl_rc}; }}
+cmd_alertas() {{ printf '%s' {alertas_json}; return {alertas_rc}; }}
+cmd_pasada {aplicar}
+""".format(
+        script=shlex.quote(str(ENTRY_SCRIPT)),
+        systemctl_rc=systemctl_rc,
+        alertas_json=shlex.quote(alertas_json),
+        alertas_rc=alertas_rc,
+        aplicar=shlex.quote(aplicar),
+    )
+    return subprocess.run([_BASH, "-c", comando], check=False, capture_output=True, text=True)
+
+
+def test_pasada_aplicar_informa_sin_alertas_activas() -> None:
+    resultado = _run_cmd_pasada_con_dobles("1", alertas_json="[]")
+    assert resultado.returncode == 0, resultado.stderr
+    assert "pass finished, no active alerts" in resultado.stdout
+
+
+def test_pasada_aplicar_informa_cuantas_fuentes_siguen_en_alerta() -> None:
+    resultado = _run_cmd_pasada_con_dobles(
+        "1",
+        alertas_json='[{"fuente": "hotmail", "tipo": "auth", "horas": 30}]',
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    assert "pass finished, but 1 source(s) still show an active alert" in resultado.stdout
+    assert "alertas" in resultado.stdout
+
+
+def test_pasada_aplicar_informa_si_la_propia_revision_de_alertas_falla() -> None:
+    resultado = _run_cmd_pasada_con_dobles("1", alertas_rc=1)
+    assert resultado.returncode == 0, resultado.stderr
+    assert "could not check alertas: exited 1" in resultado.stdout
+    assert "no active alerts" not in resultado.stdout
+
+
+def test_pasada_aplicar_sigue_fallando_igual_si_el_pase_en_si_falla() -> None:
+    # Regression: the new alertas check must never run, and the original
+    # failure behaviour must be unchanged, when the pass itself fails.
+    resultado = _run_cmd_pasada_con_dobles("1", systemctl_rc=3)
+    assert resultado.returncode == 3
+    assert "pass failed" in resultado.stderr
+    assert "pass finished" not in resultado.stdout
+    assert "alertas" not in resultado.stdout
+
+
+def test_pasada_dry_run_menciona_la_revision_de_alertas() -> None:
+    # `require_root` runs before any dry-run echo (same as every other
+    # subcommand -- see test_pasada_forma_valida_pasa_el_chequeo_de_forma_y_
+    # solo_falla_por_euid), so this reads the preview block's own text
+    # directly rather than running the script without root.
+    contenido = _contenido()
+    bloque = contenido[contenido.index("cmd_pasada() {") : contenido.index("cmd_entrar() {")]
+    indice_check = bloque.index('if [[ "$aplicar" != "1" ]]')
+    indice_return = bloque.index("return 0", indice_check)
+    bloque_preview = bloque[indice_check : indice_return + len("return 0")]
+    assert "alertas" in bloque_preview
+
+
 # ---------------------------------------------------------------------------
 # BUZON-DEPLOY-REVIERTE-SOLO-1 -- automatic rollback on a failed health check
 # at the end of `deploy`. Buzón is a timer job, not a server: "health" is
