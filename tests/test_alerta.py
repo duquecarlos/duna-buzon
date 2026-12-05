@@ -282,4 +282,40 @@ def test_marcar_finanzas_transitorio_consecutivas_con_cero_borra_el_marcador(tmp
 
 def test_marcar_finanzas_transitorio_consecutivas_cero_sin_marcador_no_falla(tmp_path: Path) -> None:
     alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 0)
+
+
+# ---------------------------------------------------------------------------
+# BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- `revocada_desde`, set-once like
+# `auth_fallando_desde` above.
+# ---------------------------------------------------------------------------
+
+
+def test_cargar_revocada_sin_marcador_es_none(tmp_path: Path) -> None:
+    assert alerta.cargar_revocada_desde(str(tmp_path)) is None
+
+
+def test_marcar_revocada_escribe_el_momento(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 11, 20, 8, 0, 0, tzinfo=datetime.UTC)
+    alerta.marcar_revocada(str(tmp_path), momento)
+    assert alerta.cargar_revocada_desde(str(tmp_path)) == momento
+
+
+def test_marcar_revocada_dos_veces_conserva_el_primer_momento(tmp_path: Path) -> None:
+    primero = datetime.datetime(2026, 11, 20, 8, 0, 0, tzinfo=datetime.UTC)
+    segundo = datetime.datetime(2026, 11, 20, 20, 0, 0, tzinfo=datetime.UTC)
+    alerta.marcar_revocada(str(tmp_path), primero)
+    alerta.marcar_revocada(str(tmp_path), segundo)
+    assert alerta.cargar_revocada_desde(str(tmp_path)) == primero
+
+
+def test_limpiar_revocada_borra_el_marcador(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 11, 20, 8, 0, 0, tzinfo=datetime.UTC)
+    alerta.marcar_revocada(str(tmp_path), momento)
+    alerta.limpiar_revocada(str(tmp_path))
+    assert alerta.cargar_revocada_desde(str(tmp_path)) is None
+
+
+def test_limpiar_revocada_sin_marcador_no_falla(tmp_path: Path) -> None:
+    alerta.limpiar_revocada(str(tmp_path))
+    assert alerta.cargar_revocada_desde(str(tmp_path)) is None
     assert alerta.cargar_finanzas_transitorio_consecutivas(str(tmp_path)) == 0

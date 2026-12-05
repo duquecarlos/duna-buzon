@@ -2818,6 +2818,242 @@ def test_reenvio_pasa_un_progreso_que_imprime_solo_conteos(
     assert "fuente=cuenta-tok123 progreso vistos=250 reenviados=240 duplicados=5" in salida.out
 
 
+# ---------------------------------------------------------------------------
+# BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1 -- a revoked `reenvio` source's
+# own `pendientes/<token>/` backlog is kept 30 days, then deleted by the
+# next ordinary pass.
+# ---------------------------------------------------------------------------
+
+
+class _R2Falso:
+    """Replaces `cli.R2Client` -- never touches the network. Only the
+    methods this cleanup sweep actually calls."""
+
+    def __init__(self, objetos: dict[str, bytes]) -> None:
+        self.objetos = dict(objetos)
+        self.eliminados: list[str] = []
+        self.cerrado = False
+
+    def listar_objetos(self, prefijo: str):
+        from duna_buzon.r2 import ObjetoR2
+
+        return [
+            ObjetoR2(clave=clave, tamano=len(contenido))
+            for clave, contenido in sorted(self.objetos.items())
+            if clave.startswith(prefijo)
+        ]
+
+    def eliminar_objeto(self, clave: str) -> None:
+        self.eliminados.append(clave)
+        del self.objetos[clave]
+
+    def cerrar(self) -> None:
+        self.cerrado = True
+
+
+def _escribir_fuente_reenvio_revocada(tmp_path: Path, *, id: str, token: str) -> Path:
+    directorio = tmp_path / "fuentes" / id
+    guardar_fuente(
+        str(tmp_path),
+        FuenteConfig(
+            id=id,
+            proveedor="reenvio",
+            direccion=f"{token}@entrada.duna.solutions",
+            etiqueta=f"{token}@entrada.duna.solutions",
+            token_finanzas_ref="sub-carlos",
+            activa=False,
+            origen="cuenta",
+        ),
+    )
+    return directorio
+
+
+def test_revocar_una_fuente_reenvio_marca_revocada_desde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The FIRST pull that no longer returns a `reenvio` source already
+    active marks `revocada_desde` to that pass's own moment -- the 30-day
+    retention clock starts here, not later when some cleanup pass happens
+    to notice."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_reglas_vacias_en(tmp_path / "fuentes" / "cuenta-tok123")
+    fuente_reenvio = FuenteCuenta(id="tok123", proveedor="reenvio", direccion="tok123@entrada.duna.solutions")
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_reenvio]))
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: _R2Falso({}))
+
+    def falso_ejecutar_pasada_reenvio(**kwargs):
+        from duna_buzon.reenvio import ResultadoPasadaReenvio
+
+        return ResultadoPasadaReenvio(contadores=Contadores(vistos=1))
+
+    monkeypatch.setattr(cli, "ejecutar_pasada_reenvio", falso_ejecutar_pasada_reenvio)
+    assert cli.comando_sincronizar(config) == 0
+    assert modulo_alerta.cargar_revocada_desde(str(tmp_path / "fuentes" / "cuenta-tok123")) is None
+
+    # Second pass: Cuenta Duna no longer returns this source.
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([]))
+    _escribir_fuente_y_reglas(tmp_path)  # a local active source so the pass still runs
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+    antes = datetime.datetime.now(datetime.UTC)
+    assert cli.comando_sincronizar(config) == 0
+    despues = datetime.datetime.now(datetime.UTC)
+
+    desde = modulo_alerta.cargar_revocada_desde(str(tmp_path / "fuentes" / "cuenta-tok123"))
+    assert desde is not None
+    assert antes <= desde <= despues
+
+
+def test_reconectar_una_fuente_reenvio_limpia_revocada_desde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source reconnected (Cuenta Duna returns it again) must never carry
+    a stale `revocada_desde` forward -- the next revocation, if any, starts
+    its own fresh 30-day clock."""
+    from duna_buzon.reenvio import ResultadoPasadaReenvio
+    from duna_buzon.sincronizar import Contadores
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    directorio = _escribir_fuente_reenvio_revocada(tmp_path, id="cuenta-tok123", token="tok123")
+    _escribir_reglas_vacias_en(directorio)
+    modulo_alerta.marcar_revocada(str(directorio), datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC))
+
+    fuente_reenvio = FuenteCuenta(id="tok123", proveedor="reenvio", direccion="tok123@entrada.duna.solutions")
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_reenvio]))
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: _R2Falso({}))
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada_reenvio",
+        lambda **kwargs: ResultadoPasadaReenvio(contadores=Contadores(vistos=1)),
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    assert modulo_alerta.cargar_revocada_desde(str(directorio)) is None
+
+
+def test_limpieza_elimina_tras_30_dias_e_informa_en_el_resumen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)  # a local active source so the pass runs at all
+    directorio = _escribir_fuente_reenvio_revocada(tmp_path, id="cuenta-tok999", token="tok999")
+    hace_31_dias = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=31)
+    modulo_alerta.marcar_revocada(str(directorio), hace_31_dias)
+
+    r2 = _R2Falso({"pendientes/tok999/1.eml": b"uno", "pendientes/tok999/2.eml": b"dos"})
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([]))
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert r2.eliminados == ["pendientes/tok999/1.eml", "pendientes/tok999/2.eml"]
+    assert salida.out.count("fuente=cuenta-tok999 revocado limpieza eliminado") == 2
+    assert "reenvio: limpieza revocados eliminados=2 fuentes_revisadas=1" in salida.out
+
+
+def test_limpieza_antes_de_30_dias_no_elimina_nada(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    directorio = _escribir_fuente_reenvio_revocada(tmp_path, id="cuenta-tok999", token="tok999")
+    hace_5_dias = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=5)
+    modulo_alerta.marcar_revocada(str(directorio), hace_5_dias)
+
+    r2 = _R2Falso({"pendientes/tok999/1.eml": b"uno"})
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([]))
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert r2.eliminados == []
+    assert "pendientes/tok999/1.eml" in r2.objetos
+    assert "limpieza" not in salida.out
+
+
+def test_limpieza_sin_marcador_previo_lo_registra_ahora_y_no_elimina(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A source revoked before this marker existed (or whose write never
+    happened for any other reason) is never deleted on the first pass that
+    notices the marker absent -- it starts the 30-day clock from NOW."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    directorio = _escribir_fuente_reenvio_revocada(tmp_path, id="cuenta-tok999", token="tok999")
+    assert modulo_alerta.cargar_revocada_desde(str(directorio)) is None
+
+    r2 = _R2Falso({"pendientes/tok999/1.eml": b"uno"})
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([]))
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert r2.eliminados == []
+    assert "pendientes/tok999/1.eml" in r2.objetos
+    assert modulo_alerta.cargar_revocada_desde(str(directorio)) is not None
+    assert "limpieza" not in salida.out
+
+
+def test_limpieza_nunca_toca_una_fuente_reenvio_todavia_activa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.reenvio import ResultadoPasadaReenvio
+    from duna_buzon.sincronizar import Contadores
+
+    config = _config_con_cuenta_y_r2(tmp_path)
+    _escribir_reglas_vacias_en(tmp_path / "fuentes" / "cuenta-tok123")
+    fuente_reenvio = FuenteCuenta(id="tok123", proveedor="reenvio", direccion="tok123@entrada.duna.solutions")
+    monkeypatch.setattr(cli, "CuentaClient", lambda **kw: _CuentaClienteFalso([fuente_reenvio]))
+
+    r2 = _R2Falso({"pendientes/tok123/1.eml": b"uno"})
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada_reenvio",
+        lambda **kwargs: ResultadoPasadaReenvio(contadores=Contadores(vistos=1)),
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    salida = capsys.readouterr()
+    assert r2.eliminados == []
+    assert "pendientes/tok123/1.eml" in r2.objetos
+    assert "limpieza" not in salida.out
+
+
 def test_fuente_zoho_sin_servidor_cuentas_se_marca_inactiva_y_no_se_ejecuta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

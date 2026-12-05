@@ -1486,18 +1486,14 @@ no-op for them) -- this is dedupe parity for the one reader named, never a wider
     trip (Gmail, Microsoft, and the `reenvio` address it provisions) catches a declined consent or an
     already-connected mailbox at ITS OWN connect time is cross-repo, outside this repository's own
     `touches:`: this repository never sees that flow at all, only the sources it later lists as connected.
-25. **New, named here**: `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` -- a `reenvio` fuente that `_pull_
-    fuentes_cuenta` marks inactive (Cuenta Duna no longer returns it -- "a revoked source simply stops
-    appearing", confirmed above) leaves whatever is already sitting under that token's own
-    `pendientes/<token>/` in R2 untouched FOREVER: nothing ever runs `ejecutar_pasada_reenvio` for an
-    inactive fuente again, and `pendientes/` is deliberately excluded from the 30-day lifecycle rule
-    (`runbooks/reenvio-cloudflare.md`, so an outage never silently loses unread mail) -- so an object
-    already there when the token was revoked is kept, unread, indefinitely. Moving those objects to
-    `descartados/` the moment a fuente goes inactive would fix the retention side, but is NOT built
-    here: `_pull_fuentes_cuenta`'s own docstring states a later reconnect "resumes them unchanged",
-    meaning inactive is not always permanent, and discarding a forwarded bank email the moment a source
-    merely drops offline for a cycle would risk losing a real one -- a product ruling on how long an
-    inactive token's own backlog should wait before being treated as abandoned, not a plain bug fix.
+25. `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` -- a `reenvio` fuente that `_pull_fuentes_cuenta` marks
+    inactive left whatever was already sitting under that token's own `pendientes/<token>/` in R2
+    untouched FOREVER, since nothing ever ran `ejecutar_pasada_reenvio` for an inactive fuente again.
+    **Closed 2026-12-05, see `DECISIONS.md`'s own `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` entry:** the
+    ruling given in that dispatch -- keep it 30 days after revocation (a named constant, so a mistaken
+    revocation can still be undone), then delete it on the next ordinary pass -- is now built:
+    `alerta.marcar_revocada`/`cargar_revocada_desde`/`limpiar_revocada` track each source's own revocation
+    instant, and `cli._limpiar_reenvio_revocados` runs the 30-day sweep every pass.
 
 ### Attachment drops get a reason, and oversized files stop being fetched at all (BUZON-ADJUNTO-DESCARTADO-RAZON-1 / BUZON-ADJUNTO-TAMANO-PREFILTRO-1, 2026-12-04)
 
