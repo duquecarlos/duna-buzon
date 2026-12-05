@@ -17056,3 +17056,164 @@ of real visibility that does not require inventing Zoho's own API shape from mem
 7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT -- `BUZON_REENVIO_R2_ENDPOINT` gets the scheme/hostname check every other URL-shaped setting already had (2026-12-05)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35 (`ORCH-CARLOS-DELEGATES-TIER-1-1`): keep every queue moving, let
+nothing get caught, put work in every queue. This dispatch's own TAKE FIRST was explicitly barred (the
+Zoho folder enumeration, needing `ZohoMail.folders.READ`, a scope this connector's token does not hold)
+and named no other item to build directly -- the body asked this slice to collect every open follow-up
+named in this file's 2026-12-04 entries, verify each against the code, rank by what a person would lose,
+and build the top one.
+
+### Census -- every open follow-up named in this file's 2026-12-04 entries, verified against the code
+
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS`'s own "Open follow-ups, ranked" (`DECISIONS.md:17036-17055`,
+immediately above) is the most recent census and was re-checked item by item against the code, not the
+sentence:
+
+- **Item 1, the Zoho folder-enumeration FULLER ask:** this dispatch's own spec bars it explicitly (the
+  scope gap `zoho.py:9` names). Unchanged.
+- **Item 2, `gmail.py`'s real listing order:** unchanged -- needs a live Gmail account this slice has no
+  access to.
+- **Item 3, `zoho.py`'s missing `es_html`:** re-read directly (`zoho.obtener_mensaje_completo` still
+  never sets it) -- unchanged, needs a documentation-confirmed answer about Zoho's own content shape.
+- **Item 4, `BUZON-ZOHO-MENSAJE-AUSENTE-1`:** unchanged -- not buildable without a confirmed error code
+  from a live Zoho source or its own docs.
+- **Item 5, the no-trusted-key `Date`-header gap:** re-read against `reenvio.py:536-579` -- confirmed
+  real (`extraer_origen`'s own bound only runs `if fecha is not None and fecha_clave is not None`, so a
+  bogus `Date` header on an object whose own key fails `_fecha_desde_clave` is never bounded at all) and
+  confirmed RARE: `worker/src/index.ts` is the only writer of `pendientes/<token>/` object keys, and it
+  always writes the `<marca-utc-compacta>-<sufijo>.eml` shape `_fecha_desde_clave` parses, so this needs
+  a malformed key from this repository's OWN worker, not an attacker-controlled input. A ruling (what to
+  do when a message legitimately has no trusted anchor at all) outside this repository's own `touches:`,
+  not a build. Unchanged.
+- **Item 6, the remaining operator-clarity/cosmetic items:** re-read one at a time.
+  `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1`/`BUZON-GMAIL-RFC822-SIN-FILENAME-1` both still need a
+  real forward to confirm. The nested `message/rfc822` gap for Zoho is confirmed still real
+  (`grep es_mensaje_anidado zoho.py` / `grep obtener_adjunto_crudo zoho.py`: neither exists, and Zoho's
+  own `attachmentinfo` rows carry no content-type field to detect the shape from without guessing a
+  filename heuristic). `BUZON-IMAP-FILENAME-RFC2231-1` is unchanged, cosmetic. **`duna-deploy-buzon`'s
+  "missing manual-pass subcommand" is STALE, not real**: `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK`
+  already added `pasada [--aplicar]` to `deploy/host/duna-deploy-buzon` (confirmed: `grep -n pasada
+  deploy/host/duna-deploy-buzon` finds the subcommand, its usage line at `:17`/`:295` and its dispatch
+  entry at `:1434`), merged well before `-AR`, whose own list correctly dropped it
+  (`DECISIONS.md:16836-16849`). It resurfaced in `-AS`'s own item 6 anyway -- a copy-forward error, not a
+  re-verified finding -- and is removed from the list below rather than carried a further time.
+  **`BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1`, confirmed real and BUILT this slice** (below): the one
+  item in this tier that needed no live account, no cross-repo change and no ruling.
+- **Item 7, cross-repo follow-ups:** unchanged, outside this repository's own `touches:`.
+
+**Nothing in the mail-loss or silent-stop tier was buildable this round** -- every item needing neither a
+live account nor a ruling nor a cross-repo change was already closed by an earlier sweep. This is the
+first census where that tier is genuinely empty, not merely unpicked.
+
+### What this slice built
+
+`config.py`'s `_reenvio_r2_desde_entorno` read `BUZON_REENVIO_R2_ENDPOINT` with no shape check at all --
+unlike `BUZON_FINANZAS_URL` (`_validar_url_finanzas`, invariant 3's own loopback check) and
+`BUZON_CUENTA_URL` (`_validar_url_cuenta`, scheme + hostname), a malformed R2 endpoint was never silent
+(`r2.py`'s own first real HTTP call still fails loudly, exactly as this module's own docstring already
+says) but only once a `reenvio` source's own pass actually reached it, deep inside a run, instead of at
+startup where every other URL-shaped setting here already fails by name.
+
+`_validar_url_cuenta`'s own body is now shared as `_validar_url_http_o_https(url, nombre)` (same check:
+scheme must be `http`/`https`, hostname must be present; no loopback requirement, since R2 is a separate
+service, not this connector's own loopback peer -- invariant 3 is Finanzas-only). `_validar_url_cuenta`
+and the new `_validar_url_reenvio_r2` are now both one-line callers of it, and `_reenvio_r2_desde_entorno`
+calls the latter on `BUZON_REENVIO_R2_ENDPOINT` the same way `_cuenta_desde_entorno` already calls the
+former on `BUZON_CUENTA_URL`. A deployment with a working endpoint is byte-for-byte unaffected; one with
+a typo'd or schemeless endpoint now learns that by name (`ConfigError: BUZON_REENVIO_R2_ENDPOINT must be
+an http:// or https:// URL, got ...`) at `Config.desde_entorno`, before any pass starts.
+
+`README.md` gains a new section (after `-AS`'s own section) documenting this fix and the re-verified
+census, and the ranked follow-up list drops the now-closed item and the stale `duna-deploy-buzon` one.
+
+### Tests, measured
+
+4 new `def test_` in `tests/test_config.py` (`git diff main -- tests/ | grep -c '^+def test_'` against
+this slice's own branch, confirmed against the diff): `test_reenvio_r2_endpoint_con_esquema_invalido_se_
+rechaza`, parametrized over an `ftp://` URL, a bare non-URL string and an empty string, each rejected by
+name (3 cases, 3 collected tests); `test_reenvio_r2_endpoint_https_es_aceptado`, a real `https://`
+endpoint still builds unchanged (1 test). 4 collected, matching.
+
+### Gate, measured
+
+Collected on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1521 tests collected in 9.59s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1497 passed, 24 skipped in 523.08s (0:08:43)
+
+1497 + 24 = 1521, matching the collected count exactly. Reconciled against this slice's own base (`main`
+at `1681907c8f55e16c380c6147f52fac53520cffe3` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AS`'s merge,
+which that entry recorded as 1517 collected / 1493 passed + 24 skipped): 1521 - 1517 = 4 new collected,
+1497 - 1493 = 4 new passed, 24 - 24 = 0 new skipped -- matching the 4 new `def test_` collected tests
+above exactly, 0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-04-at` tip `ec4f37b8cb30b139c553158e591717e8eb1b88cf`,
+tree `8beb1b4b6b76460d162d3545cee40968ac99e416`, created from `main` at
+`1681907c8f55e16c380c6147f52fac53520cffe3` (confirmed: `git merge-base` against `main` equalled that same
+commit exactly, so the branch carried no other change before this slice's own commit). Merge commit
+`ead934b6be695378ee265f208ab9e353ecb3aaa8`, tree `8beb1b4b6b76460d162d3545cee40968ac99e416` -- the exact
+same tree sha as the branch tip, proving the merge introduced no further change; the gate above was run
+once, on the branch tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the diff touches no persisted file shape
+at all (`config.py`'s own `Config` dataclass gains no new field; `reenvio_r2_endpoint`'s type and default
+are unchanged). No cross-repo contract or DTO change -- `finanzas.py` and `cuenta.py` are both untouched
+(`git diff main --stat` against the branch lists only `README.md`, `src/duna_buzon/config.py` and
+`tests/test_config.py`); this validates a setting this connector already reads for its own `r2.py` client,
+never touching the wire to Finanzas or Cuenta. No customer-facing bytes in the cross-repo sense -- this
+repository has no product, no UI, and no customer or operator other than Carlos acting as this system's
+own administrator; the new `ConfigError` message is the same named-variable-error category every other
+one in this module already is. All three conditions clear, so this slice merges on green without waiting
+for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+Carlos, through the desk, 28 Nov ~00:35: keep every queue moving, let nothing get caught. This dispatch's
+own TAKE FIRST was barred and named no other item directly; this slice built its own census instead,
+found the mail-loss/silent-stop tier of the open-follow-up list genuinely empty for the first time, and
+picked the one operator-clarity/consistency item that needed no live account, no cross-repo change and
+no ruling -- closing a four-sweep-old gap (`-X`) and correcting one stale carry-forward line in the
+process.
+
+### Open follow-ups, ranked
+
+1. The Gmail-and-Zoho `carpetas` gap's own FULLER ask -- enumerate every Zoho folder (not only the ones a
+   pass's own rows happen to mention) and flag one that is neither read nor excluded yet holds mail newer
+   than the cursor: needs a folder-listing capability `zoho.py` has never had and this repository has
+   never confirmed exists in any particular shape -- a live Zoho mailbox or a docs-confirmed endpoint,
+   not guessed. The Gmail half of this same gap (no `carpetas`-style diagnostic at all) is also still
+   unchanged.
+2. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this slice has no access to.
+3. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, re-verified unchanged this slice): needs
+   its own documentation-confirmed answer about Zoho's own content shape, never guessed.
+4. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+5. A `Date` header whose object key carries no trusted timestamp to bound against at all (re-verified
+   this slice, confirmed rare -- needs a malformed key from this repository's OWN worker, not an
+   attacker-controlled input): a ruling, unchanged.
+6. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` / the nested
+   `message/rfc822` gap for Zoho (re-confirmed real: no `es_mensaje_anidado`/`obtener_adjunto_crudo` on
+   `ZohoMailClient`, and `attachmentinfo` carries no content-type field to detect the shape from without
+   guessing) / `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic) / the `duna-deploy-buzon status`
+   systemctl/file-drift line-prefix ambiguity named by `-AM` (cosmetic): all unchanged, need a live
+   account, a real forward, or are cosmetic.
+7. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
+   risk), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo): both unchanged.
+8. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
