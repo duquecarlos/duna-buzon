@@ -105,6 +105,7 @@ from pathlib import Path
 
 from duna_buzon import alerta as modulo_alerta
 from duna_buzon import auth, credencial_imap, cripto
+from duna_buzon import bloqueo as modulo_bloqueo
 from duna_buzon import cursor as modulo_cursor
 from duna_buzon import fuentes as modulo_fuentes
 from duna_buzon import historial as modulo_historial
@@ -1358,6 +1359,27 @@ def _fallo_inesperado_fuente(directorio: str, exc: Exception) -> tuple[str, str]
 
 
 def comando_sincronizar(config: Config) -> int:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA -- holds `bloqueo.py`'s own
+    pass-level lock for the ENTIRE pass below (`_comando_sincronizar_pasada`),
+    so a second invocation of this same command -- an operator running it by
+    hand while the timer-triggered one is still active, or two manual runs
+    at once -- never interleaves its own reads and writes of a source's
+    cursor/historial/estado with the first one's. Prints the same kind of
+    one-line, content-free `error:` this command already prints for "no
+    active sources" and returns 1, rather than raising, the moment another
+    live process already holds it; never blocks waiting for it to clear."""
+    try:
+        modulo_bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    except modulo_bloqueo.BloqueoActivoError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    try:
+        return _comando_sincronizar_pasada(config)
+    finally:
+        modulo_bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
+
+
+def _comando_sincronizar_pasada(config: Config) -> int:
     _migrar_si_necesario(config)
     _reparar_permisos_si_necesario(config)
     tokens_cuenta = _pull_fuentes_cuenta(config)

@@ -1215,7 +1215,7 @@ on disk.
 
 | Surface censused | Found |
 |---|---|
-| Two passes overlapping | `duna-buzon.service` is `Type=oneshot`, started only by its own timer -- systemd does not start a second instance of a unit still active, so the timer itself cannot produce two concurrent passes of the same source (already named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census). No mismatch. |
+| Two passes overlapping | `duna-buzon.service` is `Type=oneshot`, started only by its own timer -- systemd does not start a second instance of a unit still active, so the TIMER itself cannot produce two concurrent passes of the same source (already named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census). That guarantee is about the unit, never about this program: an operator running `python -m duna_buzon sincronizar` directly on the host, bypassing `systemctl`, while the timer-triggered instance is still active, is a second process systemd knows nothing about. **No lock existed anywhere in this codebase for that case -- found and fixed by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`, see that section below.** |
 | A pass longer than `TimeoutStartSec` | Built by `BUZON-PASE-LARGO-RECUPERACION-1`, see that section below. |
 | A full disk / an unwritable state directory -- does it fail loudly, or corrupt a state file? | `cursor.json`/`cursor_proveedor.json`/`historial.jsonl`/`ultimo_exito.json`/`total_diario.json`/`fuente.json` already write via a temp file plus `os.replace`, so a write that cannot complete leaves the PREVIOUS file in place. But `cache.bin`/`credencial.bin` (`auth.py`/`credencial_imap.py`), `alerta.json`/`visto.json`/`primera_pasada.json`/`carpetas_actual.json`/`carpetas_base.json` (`alerta.py`), and `estado.json` (`cli.py`) -- every one of them written through `cripto.escribir_archivo_sensible` -- were the one remaining truncate-in-place writer: `O_TRUNC`, write, done. A kill mid-write there left the file truncated. **Found and fixed below.** |
 | Clock skew | `_ahora()` (`cli.py`) is the one clock every pass reads, for `total_diario.json`'s own UTC calendar date and the auth/silence alert thresholds -- a skewed host clock could misfile a day's totals or misjudge a threshold, but nothing on this host corrects a clock from software; outside what a code change here can fix. |
@@ -1771,6 +1771,95 @@ other MSAL error shape (`temporarily_unavailable`, Microsoft's own AADSTS90033) 
 `RenovacionTransitoriaError`; `tests/test_cli.py::test_renovacion_transitoria_de_microsoft_no_marca_la_
 alerta_de_auth` proves the fix end to end through `comando_sincronizar` -- the pass still fails (exit 1,
 an unexpected stop is not alerted elsewhere) but `alerta.json` is never written.
+
+### Overlapping runs of `sincronizar` had no lock at all (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA, 2026-12-04)
+
+Named by this dispatch's own fresh lens: the systemd timer firing while a long pass is still running, an
+operator running a manual pass while a timer pass is active, and a deploy restart mid-pass. Censused
+against the code, not guessed:
+
+- **Two timer-triggered starts of the same unit** -- already safe, confirmed unchanged:
+  `duna-buzon.service` is `Type=oneshot`; systemd does not start a second instance of a unit still active
+  (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census, re-confirmed by this slice).
+- **A deploy restart mid-pass** -- `systemctl restart` stops the running instance before starting a new
+  one, so this can never produce TWO live processes either; and every write this connector makes
+  (`cripto.escribir_archivo_sensible`, `cursor.guardar_cursor`/`guardar_cursor_atomico`,
+  `historial.agregar_pasada`) is already temp-file-then-`os.replace`, so a kill mid-write during the stop
+  leaves the previous, still-valid file in place -- never a half-written one.
+- **The real gap: nothing in this codebase ever serialised two overlapping PROCESSES of
+  `sincronizar`.** The systemd guarantee above is about the UNIT, never about this program: `duna-buzon`
+  (`deploy/host/duna-deploy-buzon`) exposes no subcommand that runs a pass by hand at all today, but
+  nothing stops the `duna` account from invoking
+  `/srv/duna/repos/duna-buzon/.venv/bin/python -m duna_buzon sincronizar` directly, bypassing
+  `systemctl` entirely, while the timer-triggered instance is still active -- or from running it twice in
+  a row by hand. Two such processes each load the SAME on-disk `cursor.json`/`historial.jsonl`/
+  `estado.json`/`alerta.json`/`total_diario.json`/`ultimo_exito.json` at their own start and each do their
+  own independent read-modify-write of them at their own end: whichever process finishes LAST overwrites
+  the OTHER's own write outright -- a silent lost update (a dropped historial entry, a cursor advance
+  undone), never merely a slower pass. Finanzas' own idempotency on `id_externo` already absorbs either
+  process re-POSTing the SAME message (`200 duplicated`, never a second stored entry -- unchanged,
+  untouched by this slice), but it protects the WIRE, never a FILE two processes both read then write
+  independently of each other.
+
+**What changed.** A new module, `bloqueo.py`: `adquirir_bloqueo_pasada`/`liberar_bloqueo_pasada` (and a
+`bloqueo_pasada` context-manager form) around a single lock file, `sincronizar.lock`, directly under
+`$BUZON_DATOS` -- ONE lock for the whole pass, covering every source kind at once (local or cuenta,
+imap/microsoft/gmail/zoho/reenvio alike), since `comando_sincronizar` is the one command that loops over
+all of them. Created with `O_EXCL` (atomic: no window for a second caller to also believe it won),
+holding this process's own pid in plain text -- never a path, a source id, or anything else invariant 2
+would forbid. `comando_sincronizar` now acquires it as the very first thing it does and releases it in a
+`finally` wrapping the entire pass (the renamed `_comando_sincronizar_pasada`); finding it already held by
+a genuinely live process, it prints the same kind of one-line, content-free `error:` this command already
+prints for "no active sources" (naming only the holder's pid) and returns 1 -- never blocks, never
+crashes, never races.
+
+**The stale-lock risk, closed the same slice.** A lock is a PID file, not a dead marker: the spec's own
+"a stale lock that blocks every future pass" risk is real the moment a holder is killed without releasing
+(the OOM killer, systemd's own `TimeoutStartSec`, a host crash) -- `adquirir_bloqueo_pasada` reads the
+existing lock's pid and checks whether a process by that id is still actually running
+(`_proceso_vivo`, dispatched per-platform: `os.kill(pid, 0)` on POSIX, `OpenProcess` on Windows for this
+dev box's own test run). Not live -- or the file's own content is not even a pid, the same corruption
+class this README's own census above already names for every other state file -- and the lock is
+reclaimed: removed and recreated under the same `O_EXCL` guarantee, never left blocking every future pass
+forever. `liberar_bloqueo_pasada` only ever removes a lock that still names the CALLING process's own pid,
+closing the one reclaim race this module's own docstring names: a slow former holder, wrongly reclaimed
+as dead, must never release a live successor's lock out from under it the moment it finally returns.
+
+No wire or schema change, no new outward-facing channel: the lock is a local file, never sent anywhere;
+`comando_sincronizar`'s own public behaviour (every exit code it already returned) is unchanged except for
+the one new case this slice adds.
+
+Proven by 14 new tests in `tests/test_bloqueo.py` (acquire/release, a live holder blocking a second
+acquire, a dead or corrupt holder being reclaimed, the reclaim-race case, and the real per-platform
+`_proceso_vivo` check against this test process's own pid and an impossible one) and 3 new tests in
+`tests/test_cli.py`: `comando_sincronizar` refused by a live lock never touches any source at all; the
+lock is released once a pass finishes, so a second, sequential pass is never blocked by it; and a stale
+lock (a dead pid) is reclaimed, letting the pass run exactly as if no lock had ever existed.
+
+### Open follow-ups, ranked
+
+1. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` -- `rebobinar-cursor --aplicar` writes `cursor.json`/
+   `cursor_proveedor.json` directly, outside `comando_sincronizar`'s own new lock entirely: an operator
+   rewinding a source's cursor by hand while a `sincronizar` pass for that SAME source is mid-flight could
+   still race it (whichever write lands last wins, exactly the class of bug this slice closes for
+   `sincronizar` itself). Not built: `rebobinar-cursor` is deliberately rare and explicit (dry-run by
+   default, a named operator remedy for "a bad pass"), and widening the SAME lock to cover it was judged
+   outside this slice's own one-defect budget -- a straightforward follow-up, not a ruling.
+2. `duna-deploy-buzon` (the host entry script) exposes no subcommand to run a `sincronizar` pass by hand
+   at all today -- this slice's own real-world trigger for the gap it fixes (an operator bypassing
+   `systemctl` with a bare `python -m duna_buzon sincronizar`) stays a THEORETICAL path for an operator
+   who already has a shell on the host, never a documented one. Outside `touches:` for this slice
+   (`deploy/host/` is listed, but adding a new operator-facing subcommand is a larger, separate change);
+   named here so whoever next touches that script knows the lock this fix added already covers it for
+   free, the moment such a subcommand exists.
+3. `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by `BUZON-SIGUIENTE-
+   SEGUIMIENTO-2026-12-04-B`, unchanged): still open, hygiene/widening rather than correctness.
+4. `BUZON-TIMER-TIMEOUTSTARTSEC-1` (named by `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`): closed by
+   `BUZON-PASE-LARGO-RECUPERACION-1`, confirmed unchanged by this slice (see `TimeoutStartSec=14400` in
+   `deploy/systemd/duna-buzon.service`).
+5. Every cross-repo follow-up this dispatch's own spec already excludes (`BUZON-REENVIO-WORKER-TEST-
+   VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1`, `BUZON-REENVIO-REMITENTE-VERIFICAR-1`, the cuenta-ui half
+   of any Cuenta-facing alert): unchanged, not attempted.
 
 ## Gate
 

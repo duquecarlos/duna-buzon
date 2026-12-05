@@ -13968,3 +13968,167 @@ Duna owning Gmail's and Zoho's OAuth entirely), and the fifth uncovered a real, 
 healthy Microsoft account to be told to reconnect over nothing worse than Microsoft's own token endpoint
 having a bad moment -- fixed here and proven with three new tests, one of them end to end through
 `comando_sincronizar` against the exact alert this slice set out to stop.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA -- overlapping runs of `sincronizar` had no lock at all (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving. We have a lot of work to do in each product, each rep. So don't let anyone to get
+caught, and put work in every queue" (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named a
+FRESH lens, not a take-first item from an earlier census: OVERLAPPING RUNS -- the systemd timer firing
+while a long pass is still running, an operator running a manual pass or `reenviar` concurrently, a
+deploy restart mid-pass -- asking specifically whether a lock exists, whether it covers every source kind
+and every command that writes the cursor, cache or state, and whether two runs can forward the same
+message, interleave cursor writes, or leave a stale lock blocking every future pass.
+
+### Census -- every named path, measured against the code
+
+| Path | Measured |
+|---|---|
+| The systemd timer firing twice (two SCHEDULED runs of the unit) | Already safe, unchanged: `duna-buzon.service` is `Type=oneshot`, started only by `duna-buzon.timer`; systemd does not start a second instance of a unit still active (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-B`'s own census, re-confirmed by reading `deploy/systemd/duna-buzon.timer` unchanged this slice). |
+| A deploy restart mid-pass | `systemctl restart` stops the running instance before starting the new one -- never two live processes either. Every write this connector makes is already temp-file-then-`os.replace` (`cripto.escribir_archivo_sensible`, `cursor.guardar_cursor`, `historial.agregar_pasada`), so a kill mid-write during the stop leaves the previous, still-valid file in place. |
+| `reenviar` run manually alongside a timer pass | No such CLI subcommand exists at all (confirmed: `__main__.py`'s own `_COMANDOS` tuple, and `deploy/host/duna-deploy-buzon`'s own subcommand dispatch, neither names one) -- `reenvio`-provider sources are processed INSIDE the same `comando_sincronizar` loop as every other source kind, never a separate command. The spec's own phrasing is read as "a manual pass, including its `reenvio` sources" rather than a command that does not exist. |
+| An operator running `python -m duna_buzon sincronizar` by hand while the timer-triggered instance is active | **The real gap.** `duna-deploy-buzon` exposes no subcommand to run a pass by hand at all today, but nothing in this program itself stops the `duna` account from invoking the module directly, bypassing `systemctl` entirely -- a second, independent process systemd's own "no second instance of this unit" guarantee says nothing about. Confirmed by reading every writer `comando_sincronizar`'s own loop reaches (`cursor.py`, `historial.py`, `alerta.py`, `cli.py`'s own `estado.json`/`cuenta_estado.json`/`total_diario.json` writers): every one of them is an independent, atomic, single-file read-then-write, with NOTHING serialising two overlapping CALLERS of them against each other. No lock of any kind existed anywhere in this codebase before this slice (confirmed: no `flock`, `fcntl`, `filelock`, `.lock`, or pidfile pattern anywhere under `src/duna_buzon/`). |
+| Two runs forwarding the same message | Never a lost message either way: Finanzas' own idempotency on `id_externo` (`finanzas.FinanzasClient.enviar_entrada`, `200 duplicated` vs `201`) already absorbs either process re-POSTing the SAME message -- unchanged, untouched by this slice, the same protection every earlier overlap census here has already relied on. |
+| Two runs interleaving cursor/historial/estado writes | **The real defect.** Two processes each load the SAME on-disk `cursor.json`/`historial.jsonl`/`estado.json`/`alerta.json`/`total_diario.json`/`ultimo_exito.json` at their OWN start and do their OWN independent read-modify-write of each at their OWN end -- whichever process finishes LAST overwrites the OTHER's write outright. For `historial.jsonl` (`historial.agregar_pasada`: read the bounded list, append, write back) this is a classic lost update -- one of the two passes' own entries silently vanishes from the trend table. For `cursor.json`, the later-finishing process can overwrite a FURTHER-ADVANCED cursor with an EARLIER one if it happened to start first and finish last, costing a wasted re-scan (absorbed by the id_externo idempotency above, never a duplicate financial entry) but never a lost message. Finanzas' own dedup protects the WIRE; it never protected a FILE two processes both touch independently. |
+| A stale lock blocking every future pass forever | The risk this slice's own fix had to close by construction, not merely avoid: a naive PID-file lock that never checks whether its holder is still alive would turn one killed-and-never-released process (the OOM killer, systemd's own `TimeoutStartSec=14400`, a host crash) into a permanent block on every later pass. Addressed directly in `bloqueo.py`'s own design below, not left as a residual risk. |
+
+### What changed
+
+A new module, `src/duna_buzon/bloqueo.py`: `adquirir_bloqueo_pasada(directorio_datos)` /
+`liberar_bloqueo_pasada(directorio_datos)` (plus a `bloqueo_pasada` context-manager form, unused by
+`cli.py` itself but kept as the module's own public, testable shape) around one lock file,
+`sincronizar.lock`, directly under `$BUZON_DATOS` -- ONE lock for the WHOLE pass, covering every source
+kind at once (local or cuenta, imap/microsoft/gmail/zoho/reenvio alike), since `comando_sincronizar` is
+the one command that loops over all of them. `_crear_archivo_bloqueo` creates it with
+`os.open(..., os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)` -- atomic by construction, no window for a
+second caller to also believe it won -- holding this process's own pid in plain ASCII text, never a path,
+a source id, or anything else invariant 2 forbids.
+
+`adquirir_bloqueo_pasada`: on `FileExistsError`, reads the existing lock's pid (`_leer_pid`, `None` on
+anything unreadable or non-numeric -- the same "could not measure, never silently fine" rule
+`cripto.info_permisos_fuente` already follows) and checks liveness with `_proceso_vivo`, dispatched by
+`sys.platform`: `os.kill(pid, 0)` on POSIX (`ProcessLookupError` -> dead, `PermissionError` -> live,
+owned by someone else, any other `OSError` -> dead), `OpenProcess`/`CloseHandle` via `ctypes` on Windows
+(this dev box's own real test platform). Still live: raises `BloqueoActivoError(pid)`. Not live, or the
+content was never a pid at all: the stale file is removed and recreated under the SAME `O_EXCL`
+guarantee; losing that recreate too (a third process won it first) still raises `BloqueoActivoError`
+rather than ever silently proceeding. `liberar_bloqueo_pasada` removes the file ONLY when it still names
+the CALLING process's own pid -- the one guard that stops a slow former holder, wrongly reclaimed as
+dead while it was actually still finishing, from releasing a live successor's lock out from under it the
+moment it finally returns.
+
+`cli.py`: `comando_sincronizar` is now a thin wrapper -- acquires the lock first, delegates the entire
+previous function body (renamed `_comando_sincronizar_pasada`, byte-for-byte unchanged) in a `try`, and
+releases the lock in a `finally`. `BloqueoActivoError` is caught at the ONE call site and printed as
+`error: another sincronizar pass is already running (pid=<n>)` to stderr, returning 1 -- the exact same
+one-line, content-free `error:` shape this command already used for "no active sources", never a
+traceback, never a block, never a race. No other command (`entrar`, `estado`, `rebobinar-cursor`, ...)
+was touched.
+
+No wire or schema change: the lock is a local file, never sent anywhere. No cross-repo contract change:
+`finanzas.py`, `cuenta.py` and `graph.py`'s own request/response shapes are byte-for-byte untouched.
+`comando_sincronizar`'s own existing exit codes for every prior case are unchanged; the only new
+observable behaviour is the one new case this slice adds.
+
+### Tests
+
+14 new tests in `tests/test_bloqueo.py`: acquire writes the own pid; a second acquire from the SAME
+(genuinely live) process raises with that pid in the message; release then re-acquire succeeds; release
+with no lock present never raises; release never touches a lock that already names a DIFFERENT pid (the
+reclaim-race guard); a lock naming a live pid (monkeypatched) blocks acquire and is left untouched; a
+lock naming a dead pid (monkeypatched) or non-numeric content is reclaimed; a third process winning the
+recreate race still raises `BloqueoActivoError` naming ITS pid; `_proceso_vivo` against this test
+process's own real pid (`True`) and an impossibly large one (`False`) and `0`/`-1` (`False`), run for
+real against this platform, never mocked; two POSIX-only tests (skipped on Windows, same
+`skipif(os.name != "posix")` convention `tests/conftest.py`'s own `no_es_windows` fixture already
+established) pinning `PermissionError` to live and a generic `OSError` to dead.
+
+3 new tests in `tests/test_cli.py`: `test_sincronizar_con_otro_pase_vivo_ya_corriendo_no_lo_ejecuta`
+holds the REAL lock from the test process itself (genuinely alive, never monkeypatched) and proves
+`comando_sincronizar` returns 1, prints the pid, and never writes `estado.json` for the one configured
+source -- the pass is refused before touching anything;
+`test_sincronizar_libera_el_bloqueo_al_terminar_asi_el_siguiente_pase_corre` proves the lock file is gone
+after a clean pass and a second, sequential call is never blocked by it;
+`test_sincronizar_reclama_un_bloqueo_cuyo_dueno_ya_no_existe` plants a lock naming a dead pid
+(monkeypatched `_proceso_vivo`) and proves the pass still runs to completion exactly as if no lock had
+ever existed.
+
+### Gate, measured
+
+Collected once on this slice's own final tree, before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1375 tests collected in 4.93s
+
+Run once, on this same final tree:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1351 passed, 24 skipped in 303.80s (0:05:03)
+
+Reconciled against this slice's own base (`main` at `c78e517ab9893fe2c71e0b5561c6d63b2cfc193e` =
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z`'s own entry, measured 1358 collected / 1336 passed / 22
+skipped): 1375 - 1358 = 17 new collected, 1351 - 1336 = 15 new passed, 24 - 22 = 2 new skipped -- matching
+the 17 new tests exactly (14 in `test_bloqueo.py`, of which 2 are POSIX-only and skip on this Windows dev
+box, + 3 in `test_cli.py`, all passing), 0 new failures, nothing pre-existing broke. No shell redirection
+or background polling: both commands ran in the foreground and their results were read directly from the
+tool's own captured output.
+
+### Tree identity
+
+Slice commits on `feat/buzon-siguiente-seguimiento-2026-12-04-aa`, branched from `main` at
+`c78e517ab9893fe2c71e0b5561c6d63b2cfc193e` with no other change (confirmed:
+`git merge-base feat/buzon-siguiente-seguimiento-2026-12-04-aa main` equalled `main`'s own HEAD exactly
+before the merge). Merged `--no-ff` into `main`; see this entry's own commit for the merge and slice
+SHAs, pasted from `git log`/`git rev-parse` output, never typed.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the one new on-disk file
+(`sincronizar.lock`) is transient, process-local coordination state, created and removed within a single
+pass, never read back as data by anything other than this same lock. No cross-repo contract or DTO
+change -- `finanzas.py`, `cuenta.py` and `graph.py`'s own request/response shapes are completely
+untouched; this slice adds a purely local, in-process coordination primitive. No customer-facing bytes --
+this repository has no product or UI; Carlos is this system's own administrator reading `estado`/journal
+output by hand, the same precedent every earlier slice here has used, and the one new line this slice
+ever prints (`error: another sincronizar pass is already running (pid=<n>)`) follows the exact same
+content-free shape every other line in this file already does. All three conditions clear, so this slice
+merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` -- `rebobinar-cursor --aplicar` writes `cursor.json`/
+   `cursor_proveedor.json` directly, outside this slice's own new lock entirely: an operator rewinding a
+   source's cursor by hand while a `sincronizar` pass for that SAME source is mid-flight could still race
+   it. Not built: `rebobinar-cursor` is deliberately rare, explicit and dry-run-by-default; widening the
+   same lock to cover it was judged outside this slice's own one-defect budget.
+2. `duna-deploy-buzon` exposes no subcommand to run a `sincronizar` pass by hand at all today -- this
+   slice's own real-world trigger (an operator bypassing `systemctl` with a bare
+   `python -m duna_buzon sincronizar`) stays a theoretical path for an operator who already has a shell
+   on the host, never a documented one. Outside this slice's own `touches:` scope to add such a
+   subcommand; named here so whoever adds one next knows the lock already covers it for free.
+3. `test_sincronizar_con_otro_pase_vivo_ya_corriendo_no_lo_ejecuta`'s own "another live process" is, by
+   construction, this SAME test process -- the closest a single-process test suite can get to a second,
+   independent OS process without actually spawning a child (`subprocess`), which this dispatch's own
+   grant list does not carry and which would add real wall-clock cost for a scenario the unit-level
+   `test_bloqueo.py` suite already covers with a genuinely distinct, monkeypatched pid. Judged sufficient
+   together; a true two-process integration test is a possible, low-value follow-up, not attempted.
+4. `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1`, `BUZON-TIMER-TIMEOUTSTARTSEC-1`
+   (named by `-B`; the last already closed by `BUZON-PASE-LARGO-RECUPERACION-1`, re-confirmed unchanged
+   this slice): carried forward, unchanged.
+5. Every follow-up `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-Z`'s own ledger entry ranked (1-18 above, this
+   file): unchanged by this slice -- none of them touch `bloqueo.py`, `cli.py`'s own `comando_sincronizar`
+   wrapper, or any file this slice's own `git diff` reaches.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec pointed at a fresh lens neither `-B`'s nor any later census had asked directly:
+whether a LOCK exists for an overlapping run, rather than only whether the systemd TIMER can produce one.
+Reading the code found that no lock of any kind existed anywhere in this connector, that the systemd
+guarantee everyone had relied on covers only the unit, never the program, and that two overlapping
+processes would silently lose each other's own historial/cursor writes with no record of either loss
+anywhere. Built a minimal, stale-safe PID-file lock around the one command that needed it, proven with 17
+new tests, 2 of them platform-conditional by design rather than by oversight.
