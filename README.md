@@ -2122,6 +2122,84 @@ bytes (Carlos is this system's own administrator running this CLI by hand).
    `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
 
+### A message a provider isolates is retried and re-skipped forever, now with an alert (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG, 2026-12-04)
+
+Closes the follow-up the section above named first (item 1's own `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`'s
+"message retried forever", re-verified open by this slice's own census and named identically, across many
+rounds back to `-W`, in every section since). `omitidos_por_error_proveedor` (`BUZON-IMAP-MENSAJE-AISLADO-1`
+/ `BUZON-GMAIL-MENSAJE-AISLADO-1`) was already printed in `estado`'s own line and folded into
+`historial.jsonl`'s `omitidos` total, but nothing ever escalated it: the SAME message a provider could not
+make sense of (a malformed FETCH, an unparseable row) is retried, and re-skipped, on every later pass
+forever, since the cursor can never advance past one that keeps failing -- yet this stayed invisible to
+`alertas --json` (what Main's own hub check reads) and the Cuenta heartbeat alike, however many passes that
+ran for.
+
+`alerta.py` gets one new marker, `aislados.json` (`cargar_aislados_consecutivos`/`marcar_aislados_
+consecutivos`): the number of CONSECUTIVE passes, ending with the most recent one, where this source's own
+`omitidos_por_error_proveedor` was nonzero. `cli.py`'s `_ejecutar_una_fuente` writes it every pass --
+one more than before when this pass isolated anything, back to `0` (which deletes the marker, same as
+`marcar_auth_fallando`'s own clear) the moment a pass has nothing isolated at all: a success clears the
+count. `UMBRAL_AISLADOS_CONSECUTIVOS` (3, a named constant: one pass is plausibly a one-off blip, three in a
+row is long past that) drives a new `_entrada_mensaje_aislado`, wired in at the same priority
+`_entrada_rechazo_permanente` already has -- checked after auth, before silence, since a source stuck
+retrying one isolated message is not "silent" either (every OTHER message still flows, so `ultimo_visto_en`
+keeps moving). It reaches a new `estado` ALERTA line, a new `"tipo": "mensaje_aislado"` entry in `alertas
+--json`, and -- reusing the SAME already-agreed `alerta="error"` value `rechazo_permanente` already sends,
+never a new wire member -- the Cuenta heartbeat too. The message itself keeps being retried exactly as
+before this slice; this only makes the fact that it is stuck visible to a person, as the follow-up asked.
+
+Scope measured against the build instructions' own three guardrails: this needed no database (the count
+lives in the same per-source JSON-marker shape `alerta.py` already uses for every other alert, never a
+table), no cross-repo wire change (the Cuenta heartbeat gains a new REASON to send its own already-agreed
+`alerta="error"` value, never a new member), and no new outward channel (`alertas --json` and the Cuenta
+heartbeat both already exist and already carry this exact wire value for a different reason). Tracking is
+per SOURCE, not per literal message identity: no provider today exposes which specific UID or row was
+isolated (only a count), and adding that would be a second, separate change (a new field each of four
+providers would have to populate) outside this slice's own one-defect budget -- in the common case this
+repository's own invariant already describes (the cursor frozen on exactly one stuck message per source),
+a per-source streak and a per-message streak are the same number.
+
+Proven by 5 new tests in `tests/test_alerta.py` (the marker's own load/clear/overwrite shape, matching
+`marcar_auth_fallando`'s own test shape) and 15 new tests in `tests/test_cli.py`: below the threshold
+neither `estado` nor `alertas --json` shows anything; at the threshold both do, with the auth and rechazo-
+permanente alerts still taking priority over it exactly like they already do over silence; the Cuenta
+heartbeat sends `alerta="error"` for it, unless auth is already failing; and one end-to-end test drives
+`comando_sincronizar` through `UMBRAL_AISLADOS_CONSECUTIVOS - 1` isolating passes (no alert), a further
+isolating pass that reaches the threshold (exactly one alert, `pasadas_consecutivas` equal to the
+threshold), then a pass with nothing isolated (the count, and the alert, both clear).
+
+No schema or migration change (one more JSON marker file, the same shape every other `alerta.py` marker
+already is). No cross-repo contract or DTO change (the Cuenta heartbeat sends an already-agreed wire value
+for a new reason, nothing new on the wire itself). No customer-facing bytes (Carlos is this system's own
+administrator running this CLI by hand, the same precedent every earlier slice here has used).
+
+#### Open follow-ups, ranked
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+2. Per-message (rather than per-source) isolation tracking: today's fix counts consecutive PASSES where a
+   source isolated at least one message, not a specific message's own identity, because no provider exposes
+   which UID or row was isolated -- only a count. Two SEPARATE messages isolated in alternating passes (one
+   clears, the other appears) would read as one continuous streak rather than two separate one-off events.
+   Would need a new field on each of the four providers' own listing calls -- a second, separate change, not
+   builtable inside this slice's own one-defect budget.
+3. Every other follow-up the section above carried forward (its own item 3, unaffected by this slice's own
+   diff -- none of it touches `alerta.py`'s new marker or `cli.py`'s new alert path): `duna-deploy-buzon`'s
+   missing manual-pass subcommand, the hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin`
+   (`-AA`, not a corruption risk), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling),
+   `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), `total_diario.json`'s UTC-midnight label (`-U`, a
+   ruling), a far-past `Date` header trusted without bound (`-U`), a source stuck on the same transient
+   Finanzas failure with no dedicated alert (`-R`, `alerta.py`'s OTHER markers untouched by this slice),
+   `gmail.py`'s listing order unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`), `zoho.py` never setting
+   `es_html` (`-S`), the Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`),
+   `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1`,
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho,
+   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser` (`-T`),
+   `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only).
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
 ## Gate
 
 ```

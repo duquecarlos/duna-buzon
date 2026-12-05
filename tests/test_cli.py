@@ -4662,6 +4662,194 @@ def test_rechazo_permanente_persistido_en_el_historial_tras_una_pasada_real(
 
 
 # ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- a message a provider
+# isolates is retried, and re-skipped, forever with no escalation; this
+# counts consecutive passes with at least one isolated message and alerts
+# past `UMBRAL_AISLADOS_CONSECUTIVOS`.
+# ---------------------------------------------------------------------------
+
+
+def test_estado_mensaje_aislado_por_debajo_del_umbral_no_alerta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS - 1)
+
+    assert cli.comando_estado(config) == 0
+    assert "ALERTA mensaje aislado" not in capsys.readouterr().out
+
+
+def test_estado_mensaje_aislado_en_el_umbral_alerta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert (
+        f"fuente=hotmail-carlos ALERTA mensaje aislado durante "
+        f"{cli.UMBRAL_AISLADOS_CONSECUTIVOS} pasadas seguidas" in salida
+    )
+
+
+def test_estado_mensaje_aislado_tiene_prioridad_sobre_silencio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    desde = datetime.datetime(2026, 11, 19, 8, 0, tzinfo=datetime.UTC)
+    modulo_alerta.marcar_ultimo_visto(str(directorio), desde)
+    monkeypatch.setattr(cli, "_ahora", lambda: desde + datetime.timedelta(hours=30))
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA mensaje aislado" in salida
+    assert "ALERTA silencio" not in salida
+
+
+def test_estado_auth_tiene_prioridad_sobre_mensaje_aislado(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 11, 19, 8, tzinfo=datetime.UTC))
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA credencial caida" in salida
+    assert "ALERTA mensaje aislado" not in salida
+
+
+def test_estado_rechazo_permanente_tiene_prioridad_sobre_mensaje_aislado(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    _agregar_pasada_historial(
+        directorio,
+        finalizado_en="2026-12-04T09:00:00Z",
+        vistos=1,
+        errors="finanzas enviar http=403",
+        leyo_buzon=True,
+        rechazo_permanente=True,
+    )
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+
+    assert cli.comando_estado(config) == 0
+    salida = capsys.readouterr().out
+    assert "ALERTA rechazo permanente" in salida
+    assert "ALERTA mensaje aislado" not in salida
+
+
+def test_alertas_json_lista_mensaje_aislado(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert len(salida) == 1
+    assert salida[0]["fuente"] == "hotmail-carlos"
+    assert salida[0]["tipo"] == "mensaje_aislado"
+    assert salida[0]["pasadas_consecutivas"] == cli.UMBRAL_AISLADOS_CONSECUTIVOS
+
+
+def test_alertas_json_por_debajo_del_umbral_no_lista_nada(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS - 1)
+
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_estado_wire_para_mensaje_aislado_manda_alerta_error(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+    _agregar_pasada_historial(directorio, finalizado_en="2026-12-04T09:00:00Z", vistos=5, leyo_buzon=True)
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "error"
+
+
+def test_estado_wire_para_mensaje_aislado_no_pisa_la_alerta_de_auth(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    directorio = _escribir_fuente(tmp_path)
+    fuente = cargar_fuente(str(tmp_path), "hotmail-carlos")
+    modulo_alerta.marcar_aislados_consecutivos(str(directorio), cli.UMBRAL_AISLADOS_CONSECUTIVOS)
+    modulo_alerta.marcar_auth_fallando(str(directorio), datetime.datetime(2026, 12, 4, tzinfo=datetime.UTC))
+
+    wire = cli._estado_wire_para(config, fuente)
+
+    assert wire is not None
+    assert wire.alerta == "reingreso_requerido"
+
+
+def test_sincronizar_cuenta_consecutivas_y_una_pasada_limpia_las_reinicia(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end through `comando_sincronizar`: below the threshold no
+    alert fires, at the threshold exactly one fires, and a later pass with
+    nothing isolated clears the count back to zero -- a success clears the
+    count."""
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+
+    class _ProveedorConOmitidos:
+        def __init__(self, omitidos: int) -> None:
+            self.omitidos_por_error_proveedor = omitidos
+
+        def cerrar(self) -> None:
+            pass
+
+    estado_omitidos = {"valor": 1}
+    monkeypatch.setattr(
+        cli,
+        "construir_proveedor",
+        lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorConOmitidos(estado_omitidos["valor"]),
+    )
+    monkeypatch.setattr(
+        cli,
+        "ejecutar_pasada",
+        lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1)),
+    )
+
+    umbral = cli.UMBRAL_AISLADOS_CONSECUTIVOS
+    for _ in range(umbral - 1):
+        assert cli.comando_sincronizar(config) == 0
+        capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    assert cli.comando_sincronizar(config) == 0
+    capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    salida = json.loads(capsys.readouterr().out)
+    assert [entrada["tipo"] for entrada in salida] == ["mensaje_aislado"]
+    assert salida[0]["pasadas_consecutivas"] == umbral
+
+    estado_omitidos["valor"] = 0
+    assert cli.comando_sincronizar(config) == 0
+    capsys.readouterr()
+    assert cli.comando_alertas(config) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+# ---------------------------------------------------------------------------
 # The Cuenta heartbeat gets the same visibility (BUZON-SIGUIENTE-
 # SEGUIMIENTO-2026-12-04-A)
 # ---------------------------------------------------------------------------
