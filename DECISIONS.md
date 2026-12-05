@@ -14132,3 +14132,150 @@ guarantee everyone had relied on covers only the unit, never the program, and th
 processes would silently lose each other's own historial/cursor writes with no record of either loss
 anywhere. Built a minimal, stale-safe PID-file lock around the one command that needed it, proven with 17
 new tests, 2 of them platform-conditional by design rather than by oversight.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AB -- a message moved, archived or deleted mid-pass stopped the whole source (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving. We have a lot of work to do in each product, each rep. So don't let anyone to get
+caught, and put work in every queue" (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named a
+FRESH lens, not a take-first item from an earlier census: THE USER MOVES MAIL -- the account's own owner
+reads, moves, archives, deletes or relabels a message in the SAME mailbox a scheduled pass is reading
+right now, asking specifically, per source kind: is a moved, already-read or relabelled message still
+forwarded exactly once; does a renamed or deleted watched folder stop the source loudly rather than
+silently; and does the checkpoint survive a message vanishing between list and fetch.
+
+### Census -- every named question, measured against the code, per source kind
+
+| Question | Measured |
+|---|---|
+| Is an already-read or relabelled message still forwarded exactly once? | Already safe, unchanged: `cliente_imap.py` opens every folder with `EXAMINE` (never `SELECT`) and fetches every part with `BODY.PEEK[...]` (never `BODY[...]`), so nothing this connector reads is ever marked `\Seen`; `listar_mensajes` never filters on read status at all (`UID SEARCH SINCE`/`UID <n>:*`, never `UNSEEN`). `graph.py`/`gmail.py`/`zoho.py` each read every message their own listing call returns, with no read-status filter either. |
+| Is a message moved from one watched IMAP folder to another still forwarded exactly once? | Already safe: `BUZON-IMAP-FECHA-DROP-VISIBLE-1` already made the destination folder's own per-UID watermark pick it up as a genuinely new UID there, regardless of its own `INTERNALDATE`; the source folder's watermark, if it already passed that message, is untouched. Finanzas' own `id_externo` idempotency absorbs a message seen twice this way, same as every earlier overlap census in this file has relied on. |
+| Does a renamed or deleted watched `carpetas` folder stop the source loudly rather than silently? | **A real, named-but-not-built gap.** `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W` only checks this ONCE, at `entrar` time (`cli.py`'s `_verificar_carpetas_tras_entrar`). `cliente_imap.py`'s own `_carpetas_a_examinar` silently narrows to fewer folders on every LATER pass with no signal at all, and the whole-source silence alert (`BUZON-ALERTA-SILENCIO-1`) never engages as long as ANY other folder of the same source keeps seeing mail (`vistos > 0` resets the silence timer every pass). Ranked as an open follow-up below, not built this round -- the fix needs a second, separate change (the existing check run once per `sincronizar` pass too, plus a loud per-pass signal), outside this slice's own one-defect budget. |
+| Does the checkpoint survive a message vanishing between list and fetch? | **The real defect, fixed by this slice.** `sincronizar.ejecutar_pasada` calls `listar_adjuntos_metadata`/`obtener_mensaje_completo` for a message strictly AFTER `listar_mensajes` already yielded it -- a real window, especially on a long recovery pass, in which the account's own owner can act on that exact message. Confirmed over BOTH providers that reach Carlos's real mail: `graph.py`'s later per-id `GET /me/messages/{id}` (and its `/attachments` sibling) answers Microsoft's documented `404` for a message no longer there; `cliente_imap.py`'s later `UID FETCH` answers `OK` with no data at all for that UID (confirmed against this provider's own in-process fake IMAP server, whose existing `_fetch`'s own "UID not in this folder's dict" branch, built for the fake itself, was reached by no test before this slice). BOTH raised their provider's EXISTING transient type (`GraphErrorTransitorio`/`ClienteImapErrorTransitorio`) for this -- confirmed by reading `_exigir_ok`/`_fetch_uno`, each with exactly one catch-all branch for "anything other than success". `sincronizar.py`'s own per-message `try` (line ~649, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`) explicitly RE-RAISES every `ProveedorErrorTransitorio` rather than isolating it -- deliberately, since that type exists for a genuine, possibly-recurring protocol problem -- so this re-raise propagated out of the `for mensaje in proveedor.listar_mensajes(...)` loop and was caught by the OUTER `except ProveedorErrorTransitorio`, stopping the WHOLE pass for that source: every other message and folder still queued in that same run, however healthy, was never attempted. |
+
+### What changed
+
+Two new, provider-local exception types, each deliberately NOT a `ProveedorErrorTransitorio`, unlike
+their existing siblings:
+
+- `graph.py`'s `GraphMensajeAusenteError(GraphError)`, raised by `_exigir_ok` for HTTP `404` on exactly the
+  three message/attachment-KEYED steps (`_PASOS_MENSAJE_ESPECIFICOS = {"mensaje", "adjuntos", "adjunto"}`)
+  -- never `"listar"` (the mailbox-wide collection query), where a `404` still means a real configuration
+  problem (a bad folder id), not "one message is gone", and raises `GraphErrorTransitorio` exactly as
+  before. `obtener_adjunto_crudo`'s own existing `except GraphErrorTransitorio: return None` now also
+  catches it, so that method's documented "never raises" promise holds for this case too.
+- `cliente_imap.py`'s `ClienteImapMensajeAusenteError(ClienteImapError)`, raised by `_fetch_uno` when the
+  server answers a `UID FETCH` `OK` but with no data for that UID -- split out from the single condition
+  `_fetch_uno` used to check (`typ != "OK" or not dat or dat[0] is None`) into two: `typ != "OK"` (a
+  genuine protocol/server problem) still raises `ClienteImapErrorTransitorio`; `typ == "OK"` with no data
+  now raises the new type instead. Added to `_ERRORES_DE_CONTENIDO_AISLABLES` (so the SAME vanish,
+  happening instead between `listar_mensajes`'s own `UID SEARCH` and its own FIRST combined fetch, before
+  a message is ever yielded, is isolated exactly as it already was -- `omitidos_por_error_proveedor`
+  unchanged, now routed through the correctly-named type).
+
+Both new types fall straight through to `sincronizar.py`'s EXISTING generic per-message
+`except Exception` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D`, built for exactly this shape, named in
+this file's own entry for that slice) -- `sincronizar.py` itself needed NO change at all. The vanished
+message is skipped and counted (`Contadores.omitidos_por_413_422`), the cursor advances past it
+(`_avanzar`), and every later message and folder in the same pass still gets its own chance, exactly like
+any other provider-specific content problem this connector already isolates.
+
+No wire or schema change: both new exception types are internal to this connector, never sent to
+Finanzas or logged (invariant 2 -- `GraphError`/`ClienteImapError`'s own `__init__`/`motivo` carry only a
+step name and an HTTP status, exactly like every existing sibling). No cross-repo contract change:
+`finanzas.py`'s own request/response shapes are byte-for-byte untouched.
+
+### Tests
+
+2 new tests in `tests/test_cliente_imap.py`: the exact vanish confirmed to raise the new type (and
+confirmed NOT an instance of `ClienteImapErrorTransitorio` or `ProveedorErrorTransitorio`), and the same
+proven end to end through a REAL `sincronizar.ejecutar_pasada` against a REAL `ClienteImap` and its fake
+IMAP server: the vanished message is skipped, a second, healthy message right behind it in the SAME
+folder still gets forwarded, and the pass never reports `detenida_por_error_transitorio`.
+
+4 new tests in `tests/test_graph.py`: `404` on each of the three message-keyed steps (`mensaje`,
+`adjuntos`, `adjunto`) raises the new type, confirmed NOT `GraphErrorTransitorio`/
+`ProveedorErrorTransitorio`; a `404` on `"listar"` is confirmed UNCHANGED (`GraphErrorTransitorio`); and
+`obtener_adjunto_crudo`'s own "never raises" promise is confirmed to hold for a `404` too (`None`, no
+exception).
+
+1 new end-to-end test in `tests/test_sincronizar.py`, against a REAL `GraphClient` (`httpx.MockTransport`,
+never a real network): two messages listed, the first's own per-id content calls answer `404`, the
+second's answer normally -- the pass still reports the second one `reenviado`, `omitidos_por_413_422 ==
+1`, `detenida_por_error_transitorio is False`, and the cursor advances past both.
+
+### Gate, measured
+
+Run once, on this slice's own final tree (branch `feat/buzon-siguiente-seguimiento-2026-12-04-ab`,
+commit `624fce0bc560be6856e54776114041f4b6d4774b`):
+
+    uv run pytest -q --collect-only
+    1382 tests collected in 5.13s
+
+    uv run pytest -q
+    1358 passed, 24 skipped in 266.14s (0:04:26)
+
+Reconciled against this slice's own base (`main` at `9978d9b7a903fcb0a90cfd63cdb2b1d15df67892` =
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`'s own entry, measured 1375 collected / 1351 passed / 24
+skipped): 1382 - 1375 = 7 new collected, 1358 - 1351 = 7 new passed, 24 - 24 = 0 new skipped -- matching
+the 7 new tests exactly (2 in `test_cliente_imap.py` + 4 in `test_graph.py` + 1 in `test_sincronizar.py`),
+0 new failures, nothing pre-existing broke. Both pytest calls ran in the foreground, under 600s, and
+their results were read directly from the tool's own captured output -- no shell redirection, no
+background polling.
+
+### Tree identity
+
+Slice commits on `feat/buzon-siguiente-seguimiento-2026-12-04-ab`, branched from `main` at
+`9978d9b7a903fcb0a90cfd63cdb2b1d15df67892` with no other change (confirmed:
+`git merge-base feat/buzon-siguiente-seguimiento-2026-12-04-ab main` equalled `main`'s own HEAD exactly
+before the merge). Merged `--no-ff` into `main`: merge commit `5d40835c5827159f40c1ca65cb09b212c251df7a`,
+tree `66c127fe8a51310bd87dfc3705314e036f07ba42`, equal to the branch's own tree at the same sha --
+confirmed by `git diff HEAD feat/buzon-siguiente-seguimiento-2026-12-04-ab --stat` returning nothing.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and the two new exception types are plain,
+in-process Python classes, never persisted. No cross-repo contract or DTO change -- `finanzas.py`'s own
+request/response shapes are completely untouched; this slice only changes which LOCAL exception type two
+provider clients raise for a condition they already detected. No customer-facing bytes -- this repository
+has no product or UI; Carlos is this system's own administrator reading `estado`/journal output by hand,
+the same precedent every earlier slice here has used, and this slice adds no new printed line at all (the
+observable change is which internal exception type propagates, never a new string). All three conditions
+clear, so this slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. **A watched IMAP `carpetas` folder renamed or deleted AFTER the source already synced successfully is
+   never detected** (named by this slice's own census above) -- `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-W`
+   only checks it once, at `entrar` time; a later rename stays invisible as long as any sibling folder of
+   the same source keeps seeing mail. Fix: run `_verificar_carpetas_tras_entrar`'s own check once per
+   `sincronizar` pass too, and print a loud, per-pass, content-free warning on zero matches -- a second,
+   separate change from this slice's own one-defect budget.
+2. Gmail and Zoho were not censused against this round's own fresh lens -- only Microsoft Graph and IMAP
+   were (Carlos's own two real mail sources; Gmail/Zoho are this connector's own secondary providers).
+   Whether `gmail.py`'s `messages.get`/`zoho.py`'s `viewMail` also misclassify a "message not found"
+   response as that SAME client's transient type -- the identical defect class this slice fixes for
+   Graph/IMAP -- was never checked.
+3. `BUZON-REBOBINAR-CURSOR-BLOQUEO-1`, `duna-deploy-buzon`'s missing manual-pass subcommand,
+   `BUZON-ZOHO-GMAIL-429-RETRY-1`, `BUZON-ADJUNTO-TAMANO-PREFILTRO-1` (named by earlier slices, carried
+   forward unchanged by this one -- none touch `graph.py`, `cliente_imap.py`, or any file this slice's
+   own `git diff` reaches).
+4. Every cross-repo follow-up this dispatch's own spec already excludes (`BUZON-REENVIO-WORKER-TEST-
+   VERIFY-1`/`BUZON-REENVIO-WORKER-TEST-RUN-1`, `BUZON-REENVIO-REMITENTE-VERIFICAR-1`, the cuenta-ui half
+   of any Cuenta-facing alert): unchanged, not attempted.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec pointed at a fresh lens no earlier census here had asked directly: not "does a lock
+exist" or "does an alert fire", but "what happens when the account's own owner acts on his own mail while
+a pass is reading it". Reading the code found that both of Carlos's own real providers -- Microsoft Graph
+for his Hotmail, IMAP for the shared Zoho mailboxes -- already detected a vanished message correctly at
+the protocol level, and then threw that detection away by reusing the wrong exception type, turning one
+ordinary, everyday action (reading mail on his phone while the connector's own 10-minute timer ran) into
+a stopped pass for every other message queued behind it. Fixed by giving each provider the exception type
+the existing generic per-message isolation was already built to catch, with no change to that isolation
+itself.
