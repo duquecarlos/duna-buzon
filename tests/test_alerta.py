@@ -176,3 +176,41 @@ def test_marcar_aislados_consecutivos_con_cero_borra_el_marcador(tmp_path: Path)
 def test_marcar_aislados_consecutivos_cero_sin_marcador_no_falla(tmp_path: Path) -> None:
     alerta.marcar_aislados_consecutivos(str(tmp_path), 0)
     assert alerta.cargar_aislados_consecutivos(str(tmp_path)) == 0
+
+
+# ---------------------------------------------------------------------------
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- `finanzas_transitorio_
+# consecutivas`: the number of consecutive passes, ending with the most
+# recent one, where this source's own pass stopped specifically on the SAME
+# Finanzas transient condition. `0` and "never written" read identically
+# (absent).
+# ---------------------------------------------------------------------------
+
+
+def test_cargar_finanzas_transitorio_consecutivas_sin_marcador_es_cero(tmp_path: Path) -> None:
+    assert alerta.cargar_finanzas_transitorio_consecutivas(str(tmp_path)) == 0
+
+
+def test_marcar_finanzas_transitorio_consecutivas_escribe_el_numero(tmp_path: Path) -> None:
+    alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 2)
+    assert alerta.cargar_finanzas_transitorio_consecutivas(str(tmp_path)) == 2
+
+
+def test_marcar_finanzas_transitorio_consecutivas_dos_veces_conserva_el_segundo_numero(
+    tmp_path: Path,
+) -> None:
+    alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 1)
+    alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 2)
+    assert alerta.cargar_finanzas_transitorio_consecutivas(str(tmp_path)) == 2
+
+
+def test_marcar_finanzas_transitorio_consecutivas_con_cero_borra_el_marcador(tmp_path: Path) -> None:
+    alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 3)
+    alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 0)
+    assert alerta.cargar_finanzas_transitorio_consecutivas(str(tmp_path)) == 0
+    assert not (tmp_path / "finanzas_transitorio.json").is_file()
+
+
+def test_marcar_finanzas_transitorio_consecutivas_cero_sin_marcador_no_falla(tmp_path: Path) -> None:
+    alerta.marcar_finanzas_transitorio_consecutivas(str(tmp_path), 0)
+    assert alerta.cargar_finanzas_transitorio_consecutivas(str(tmp_path)) == 0

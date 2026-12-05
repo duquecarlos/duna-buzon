@@ -55,6 +55,32 @@ read identically (absent). `cli.py`'s own `UMBRAL_AISLADOS_CONSECUTIVOS`
 is the one place that decides when this count is high enough to raise an
 ALERTA -- this module only persists the number.
 
+`finanzas_transitorio.json` (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH)
+carries only `{"finanzas_transitorio_consecutivas": <int>}`: the number of
+CONSECUTIVE passes, ending with the most recent one, where THIS source's
+own pass stopped because `finanzas.FinanzasClient.enviar_entrada` returned
+`estado="retry"` (a transport failure, 408, 429, or any 5xx, AFTER
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`'s own in-pass retries were
+already exhausted) -- never a provider-side transient failure
+(`ProveedorErrorTransitorio`, an R2 problem, or Cuenta Duna being
+unreachable while confirming a `reenvio` sender): those already stop the
+pass the same `detenida_por_error_transitorio` way, but this marker counts
+ONLY the Finanzas-specific flag (`sincronizar.ResultadoPasada`/`reenvio.
+ResultadoPasadaReenvio`'s own `detenida_por_error_transitorio_finanzas`),
+since a source wedged on Finanzas itself needs a different remedy (check
+Finanzas, not this mailbox or R2) than one wedged on its own provider or on
+Cuenta. The caller (`cli.py`'s own `_ejecutar_una_fuente`/`_ejecutar_una_
+fuente_reenvio`) decides the count each pass -- `0` whenever that pass did
+NOT stop this way (a clean pass, or a stop for any other reason: "a success,
+or an unrelated stop, both clear the count"), one more than whatever was
+stored otherwise -- and calls `marcar_finanzas_transitorio_consecutivas`
+unconditionally with that number; `0` deletes the file rather than writing
+it, so "never counted" and "cleared back to zero" read identically
+(absent), the same convention `aislados.json` above already set.
+`cli.py`'s own `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS` is the one place
+that decides when this count is high enough to raise an ALERTA -- this
+module only persists the number.
+
 `carpetas_actual.json`/`carpetas_base.json` (BUZON-SILENCIO-SIN-CORREO-
 NUEVO-1) each carry one `{"carpetas_uidnext": {<carpeta>: <uidnext>}}`
 map -- counts and UIDs only, never a subject, sender or address. `actual`
@@ -89,6 +115,7 @@ NOMBRE_ARCHIVO = "alerta.json"
 NOMBRE_ARCHIVO_VISTO = "visto.json"
 NOMBRE_ARCHIVO_PRIMERA_PASADA = "primera_pasada.json"
 NOMBRE_ARCHIVO_AISLADOS = "aislados.json"
+NOMBRE_ARCHIVO_FINANZAS_TRANSITORIO = "finanzas_transitorio.json"
 NOMBRE_ARCHIVO_CARPETAS_ACTUAL = "carpetas_actual.json"
 NOMBRE_ARCHIVO_CARPETAS_BASE = "carpetas_base.json"
 
@@ -107,6 +134,10 @@ def _ruta_primera_pasada(directorio_fuente: str) -> Path:
 
 def _ruta_aislados(directorio_fuente: str) -> Path:
     return Path(directorio_fuente) / NOMBRE_ARCHIVO_AISLADOS
+
+
+def _ruta_finanzas_transitorio(directorio_fuente: str) -> Path:
+    return Path(directorio_fuente) / NOMBRE_ARCHIVO_FINANZAS_TRANSITORIO
 
 
 def _ruta_carpetas_actual(directorio_fuente: str) -> Path:
@@ -206,6 +237,31 @@ def marcar_aislados_consecutivos(directorio_fuente: str, consecutivas: int) -> N
     cripto.asegurar_directorio_datos(Path(directorio_fuente))
     contenido = json.dumps({"aislados_consecutivos": consecutivas}).encode("utf-8")
     cripto.escribir_archivo_sensible(_ruta_aislados(directorio_fuente), contenido)
+
+
+def cargar_finanzas_transitorio_consecutivas(directorio_fuente: str) -> int:
+    """`0` when no marker is stored -- never counted yet, or cleared back
+    to zero by a pass that did not stop on this SAME Finanzas-specific
+    transient condition; both read identically."""
+    ruta = _ruta_finanzas_transitorio(directorio_fuente)
+    if not ruta.is_file():
+        return 0
+    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    return int(datos["finanzas_transitorio_consecutivas"])
+
+
+def marcar_finanzas_transitorio_consecutivas(directorio_fuente: str, consecutivas: int) -> None:
+    """Overwrites the stored count with `consecutivas` -- the caller
+    (`cli.py`) decides each pass whether that is `0` (a clean pass, or a
+    stop for any other reason) or one more than before. `0` removes the
+    file instead of writing it, so a source that has never once stopped
+    this way leaves no marker at all, exactly like a cleared one."""
+    if consecutivas <= 0:
+        _ruta_finanzas_transitorio(directorio_fuente).unlink(missing_ok=True)
+        return
+    cripto.asegurar_directorio_datos(Path(directorio_fuente))
+    contenido = json.dumps({"finanzas_transitorio_consecutivas": consecutivas}).encode("utf-8")
+    cripto.escribir_archivo_sensible(_ruta_finanzas_transitorio(directorio_fuente), contenido)
 
 
 def _cargar_mapa_carpetas(ruta: Path) -> dict[str, int | str] | None:

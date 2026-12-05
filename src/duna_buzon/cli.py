@@ -111,6 +111,36 @@ clears the count"); `UMBRAL_AISLADOS_CONSECUTIVOS` or more drives a new
 `rechazo_permanente` above already sends, never a new wire member -- the
 Cuenta heartbeat too. The message itself keeps being retried exactly as
 before; this only makes the fact that it is stuck visible to a person.
+
+A source that keeps hitting the SAME Finanzas-specific transient failure
+also gets a visibility of its own now (`BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-AH`, mirroring the isolated-message alert just above it): before
+this slice, `finanzas.FinanzasClient.enviar_entrada` already retried a
+transport failure, a 408, a 429 or any 5xx in-pass (`BUZON-SIGUIENTE-
+SEGUIMIENTO-2026-12-04-R`), but once THAT budget was exhausted the pass
+simply stopped (`estado` printed `finanzas enviar http=...`/`finanzas
+enviar error=...`, the same line a permanent rejection also prints) with no
+escalation anywhere else -- a source whose every pass keeps losing to the
+SAME transient condition, forever, read identically to one that hit it
+once and then recovered. `sincronizar.ResultadoPasada`/`reenvio.
+ResultadoPasadaReenvio` now carry a SEPARATE flag,
+`detenida_por_error_transitorio_finanzas` -- a subset of the existing
+`detenida_por_error_transitorio`, `True` only for THIS specific cause,
+never for a provider-side `ProveedorErrorTransitorio`, an R2 problem, or
+Cuenta Duna being unreachable while confirming a `reenvio` sender, each of
+which already stops the pass the same way for a reason a Finanzas-side
+remedy would not fix. `alerta.py`'s new `finanzas_transitorio.json` counts
+CONSECUTIVE passes this flag was set, written every pass by both
+`_ejecutar_una_fuente` and `_ejecutar_una_fuente_reenvio` (`0` the moment a
+pass does not stop this way -- the same "a success, or an unrelated stop,
+both clear the count" rule `aislados.json` already set);
+`UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS` or more drives a new `estado`
+ALERTA line, a new `"tipo": "finanzas_transitorio"` entry in `alertas
+--json`, and -- reusing the SAME already-agreed `alerta="error"` value,
+never a new wire member, for an ordinary source only (a `reenvio` source
+has no heartbeat row at all, unchanged) -- the Cuenta heartbeat too. Carlos
+now has a signal that points at FINANZAS, not at the mailbox or at Buzon
+itself, when this is what is actually stuck.
 """
 
 from __future__ import annotations
@@ -190,6 +220,15 @@ PREFIJO_ERROR_INESPERADO = "error inesperado="
 # count of passes instead of hours since this condition has no natural
 # clock of its own (a source can run every few minutes or once a day).
 UMBRAL_AISLADOS_CONSECUTIVOS = 3
+
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- the same reasoning as
+# `UMBRAL_AISLADOS_CONSECUTIVOS` above, applied to a source whose pass
+# stops on the SAME Finanzas-specific transient condition
+# (`detenida_por_error_transitorio_finanzas`) pass after pass: one is very
+# plausibly a one-off blip Finanzas' own in-pass retry already very nearly
+# absorbed (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`); this many in a row
+# means Finanzas itself, not this mailbox, needs a human to look.
+UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS = 3
 
 
 def _ahora() -> datetime.datetime:
@@ -411,6 +450,47 @@ def _entrada_mensaje_aislado(config: Config, fuente: FuenteConfig) -> dict[str, 
         "tipo": "mensaje_aislado",
         "pasadas_consecutivas": consecutivas,
         "remedio": _remedio_mensaje_aislado(fuente),
+    }
+
+
+def _remedio_finanzas_transitorio(fuente: FuenteConfig) -> str:
+    """Never a token, address or message content -- only what to go check:
+    unlike a permanent rejection or an isolated message, neither this
+    mailbox nor its own rules are implicated here -- Finanzas itself is
+    the one side `enviar_entrada` keeps getting a transient (408/429/5xx,
+    or a connection failure) reply from, pass after pass, even after its
+    own in-pass retries."""
+    return (
+        f"la fuente {fuente.id!r} viene topando con el MISMO error transitorio de Finanzas "
+        f"durante {UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS} o mas pasadas seguidas, incluso "
+        "despues de los reintentos dentro de cada pasada -- revise Finanzas (no esta fuente ni "
+        "su proveedor); el cursor no avanza, por lo que nada de esta fuente se pierde mientras "
+        "tanto"
+    )
+
+
+def _entrada_finanzas_transitorio(config: Config, fuente: FuenteConfig) -> dict[str, object] | None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- `None` unless this
+    source's own `alerta.cargar_finanzas_transitorio_consecutivas` has
+    reached `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS`: that many passes IN
+    A ROW where this source's own pass stopped specifically on Finanzas
+    returning `estado="retry"` (`detenida_por_error_transitorio_finanzas`,
+    set by `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` every
+    pass). Unlike `_entrada_rechazo_permanente`, a transient stop CAN heal
+    on its own on a later pass -- the threshold is what tells a one-off
+    blip apart from Finanzas being genuinely stuck, the same reasoning
+    `_entrada_mensaje_aislado` already applies to its own condition. Shared
+    by `estado` and `alertas --json`, the same convention every other
+    `_entrada_*` helper here already set."""
+    directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+    consecutivas = modulo_alerta.cargar_finanzas_transitorio_consecutivas(directorio)
+    if consecutivas < UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS:
+        return None
+    return {
+        "fuente": fuente.id,
+        "tipo": "finanzas_transitorio",
+        "pasadas_consecutivas": consecutivas,
+        "remedio": _remedio_finanzas_transitorio(fuente),
     }
 
 
@@ -953,6 +1033,17 @@ def _ejecutar_una_fuente(
         modulo_alerta.cargar_aislados_consecutivos(directorio) + 1 if omitidos_proveedor else 0
     )
     modulo_alerta.marcar_aislados_consecutivos(directorio, aislados_consecutivos)
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- one more consecutive
+    # pass stopped on the SAME Finanzas-specific transient condition, or
+    # back to zero the moment a pass does not (a clean pass, or a stop for
+    # any OTHER reason) -- written unconditionally, every pass, the same
+    # convention `aislados_consecutivos` above already set.
+    finanzas_transitorio_consecutivas = (
+        modulo_alerta.cargar_finanzas_transitorio_consecutivas(directorio) + 1
+        if resultado.detenida_por_error_transitorio_finanzas
+        else 0
+    )
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(directorio, finanzas_transitorio_consecutivas)
     # `omitidos_por_fecha_proveedor` is `ClienteImap`'s own counter
     # (BUZON-IMAP-FECHA-DROP-VISIBLE-1): a message its own date-bounded
     # SINCE fallback deliberately skipped. Microsoft and Gmail have no such
@@ -1116,6 +1207,16 @@ def _ejecutar_una_fuente_reenvio(
         leyo_buzon=True,
         rechazo_permanente=resultado.detenida_por_rechazo_permanente,
     )
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- the SAME per-source
+    # marker `_ejecutar_una_fuente` writes above, for a `reenvio` source: it
+    # calls the identical `cliente_finanzas.enviar_entrada` and can get
+    # stuck on the identical Finanzas-specific transient condition.
+    finanzas_transitorio_consecutivas = (
+        modulo_alerta.cargar_finanzas_transitorio_consecutivas(directorio) + 1
+        if resultado.detenida_por_error_transitorio_finanzas
+        else 0
+    )
+    modulo_alerta.marcar_finanzas_transitorio_consecutivas(directorio, finanzas_transitorio_consecutivas)
     return linea, resultado.motivo, False, resultado.detenida_por_rechazo_permanente
 
 
@@ -1294,7 +1395,7 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     tell the person on Cuenta's screen their mail is flowing when it is
     not.
 
-    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for three cases this
+    `alerta="error"` (`BUZON-CLI-PER-SOURCE-CATCHALL-1`) for four cases this
     connector can now attribute to a single source, checked in this order:
     its MOST RECENT retained pass stopped on a permanent Finanzas rejection
     (`registros[-1].rechazo_permanente`, BUZON-SIGUIENTE-SEGUIMIENTO-
@@ -1303,8 +1404,13 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
     isolating at least one message (`alerta.cargar_aislados_consecutivos`,
     BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- the SAME message retried
     and re-skipped every pass, while every other message in this source
-    still flows); or it stopped on something `comando_sincronizar`'s own
-    per-source boundary caught (`_fallo_inesperado_fuente` -- rules
+    still flows); `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS` or more
+    consecutive passes each stopping on the SAME Finanzas-specific transient
+    condition (`alerta.cargar_finanzas_transitorio_consecutivas`,
+    BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- Finanzas itself, not this
+    mailbox, is what needs attention); or it stopped on something
+    `comando_sincronizar`'s own per-source boundary caught
+    (`_fallo_inesperado_fuente` -- rules
     loading, a cursor read, a token-cache read, building the provider...),
     never an auth problem (checked first, above, and never both at once by
     construction: that boundary only fires for an exception neither
@@ -1358,6 +1464,15 @@ def _estado_wire_para(config: Config, fuente: FuenteConfig) -> FuenteEstadoWire 
         # keeps retrying and re-skipping one isolated message, pass after
         # pass, with every OTHER message still flowing normally (unlike
         # `rechazo_permanente`, nothing here is blocked behind it).
+        alerta = "error"
+    elif (
+        modulo_alerta.cargar_finanzas_transitorio_consecutivas(directorio)
+        >= UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS
+    ):
+        # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a fourth already-
+        # agreed path to the SAME `alerta="error"` wire value: this source
+        # keeps hitting the SAME Finanzas-specific transient condition,
+        # pass after pass, even after its own in-pass retries.
         alerta = "error"
     elif (
         registros
@@ -1721,7 +1836,23 @@ def comando_estado(config: Config, *, pasadas: int | None = None) -> int:
                     f"{entrada_aislado['pasadas_consecutivas']} pasadas seguidas -- "
                     f"{entrada_aislado['remedio']}"
                 )
+                entrada_finanzas_transitorio = None
             elif entrada_rechazo is None:
+                # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- checked next,
+                # same priority as the two checks above: a source stuck on
+                # the SAME Finanzas-specific transient condition is not
+                # "silent" either (it keeps seeing mail; it just cannot post
+                # it, so `ultimo_visto_en` keeps moving).
+                entrada_finanzas_transitorio = _entrada_finanzas_transitorio(config, fuente)
+            else:
+                entrada_finanzas_transitorio = None
+            if entrada_finanzas_transitorio is not None:
+                print(
+                    f"fuente={fuente.id} ALERTA Finanzas transitorio durante "
+                    f"{entrada_finanzas_transitorio['pasadas_consecutivas']} pasadas seguidas -- "
+                    f"{entrada_finanzas_transitorio['remedio']}"
+                )
+            elif entrada_rechazo is None and entrada_aislado is None:
                 # BUZON-ESTADO-ALERTA-SILENCIO-1 -- `comando_alertas` has shown
                 # a silence alert since BUZON-IMAP-FECHA-DROP-Y-SILENCIO-1, but
                 # `estado` (what `duna-deploy-buzon status` actually runs) never
@@ -1763,8 +1894,12 @@ def comando_alertas(config: Config) -> int:
     isolated message for `UMBRAL_AISLADOS_CONSECUTIVOS` or more passes in a
     row (`"tipo": "mensaje_aislado"`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-
     AG: see `_entrada_mensaje_aislado`), OR -- when none of those explains it
-    -- past its own mail-silence threshold (BUZON-ALERTA-SILENCIO-1), as a
-    JSON list -- `[]` when none. A silence
+    -- hitting the SAME Finanzas-specific transient condition for
+    `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS` or more passes in a row
+    (`"tipo": "finanzas_transitorio"`, BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-
+    AH: see `_entrada_finanzas_transitorio`), OR -- when none of those
+    explains it either -- past its own mail-silence threshold
+    (BUZON-ALERTA-SILENCIO-1), as a JSON list -- `[]` when none. A silence
     entry's own `tipo` (BUZON-SILENCIO-SIN-CORREO-NUEVO-1) is
     `"silencio_info"` when the provider itself has nothing new (no action
     needed) or `"silencio"` when it moved while Buzon forwarded nothing --
@@ -1799,6 +1934,10 @@ def comando_alertas(config: Config) -> int:
         entrada_aislado = _entrada_mensaje_aislado(config, fuente)
         if entrada_aislado is not None:
             alertas.append(entrada_aislado)
+            continue
+        entrada_finanzas_transitorio = _entrada_finanzas_transitorio(config, fuente)
+        if entrada_finanzas_transitorio is not None:
+            alertas.append(entrada_finanzas_transitorio)
             continue
         entrada_silencio = _entrada_silencio(config, fuente, ahora)
         if entrada_silencio is None:
