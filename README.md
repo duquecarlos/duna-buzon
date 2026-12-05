@@ -2384,6 +2384,51 @@ different `folderId`s, and never counting a folder whose only row was older than
 with a fake Zoho-shaped provider: either field alone, and neither field for the ordinary one-folder,
 one-account case).
 
+### A malformed R2 endpoint now fails at config load, not deep inside a pass (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT, 2026-12-05)
+
+Carlos, through the desk: keep every queue moving. This dispatch's own census re-verified every item on
+`-AS`'s own ranked list against the code, item by item: the Zoho folder-enumeration item was explicitly
+off limits (needs a scope this connector's token does not hold); `gmail.py`'s listing order, `zoho.py`'s
+missing `es_html`, and `BUZON-ZOHO-MENSAJE-AUSENTE-1` all still need a live account or confirmed docs
+this worker has no access to; the no-trusted-key `Date`-header gap is a ruling outside this repository's
+own `touches:`. **None of the mail-loss or silent-stop tier was buildable this round** -- the first time
+that tier has been genuinely empty rather than merely unpicked.
+
+One item from the operator-clarity/consistency tier was real and buildable with no live account, no
+cross-repo change and no schema: `config.py`'s `_reenvio_r2_desde_entorno` validated every other
+URL-shaped group member by SHAPE (`BUZON_CUENTA_URL`'s own `_validar_url_cuenta`, `BUZON_FINANZAS_URL`'s
+own loopback check) except `BUZON_REENVIO_R2_ENDPOINT` itself -- named as a real, if low-value, gap by
+four separate sweeps (`-X`, `-AE`, `-AF`, `-AG` and others) without ever being picked up. A malformed
+value was never silent (`r2.py`'s own first real HTTP call still fails loudly), but only once a
+`reenvio` source's own pass actually reached it -- later, and inside a run, rather than at startup where
+every other URL-shaped setting here already fails.
+
+**What changed:** `_validar_url_cuenta`'s own scheme/hostname check (http:// or https://, a real
+hostname -- R2 is a separate service, not this connector's own loopback peer, so no loopback requirement
+either) is now shared as `_validar_url_http_o_https`, and `_reenvio_r2_desde_entorno` applies it to
+`BUZON_REENVIO_R2_ENDPOINT` the same way `_cuenta_desde_entorno` already applies it to
+`BUZON_CUENTA_URL`. A deployment with a working endpoint sees no change at all; one with a typo'd or
+schemeless endpoint now learns that by name at `Config.desde_entorno`, before any pass ever starts,
+instead of from a `reenvio` source's own mid-pass failure.
+
+No schema or migration (no on-disk shape changes). No cross-repo contract or DTO change (`finanzas.py`,
+`cuenta.py` and the Finanzas wire are untouched; this validates a setting this connector already reads
+for itself). No customer-facing bytes in the cross-repo sense -- this repository has no product or UI;
+the new `ConfigError` message is the same operator-facing category every other named variable error here
+already is. All three clear, so this slice merges on green without waiting, inside the standing deploy
+go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+Proven by 2 new tests in `tests/test_config.py`: `test_reenvio_r2_endpoint_con_esquema_invalido_se_
+rechaza` (an `ftp://` URL, a bare string with no scheme, and an empty string, each rejected by name) and
+`test_reenvio_r2_endpoint_https_es_aceptado` (a real `https://` endpoint still builds unchanged).
+
+Separately, re-verified against the code: the "`duna-deploy-buzon`'s missing manual-pass subcommand"
+line several earlier censuses carried forward was stale -- `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AK`
+already added `pasada [--aplicar]` to `deploy/host/duna-deploy-buzon` (confirmed: `grep pasada
+deploy/host/duna-deploy-buzon` finds the subcommand, its usage line and its dispatch entry), and
+`-AR`'s own list -- taken right after `-AK` merged -- had already dropped it correctly. It is removed
+from the list below rather than carried forward a further time.
+
 #### Open follow-ups, ranked
 
 1. The Gmail-and-Zoho `carpetas` gap's own FULLER ask -- enumerate every Zoho folder (not only the ones a
@@ -2398,14 +2443,18 @@ one-account case).
    needs its own documentation-confirmed answer, never guessed.
 4. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
    Zoho source or its own docs.
-5. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
+5. A `Date` header whose object key carries no trusted timestamp to bound against at all (the one piece
+   of the far-past-bound follow-up still real after `-AL`'s own fix): rare (needs a forward whose own
+   storage key is itself malformed), a ruling outside this repository's own `touches:`, unchanged.
+6. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
    `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho /
-   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic) / `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`,
-   consistency-only) (all unchanged): need a live account, a real forward, or are cosmetic.
-6. `duna-deploy-buzon`'s missing manual-pass subcommand, the hand-run `entrar` vs scheduled
-   `sincronizar` race on `credencial.bin` (`-AA`, not a corruption risk), `BUZON-CUENTA-CONNECT-FAILURE-
-   CENSO-1` (cross-repo) (all unchanged).
-7. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic) / the `duna-deploy-buzon status` systemctl/file-drift
+   line-prefix ambiguity named by `-AM` (cosmetic) (all unchanged): need a live account, a real forward,
+   or are cosmetic. **`BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` removed from this list** -- closed by
+   this slice.
+7. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
+   risk), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) (both unchanged).
+8. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
 

@@ -336,3 +336,30 @@ def test_reenvio_r2_a_medias_se_rechaza_nombrando_la_faltante(
     assert "BUZON_REENVIO_R2_" in str(excinfo.value)
     # Never reveals the one value that WAS set, only names the missing var.
     assert "algo" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("url", ["ftp://abc123.r2.cloudflarestorage.com", "not-a-url", ""])
+def test_reenvio_r2_endpoint_con_esquema_invalido_se_rechaza(
+    entorno_valido: dict[str, str], url: str
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT -- same scheme/hostname
+    check `BUZON_CUENTA_URL` already gets, applied to the one URL-shaped
+    `reenvio` setting that had none: a malformed endpoint now fails at
+    config load, by name, instead of only once a pass reaches `r2.py`'s
+    first real HTTP call."""
+    entorno_valido["BUZON_REENVIO_R2_ENDPOINT"] = url
+    entorno_valido["BUZON_REENVIO_R2_BUCKET"] = "duna-entrada"
+    entorno_valido["BUZON_REENVIO_R2_ACCESS_KEY_ID"] = "clave-de-acceso"
+    entorno_valido["BUZON_REENVIO_R2_SECRET_ACCESS_KEY"] = "secreto-r2"
+    with pytest.raises(ConfigError) as excinfo:
+        Config.desde_entorno(entorno_valido)
+    assert "BUZON_REENVIO_R2_ENDPOINT" in str(excinfo.value)
+
+
+def test_reenvio_r2_endpoint_https_es_aceptado(entorno_valido: dict[str, str]) -> None:
+    entorno_valido["BUZON_REENVIO_R2_ENDPOINT"] = "https://abc123.r2.cloudflarestorage.com"
+    entorno_valido["BUZON_REENVIO_R2_BUCKET"] = "duna-entrada"
+    entorno_valido["BUZON_REENVIO_R2_ACCESS_KEY_ID"] = "clave-de-acceso"
+    entorno_valido["BUZON_REENVIO_R2_SECRET_ACCESS_KEY"] = "secreto-r2"
+    config = Config.desde_entorno(entorno_valido)
+    assert config.reenvio_r2_endpoint == "https://abc123.r2.cloudflarestorage.com"
