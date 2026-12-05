@@ -63,18 +63,36 @@ duna-buzon.timer`) -- 144 passes a day against `CAPACIDAD`'s own 20-pass
 window, so by mid-morning the detailed table has already rolled the start of
 the day off the end, and an operator reading `estado` has no way to add up a
 whole day's own `reenviados`/`omitidos` by hand. This file holds exactly one
-running total, keyed by its own UTC calendar date (`fecha`, the finished
-pass's own date -- never the date `estado` happens to be read on): the SAME
-four counters `historial.jsonl` already carries per pass (`vistos`,
-`reenviados`, `duplicados`, `omitidos`), summed, plus `pasadas` (how many
-passes contributed). `acumular_total_diario` resets to the one pass's own
-numbers the moment its date differs from what is stored -- never carries a
+running total, keyed by its own BUSINESS calendar date (`fecha`, the
+finished pass's own date in `cli.ZONA_NEGOCIO` -- America/Bogota, never UTC
+and never the date `estado` happens to be read on): the SAME four counters
+`historial.jsonl` already carries per pass (`vistos`, `reenviados`,
+`duplicados`, `omitidos`), summed, plus `pasadas` (how many passes
+contributed). `acumular_total_diario` resets to the one pass's own numbers
+the moment its date is STRICTLY BEFORE what is stored -- never carries a
 previous day's total into a new one, and never needs a background job to
 roll over at midnight, since the reset happens lazily on the next pass that
 runs. Overwritten atomically on EVERY pass, successful or not (unlike
 `ultimo_exito.json`, which only moves on a pass that reached the mailbox): a
 pass that saw nothing, or failed outright, still truthfully contributes
 `vistos=0 reenviados=0 duplicados=0 omitidos=0` to today's own total.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP -- this file used to be keyed by
+UTC's own calendar date, which from 19:00 America/Bogota onward already
+reads as tomorrow (Colombia is UTC-05:00 year-round, no DST): Carlos reads
+`estado` on Bogota time, so the business runs on Bogota's own day, not
+UTC's. `acumular_total_diario`'s own reset condition used to be `anterior.
+fecha == fecha` -- changed to "never reset when `anterior.fecha` is NOT
+strictly before `fecha`" so the one historical file ever written under the
+old UTC-keyed scheme self-migrates on the first pass after this fix: if
+that pass lands in the one window where the old scheme had already rolled
+the stored `fecha` one day past what `cli.ZONA_NEGOCIO` now computes for
+"today" (a clock only ever moves forward, so `anterior.fecha > fecha` can
+never happen again once every writer uses the same Bogota clock), the
+day's own count already on disk is folded into today's total rather than
+being discarded by a reset that would have lost it. No explicit migration
+step, no version marker on the file -- the existing per-pass reset is
+simply no longer tricked by a `fecha` that looks like it is in the future.
 """
 
 from __future__ import annotations
@@ -126,9 +144,10 @@ class UltimoExito:
 
 @dataclass(frozen=True)
 class TotalDiario:
-    """This source's own running total for ONE UTC calendar date -- see this
-    module's own docstring for why `historial.jsonl` cannot answer this on
-    its own."""
+    """This source's own running total for ONE America/Bogota calendar date
+    -- see this module's own docstring for why `historial.jsonl` cannot
+    answer this on its own, and for why this is Bogota's own day, not
+    UTC's."""
 
     fecha: str
     vistos: int
@@ -302,15 +321,19 @@ def cargar_total_diario(directorio_fuente: str) -> TotalDiario | None:
 
 def acumular_total_diario(directorio_fuente: str, registro: RegistroPasada, *, fecha: str) -> TotalDiario:
     """Folds `registro` (this pass's own counts) into `total_diario.json`,
-    keyed by `fecha` (the pass's own UTC calendar date, never the clock at
-    read time). When nothing is stored yet, or what is stored is for a
-    DIFFERENT date, starts fresh from this one pass -- a new day never
-    inherits a number from the one before it. Otherwise adds to what is
-    already there and counts this as one more contributing pass. Written
-    atomically, same as every other file in this module; returns the value
-    now on disk so a caller never has to re-read it."""
+    keyed by `fecha` (the pass's own America/Bogota calendar date, never
+    UTC's and never the clock at read time). When nothing is stored yet, or
+    what is stored is for a date STRICTLY BEFORE `fecha`, starts fresh from
+    this one pass -- a new day never inherits a number from the one before
+    it. Otherwise (the same date, or -- see this module's own docstring --
+    a date that looks like it is still ahead of `fecha`, which only ever
+    happens once, migrating a file last written under the old UTC-keyed
+    scheme) adds to what is already there and counts this as one more
+    contributing pass, re-labelling it under today's own correct `fecha`.
+    Written atomically, same as every other file in this module; returns
+    the value now on disk so a caller never has to re-read it."""
     anterior = cargar_total_diario(directorio_fuente)
-    if anterior is not None and anterior.fecha == fecha:
+    if anterior is not None and anterior.fecha >= fecha:
         nuevo = TotalDiario(
             fecha=fecha,
             vistos=anterior.vistos + registro.vistos,

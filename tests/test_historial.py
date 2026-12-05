@@ -408,6 +408,24 @@ def test_total_diario_un_nuevo_dia_nunca_hereda_el_total_anterior(tmp_path: Path
     assert historial.cargar_total_diario(str(tmp_path)) == nuevo
 
 
+def test_total_diario_fecha_adelantada_no_se_resetea_se_acumula(tmp_path: Path) -> None:
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP -- the one historical file
+    # ever written under the old UTC-keyed scheme can carry a `fecha` one
+    # day AHEAD of what `cli.ZONA_NEGOCIO` now computes for "today" (UTC
+    # already rolled into tomorrow from 19:00 Bogota onward, while Bogota's
+    # own day has not). The migration must fold that count into today's
+    # total, never discard it with a reset, and never duplicate it either
+    # -- `_registro(1)`'s own vistos/reenviados appear exactly once.
+    historial.acumular_total_diario(str(tmp_path), _registro(5), fecha="2026-12-05")
+
+    nuevo = historial.acumular_total_diario(str(tmp_path), _registro(1), fecha="2026-12-04")
+
+    assert nuevo == historial.TotalDiario(
+        fecha="2026-12-04", vistos=6, reenviados=6, duplicados=0, omitidos=0, pasadas=2
+    )
+    assert historial.cargar_total_diario(str(tmp_path)) == nuevo
+
+
 def test_total_diario_archivo_corrupto_es_none(tmp_path: Path) -> None:
     ruta = tmp_path / historial.NOMBRE_ARCHIVO_TOTAL_DIARIO
     ruta.write_text("esto no es json", encoding="utf-8")

@@ -502,6 +502,59 @@ def test_total_diario_persistido_tras_una_pasada_real(
     assert "fuente=hotmail-carlos hoy(2026-12-04) vistos=2 reenviados=2" in capsys.readouterr().out
 
 
+# ---------------------------------------------------------------------------
+# `total_diario.json` is keyed by Bogota's own calendar date, never UTC's
+# (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP) -- Colombia is UTC-05:00 with
+# no DST, so from 19:00 Bogota time onward UTC's own date already reads as
+# tomorrow.
+# ---------------------------------------------------------------------------
+
+
+def test_fecha_negocio_antes_de_las_19_bogota_coincide_con_la_utc() -> None:
+    # Bogota 18:30 on the 4th == UTC 23:30 on the 4th -- both still read
+    # the 4th; the two schemes agree for all but the last 5 hours of the
+    # Bogota day.
+    momento = datetime.datetime(2026, 12, 4, 23, 30, tzinfo=datetime.UTC)
+    assert cli._fecha_negocio(momento) == "2026-12-04"
+
+
+def test_fecha_negocio_despues_de_las_19_bogota_sigue_siendo_hoy() -> None:
+    # Bogota 21:00 on the 4th == UTC 02:00 on the 5th -- UTC's own date has
+    # already rolled to the 5th, but Bogota's business day is still the
+    # 4th; this is the exact mislabeling this slice fixes.
+    momento = datetime.datetime(2026, 12, 5, 2, 0, tzinfo=datetime.UTC)
+    assert cli._fecha_negocio(momento) == "2026-12-04"
+
+
+def test_total_diario_pasada_despues_de_las_19_bogota_cuenta_para_hoy_bogota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end through `comando_sincronizar`: a pass that finishes at
+    UTC 02:00 on the 5th (Bogota 21:00 on the 4th, still the 4th's own
+    business day) must land in `total_diario.json` under `fecha=2026-12-04`,
+    never `2026-12-05` -- the old UTC-keyed bug this slice fixes."""
+    from duna_buzon import historial as modulo_historial
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    momento = datetime.datetime(2026, 12, 5, 2, 0, tzinfo=datetime.UTC)
+    monkeypatch.setattr(cli, "_ahora", lambda: momento)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio_fuente: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    resultado_falso = ResultadoPasada(contadores=Contadores(vistos=1, reenviados=1), motivo=None)
+    monkeypatch.setattr(cli, "ejecutar_pasada", lambda **kwargs: resultado_falso)
+
+    assert cli.comando_sincronizar(config) == 0
+    capsys.readouterr()
+
+    total = modulo_historial.cargar_total_diario(str(directorio))
+    assert total is not None
+    assert (total.fecha, total.vistos, total.reenviados, total.pasadas) == ("2026-12-04", 1, 1, 1)
+
+
 def test_entrar_delega_en_auth_entrar_con_la_sola_fuente(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
