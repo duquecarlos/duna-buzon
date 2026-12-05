@@ -15118,3 +15118,193 @@ as the one to take first: a message retried and re-skipped forever with nobody t
 slice's own re-verification against the code. Reused the existing `alerta.py`/`alertas --json`/Cuenta-
 heartbeat machinery exactly as it already is, rather than inventing a new channel, per the build
 instructions' own guardrail.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AH -- a source wedged on the SAME Finanzas transient failure gets its own alert, mirroring sweep AG's own isolated-message one (2026-12-04)
+
+### Why
+
+This dispatch's own spec named this item explicitly, TAKE FIRST: carried open by sweep AG's own item 3 as
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-R`, unchanged across the `-AC`/`-AD`/`-AE`/`-AF`/`-AG` sweeps since
+`-R` itself first named it. `-R` gave `finanzas.FinanzasClient.enviar_entrada` its own in-pass retry for a
+transient Finanzas reply (a transport failure, 408, 429, or any 5xx) -- the same budget and backoff shape
+`graph.py`'s own LIST call already has -- but once THAT budget is exhausted the pass still simply stops
+(`sincronizar.ResultadoPasada.detenida_por_error_transitorio`, `estado` prints `finanzas enviar http=...`/
+`finanzas enviar error=...`) with no escalation anywhere else. A source that keeps losing to the SAME
+transient condition, pass after pass -- Finanzas itself genuinely struggling, not a one-off blip -- read
+identically to one that hit it once and recovered on the very next run: nothing in `alertas --json` or the
+Cuenta heartbeat ever told Carlos the difference, exactly the gap `-R`'s own "Open follow-ups" section named
+and every sweep since carried forward unbuilt.
+
+Verified against the code, not the sentence, before building: `finanzas.py`'s own `enviar_entrada` (read at
+this slice's own HEAD, never guessed) returns `estado="retry"` for exactly the transient class `_es_
+transitorio` names (408/429, or any 5xx) after `_REINTENTOS_MAXIMOS` (2) in-pass attempts; `sincronizar.
+ejecutar_pasada`'s own `else:  # "retry": ...` branch (and `reenvio.ejecutar_pasada_reenvio`'s identical
+branch) is the ONLY place either module sets `detenida_por_error_transitorio` from a Finanzas response --
+every OTHER `detenida_por_error_transitorio=True` in both modules is a PROVIDER-side `ProveedorErrorTransitorio`
+(Graph/Gmail/Zoho/IMAP's own listing retries exhausted), an `R2Error`, or Cuenta Duna being unreachable while
+confirming a `reenvio` sender's own forwarding mailbox -- none of which a Finanzas-side remedy would fix, and
+none of which this alert should count.
+
+### What this slice built
+
+`sincronizar.ResultadoPasada` and `reenvio.ResultadoPasadaReenvio` each gain one new field,
+`detenida_por_error_transitorio_finanzas: bool = False` -- a SUBSET of the existing `detenida_por_error_
+transitorio` (never set without it), `True` only at the one call site in each module that is Finanzas
+returning `estado="retry"`, left `False` (the default) at every other `detenida_por_error_transitorio=True`
+site in both modules. This is restated verbatim from `finanzas.ResultadoEnvio`/`finanzas.enviar_entrada`'s
+own code, never guessed at the other side of the wire -- no field, status code, or retry constant in
+`finanzas.py` was changed.
+
+`alerta.py` gains a new per-source marker, `finanzas_transitorio.json` (`cargar_finanzas_transitorio_
+consecutivas`/`marcar_finanzas_transitorio_consecutivas`), the exact same shape `aislados.json` already
+set: `0` and "never written" read identically (absent), overwritten unconditionally every pass. `cli.py`'s
+own `_ejecutar_una_fuente` AND `_ejecutar_una_fuente_reenvio` (a `reenvio` source calls the identical
+`cliente_finanzas.enviar_entrada` and can get stuck on the identical condition) each write it every pass:
+one more than before when `detenida_por_error_transitorio_finanzas` was set THIS pass, `0` the moment it was
+not -- a clean pass, or a stop for any OTHER reason, both clear the count, the same "a success clears the
+count" rule `-AG` already set. `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS` (3, the same reasoning `-AG`'s own
+`UMBRAL_AISLADOS_CONSECUTIVOS` already gives: one is plausibly a blip the in-pass retry nearly absorbed,
+three in a row means Finanzas itself needs a human) drives a new `_entrada_finanzas_transitorio`, wired into
+`comando_estado` (a new `ALERTA Finanzas transitorio durante N pasadas seguidas` line, checked after
+`rechazo_permanente` and `mensaje_aislado`, before the silence check -- a source wedged on Finanzas is not
+"silent" either, since it keeps SEEING mail, it just cannot post it, so `ultimo_visto_en` keeps moving) and
+`comando_alertas` (a new `"tipo": "finanzas_transitorio"` entry in `alertas --json`, same priority), and --
+reusing the SAME already-agreed `alerta="error"` value `rechazo_permanente`/`mensaje_aislado` above already
+send, never a new wire member -- a fourth `elif` in `_estado_wire_para`, for an ordinary source only (a
+`reenvio` source has no heartbeat row at all, unchanged, the same existing scope limit named in that
+function's own docstring). The remedy text (`_remedio_finanzas_transitorio`) deliberately points at
+FINANZAS, never at this mailbox or its own rules -- the one thing every other alert in this file does NOT
+say, since every other one means something IS wrong with this source.
+
+No schema or migration change -- `alerta.py`'s new marker is the SAME per-source JSON-file shape every
+sibling marker already is; this repository has no database. No cross-repo contract or DTO change --
+`cuenta.py`'s `FuenteEstadoWire.alerta` already accepts `"error"`; this slice sends that SAME already-agreed
+value for a new reason, never a new member, and `cuenta.py` itself is not in this slice's own diff at all;
+`finanzas.py` is read, never written. No new outward channel -- `alertas --json` and the Cuenta heartbeat
+both already exist and already carry this exact wire value for two other reasons; this slice gives Buzon a
+third REASON to use machinery already reaching Main's hub check and Cuenta Duna before this slice. No
+customer-facing bytes -- this repository has no product or UI, and Carlos is this system's own administrator
+running this CLI by hand, the same precedent every earlier slice here has used.
+
+### Tests, measured
+
+5 new tests in `tests/test_alerta.py` (the marker's own load/clear/overwrite shape, identical to `aislados.
+json`'s own tests): no marker reads as `0`; writing and reading back a count; writing twice keeps the SECOND
+number; writing `0` over an existing marker deletes the file; writing `0` with no marker present does not
+fail.
+
+11 new tests in `tests/test_cli.py`:
+
+- `test_estado_finanzas_transitorio_por_debajo_del_umbral_no_alerta` / `test_estado_finanzas_transitorio_en_
+  el_umbral_alerta` -- below `UMBRAL_FINANZAS_TRANSITORIO_CONSECUTIVAS` neither `estado` prints anything; at
+  it, the exact ALERTA line with the remedy text.
+- `test_estado_finanzas_transitorio_tiene_prioridad_sobre_silencio` / `test_estado_auth_tiene_prioridad_
+  sobre_finanzas_transitorio` / `test_estado_rechazo_permanente_tiene_prioridad_sobre_finanzas_transitorio` /
+  `test_estado_mensaje_aislado_tiene_prioridad_sobre_finanzas_transitorio` -- the same priority order every
+  earlier alert's own tests already proved for themselves, now proved for this new one against each of the
+  other three.
+- `test_alertas_json_lista_finanzas_transitorio` / `test_alertas_json_finanzas_transitorio_por_debajo_del_
+  umbral_no_lista_nada` -- the machine-readable twin of the two `estado` tests above.
+- `test_estado_wire_para_finanzas_transitorio_manda_alerta_error` / `test_estado_wire_para_finanzas_
+  transitorio_no_pisa_la_alerta_de_auth` -- the Cuenta heartbeat sends `alerta="error"` for it, unless auth
+  is already failing (checked first, unchanged).
+- `test_sincronizar_finanzas_transitorio_consecutivas_y_una_pasada_limpia_las_reinicia` -- end to end through
+  `comando_sincronizar`, the three cases this slice's own build asked to be proven: below the threshold
+  `alertas --json` returns `[]`; AT the threshold it returns exactly one `"tipo": "finanzas_transitorio"`
+  entry with `pasadas_consecutivas` equal to the threshold; a further pass that does NOT stop this way
+  clears it back to `[]`.
+
+Also extended, never rewritten: `tests/test_sincronizar.py`'s own two existing Finanzas-transient tests
+(503, a dropped connection) now also assert the new `detenida_por_error_transitorio_finanzas` flag is
+`True`; its own two existing PROVIDER-transient tests (a persistent Graph timeout, a persistent 502) now
+also assert it stays `False`. `tests/test_reenvio.py`'s own existing Finanzas-transient test gets the same
+positive assertion; its own two existing Cuenta-unreachable tests get the same negative one. No new test
+functions in either file -- existing coverage, made to prove one more thing each.
+
+Targeted run on this slice's own final tree:
+
+    .venv/Scripts/python.exe -m pytest tests/test_alerta.py tests/test_sincronizar.py tests/test_reenvio.py tests/test_cli.py -q -k "finanzas_transitorio or 503_de_finanzas or conexion_rota_con_finanzas or timeout_de_graph_persistente or 502_persistente_en_todo or cuenta_inalcanzable_en_el_gate or sin_cliente_cuenta_un_mensaje"
+    22 passed, 368 deselected in 6.72s
+
+    .venv/Scripts/python.exe -m pytest tests/test_alerta.py tests/test_sincronizar.py tests/test_reenvio.py tests/test_cli.py -q
+    389 passed, 1 skipped in 81.70s
+
+Full gate, run once on this slice's own final tree (one foreground call, no background polling, no shell
+redirection -- `--junitxml` is the runner's own artifact):
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate-out/gate-ah.xml
+    1405 passed, 24 skipped in 224.28s (0:03:44)
+
+Reconciled against this slice's own base (`main` at `db29cc3b67fa935eef3aa62374d6f5e3e1e19584` --
+`-AG`'s own ledger-entry commit, measured 1389 passed / 24 skipped one entry above): 1405 - 1389 = 16 new
+passed, matching the 11 new `test_cli.py` functions plus the 5 new `test_alerta.py` functions exactly
+(`git diff db29cc3...HEAD -- tests/test_alerta.py tests/test_cli.py | grep -c '^+def test_'` = 16); 24 - 24 =
+0 new skipped, 0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit (`a614b9bc23036459a80d2ff911269e2f657f1702`) on `feat/buzon-siguiente-seguimiento-2026-12-04-ah`,
+branched from `main` at `db29cc3b67fa935eef3aa62374d6f5e3e1e19584` (this file's own prior entry) with no
+other change. Merged `--no-ff` into `main` as `1045da9fa1655822fd3714289cb7cc3b8d0009f4`; the merge commit's
+own tree (`90907ffb06aa543dfb780041dc98909aff40a001`) is IDENTICAL to the branch tip's own tree (same hash,
+measured with `git rev-parse <ref>^{tree}` on both), so the merge itself changed nothing beyond
+fast-forwarding history.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- `alerta.py`'s new marker is the same per-source JSON-file shape every sibling
+marker already is; this repository has no database. No cross-repo contract or DTO change -- `cuenta.py`'s
+`FuenteEstadoWire.alerta` already accepts the `"error"` value this slice sends for a new reason; `finanzas.
+py` is read, never written, and `cuenta.py` itself is not in this slice's own diff at all. No customer-facing
+bytes -- this repository has no product or UI, and Carlos is this system's own administrator running this
+CLI by hand, the same precedent every earlier slice here has used. All three conditions clear, so this slice
+merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Scope limit disclosed, not fixed
+
+A `reenvio` source now writes `finanzas_transitorio.json` exactly like an ordinary source (both call the
+same `enviar_entrada`), and `estado`/`alertas --json` already read it for ANY source regardless of
+provider -- but `_estado_wire_para` returns `None` outright for `proveedor == "reenvio"` before reaching this
+slice's own new `elif` at all (`"reenvio"` is not a value `buzon-estado-a-cuenta-v1.md`'s own contract
+accepts yet, named by `BUZON-REENVIO-RECEPTOR-1`'s own docstring, unchanged by this slice), so a `reenvio`
+source stuck on this condition reaches `estado`/`alertas --json` but never the Cuenta heartbeat -- the same
+pre-existing limit every other per-source alert already has for this one provider.
+
+### Open follow-ups, ranked
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+2. Per-message (rather than per-source) isolation tracking (`-AG`'s own item 2, unchanged): would need a new
+   field on each of the four providers' own listing calls -- a second, separate change.
+3. A 50 MB message body never capped before `html.parser` parses it (`-T`, unchanged): the one item in this
+   list that could plausibly cost a PASS, not only a message, if a pathological body ever arrived -- worth a
+   dedicated look before the smaller clarity items below, though none has been observed live.
+4. `FinanzasClient.reintentos_usados` not surfaced in `estado`/`historial.jsonl` (named twice by `-R`,
+   unchanged, small): an observability nicety -- how many retries a pass absorbed, not whether to alert at
+   all, which this slice already answers.
+5. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`, unchanged):
+   the highest-value remaining item needing a real account this slice has no access to.
+6. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged): needs its own documentation-
+   confirmed answer, never guessed.
+7. The Gmail-and-Zoho `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`, unchanged): neither provider has
+   a `carpetas`-style operator diagnostic at all yet, read or unread.
+8. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` (both unchanged),
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho, `BUZON-IMAP-FILENAME-
+   RFC2231-1` (cosmetic), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only).
+9. `duna-deploy-buzon`'s missing manual-pass subcommand, the hand-run `entrar` vs scheduled `sincronizar`
+   race on `credencial.bin` (`-AA`, not a corruption risk), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a
+   ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo), `total_diario.json`'s UTC-midnight label
+   (`-U`, a ruling), a far-past `Date` header trusted without bound (`-U`, a ruling).
+10. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named this exact item, TAKE FIRST: the top-ranked open follow-up `-AG`'s own section
+carried, first named by `-R` itself and carried unbuilt across five later sweeps. Mirrored the isolated-
+message alert's own machinery (`-AG`) field for field -- a new subset flag on the existing result types, a
+new per-source marker in the existing shape, a new `_entrada_*` helper wired into the same three existing
+surfaces -- rather than inventing anything new, per the build instructions' own guardrail.
