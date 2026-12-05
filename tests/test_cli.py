@@ -5440,3 +5440,78 @@ def test_alertas_json_auth_tiene_prioridad_sobre_silencio_info(
     assert cli.comando_alertas(config) == 0
     salida = json.loads(capsys.readouterr().out)
     assert [entrada["tipo"] for entrada in salida] == ["auth"]
+
+
+def test_sincronizar_con_otro_pase_vivo_ya_corriendo_no_lo_ejecuta(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA -- an operator running
+    `sincronizar` by hand while another invocation (the timer's own, or
+    another manual one) is still active must be refused cleanly, never
+    race the first one's own cursor/historial/estado writes. `bloqueo.py`
+    is exercised for real here, not monkeypatched, and the held lock's own
+    pid is THIS test process's -- genuinely alive -- so no source is ever
+    touched at all."""
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    from duna_buzon import bloqueo
+
+    bloqueo.adquirir_bloqueo_pasada(config.directorio_datos)
+    try:
+        assert cli.comando_sincronizar(config) == 1
+        salida = capsys.readouterr()
+        assert "another sincronizar pass is already running" in salida.err
+        assert str(os.getpid()) in salida.err
+        # Never ran: no estado.json for the one configured source at all.
+        assert not (tmp_path / "fuentes" / "hotmail-carlos" / "estado.json").exists()
+    finally:
+        bloqueo.liberar_bloqueo_pasada(config.directorio_datos)
+
+
+def test_sincronizar_libera_el_bloqueo_al_terminar_asi_el_siguiente_pase_corre(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon import bloqueo
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    assert not (tmp_path / bloqueo.NOMBRE_ARCHIVO).exists()
+    # A second, sequential pass is never blocked by the first one's own,
+    # already-released lock.
+    assert cli.comando_sincronizar(config) == 0
+
+
+def test_sincronizar_reclama_un_bloqueo_cuyo_dueno_ya_no_existe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The spec's own 'a stale lock that blocks every future pass' risk: a
+    prior pass killed without releasing (OOM, systemd's own
+    `TimeoutStartSec`, a host crash) must not wedge every later pass
+    forever."""
+    from duna_buzon import bloqueo
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    _escribir_fuente_y_reglas(tmp_path)
+    (tmp_path / bloqueo.NOMBRE_ARCHIVO).write_text("4242", encoding="ascii")
+    monkeypatch.setattr(bloqueo, "_proceso_vivo", lambda pid: False)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+    assert capsys.readouterr().err == ""
