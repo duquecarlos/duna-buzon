@@ -45,6 +45,17 @@ _VARS_CUENTA = (_VAR_CUENTA_URL, _VAR_CUENTA_CLIENT_ID, _VAR_CUENTA_CLIENT_SECRE
 # access key id/secret are the "read/write R2 API token" Carlos pastes
 # through the host's own hidden secret prompt (see
 # `runbooks/reenvio-cloudflare.md`), never this connector's own guess.
+#
+# BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT -- unlike `BUZON_FINANZAS_URL`/
+# `BUZON_CUENTA_URL`, the endpoint used to have NO scheme/shape check at
+# all: a malformed value (missing scheme, no hostname) was never silent --
+# `r2.py`'s own first real HTTP call still fails loudly -- but only once a
+# pass actually reaches it, deep inside a `reenvio` source's own run,
+# instead of at startup where every other URL-shaped setting here already
+# fails. `_validar_url_reenvio_r2` closes that gap with the exact same
+# "http:// or https://, real hostname" check `_validar_url_cuenta` already
+# applies -- R2 is a separate service, not this connector's own loopback
+# peer (invariant 3 is Finanzas-only), so no loopback requirement here either.
 _VAR_REENVIO_R2_ENDPOINT = "BUZON_REENVIO_R2_ENDPOINT"
 _VAR_REENVIO_R2_BUCKET = "BUZON_REENVIO_R2_BUCKET"
 _VAR_REENVIO_R2_ACCESS_KEY_ID = "BUZON_REENVIO_R2_ACCESS_KEY_ID"
@@ -140,15 +151,23 @@ def _validar_url_finanzas(url: str) -> str:
     return url
 
 
-def _validar_url_cuenta(url: str) -> str:
-    # Cuenta Duna is a separate service, not this connector's own loopback
-    # peer -- no loopback requirement here, only a sane scheme. Unlike
-    # Finanzas (invariant 3), nothing in this slice's build instructions
-    # asked for this URL to be loopback-only.
+def _validar_url_http_o_https(url: str, nombre: str) -> str:
+    # Shared by every URL-shaped setting that is a separate SERVICE, not
+    # this connector's own loopback peer -- no loopback requirement, only a
+    # sane scheme. Unlike Finanzas (invariant 3), nothing asks for these to
+    # be loopback-only.
     partes = urlsplit(url)
     if partes.scheme not in ("http", "https") or not partes.hostname:
-        raise ConfigError(f"{_VAR_CUENTA_URL} must be an http:// or https:// URL, got {url!r}")
+        raise ConfigError(f"{nombre} must be an http:// or https:// URL, got {url!r}")
     return url
+
+
+def _validar_url_cuenta(url: str) -> str:
+    return _validar_url_http_o_https(url, _VAR_CUENTA_URL)
+
+
+def _validar_url_reenvio_r2(url: str) -> str:
+    return _validar_url_http_o_https(url, _VAR_REENVIO_R2_ENDPOINT)
 
 
 def _horas_positivas_desde_entorno(entorno: Mapping[str, str], nombre: str, predeterminado: int) -> int:
@@ -203,7 +222,7 @@ def _reenvio_r2_desde_entorno(
         faltante = next(nombre for nombre in _VARS_REENVIO_R2 if not valores[nombre])
         raise ConfigError(f"missing required environment variable: {faltante}")
     return (
-        valores[_VAR_REENVIO_R2_ENDPOINT],
+        _validar_url_reenvio_r2(valores[_VAR_REENVIO_R2_ENDPOINT]),  # type: ignore[arg-type]
         valores[_VAR_REENVIO_R2_BUCKET],
         valores[_VAR_REENVIO_R2_ACCESS_KEY_ID],
         valores[_VAR_REENVIO_R2_SECRET_ACCESS_KEY],
