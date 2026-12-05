@@ -354,6 +354,50 @@ def test_fecha_de_encabezado_futura_sin_clave_con_marca_confiable_se_mantiene() 
     assert origen.recibido_en == datetime.datetime(2099, 1, 1, tzinfo=datetime.UTC)
 
 
+def test_fecha_de_encabezado_pasada_mas_alla_del_margen_se_descarta_por_la_de_la_clave() -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AL -- `-U`'s own follow-up #2:
+    a sender's clock stuck at (or near) the Unix epoch is exactly as
+    implausible, next to the object's own trusted upload time, as a
+    far-future header is -- the trusted key timestamp wins instead,
+    exactly like the far-future case."""
+    mensaje = MIMEText("Se realizo un cargo de $100.", "plain")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Thu, 01 Jan 1970 00:00:00 +0000"
+    origen = extraer_origen(
+        mensaje.as_bytes(), clave_objeto="pendientes/x/20261201T100500123Z-abc.eml"
+    )
+    assert origen.recibido_en == datetime.datetime(2026, 12, 1, 10, 5, 0, 123000, tzinfo=datetime.UTC)
+    assert origen.id_externo == "pendientes/x/20261201T100500123Z-abc.eml"
+
+
+def test_fecha_de_encabezado_pasada_dentro_del_margen_se_mantiene() -> None:
+    """A header a few years old, well inside `MARGEN_RELOJ_PASADO`, is left
+    exactly as before this slice: the header still wins, no false positive
+    on a plausible (if unusual) old forward."""
+    mensaje = MIMEText("Se realizo un cargo de $100.", "plain")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Tue, 01 Dec 2020 10:00:00 +0000"
+    origen = extraer_origen(
+        mensaje.as_bytes(), clave_objeto="pendientes/x/20261201T100500000Z-abc.eml"
+    )
+    assert origen.recibido_en == datetime.datetime(2020, 12, 1, 10, 0, 0, tzinfo=datetime.UTC)
+
+
+def test_fecha_de_encabezado_pasada_sin_clave_con_marca_confiable_se_mantiene() -> None:
+    """With no trusted key timestamp to check against, the guard has
+    nothing to compare and leaves the far-past header exactly as it was
+    before this slice -- the same residual gap the far-future case already
+    documents above."""
+    mensaje = MIMEText("Se realizo un cargo de $100.", "plain")
+    mensaje["From"] = "alertas@banco-ejemplo.com"
+    mensaje["Subject"] = "Aviso de cargo"
+    mensaje["Date"] = "Thu, 01 Jan 1970 00:00:00 +0000"
+    origen = extraer_origen(mensaje.as_bytes(), clave_objeto="pendientes/x/sin-marca.eml")
+    assert origen.recibido_en == datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+
+
 def test_charset_de_cuerpo_desconocido_no_bloquea_la_extraccion() -> None:
     """A `Content-Type` `charset` parameter that is not a codec Python
     recognises (a typo, or a name this client has simply never seen) must
