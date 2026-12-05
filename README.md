@@ -2068,6 +2068,60 @@ re-opening either file to check. Removed from the ranked list below.
    `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
 
+### `rebobinar-cursor --aplicar` now takes the pass lock (BUZON-REBOBINAR-CURSOR-BLOQUEO-1, 2026-12-04)
+
+Closes the follow-up named above (item 2's own `BUZON-REBOBINAR-CURSOR-BLOQUEO-1`). `comando_rebobinar_
+cursor` in `cli.py` wrote `cursor.json`/`cursor_proveedor.json` directly, outside `bloqueo.py`'s own
+pass-level lock entirely -- an operator rewinding a source's cursor by hand while a `sincronizar` pass for
+that SAME source was mid-flight could race that pass's own read-modify-write of the same files, and
+whichever of the two finished last would silently overwrite the other's: mail then gets skipped (the
+pass's own advance lost under the rewind) or re-read and re-counted (the rewind lost under the pass's own
+advance).
+
+The `--aplicar` write path now calls `bloqueo.adquirir_bloqueo_pasada`/`liberar_bloqueo_pasada` around its
+two writes, the same lock `comando_sincronizar` already holds for the whole pass
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`) -- refusing with the identical one-line, content-free
+`error:` and non-zero exit when a live pass already holds it, never blocking. The dry-run path (the
+default) still never touches the lock, since it writes nothing.
+
+Proven by 3 new tests in `tests/test_cli.py`: `--aplicar` against a genuinely held lock (a real, live pid --
+this test process's own) leaves `cursor.json` completely untouched and prints the same refusal
+`sincronizar` itself prints; a normal `--aplicar` run releases the lock so a later pass is never blocked by
+it; and the dry-run path still succeeds while a pass holds the lock, since it never needs it.
+
+No schema or migration change (the lock file's own shape is unchanged; this slice only widens WHO takes
+it). No cross-repo contract change (Finanzas, Cuenta Duna and the R2 wire are untouched). No customer-facing
+bytes (Carlos is this system's own administrator running this CLI by hand).
+
+#### Open follow-ups, ranked
+
+1. **`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`'s "message retried forever"** -- a message a provider
+   isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, on every later pass with no
+   threshold or escalation: `alerta.py` still has no such entry, re-verified by reading the file directly.
+   Ranked first of what remains: unlike every item below it, this one is a message that keeps getting
+   silently retried forever with no operator-visible signal, the same "silent, ongoing" shape that made
+   `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` worth taking first. Not built this round: a correct fix needs new
+   per-message-or-per-source retry-count state (`alerta.py` has no such concept today) and a new `ALERTA`
+   type surfaced through `alertas --json` -- a second, separate change from this slice's own one-defect
+   budget, not a same-sized widening of code already in hand the way this slice's own fix was.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+3. Every other follow-up this file already carried (item 2 above, minus `BUZON-REBOBINAR-CURSOR-BLOQUEO-1`
+   itself, now closed): `duna-deploy-buzon`'s missing manual-pass subcommand, the hand-run `entrar` vs
+   scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption risk),
+   `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`
+   (cross-repo), `total_diario.json`'s UTC-midnight label (`-U`, a ruling), a far-past `Date` header trusted
+   without bound (`-U`), a source stuck on the same transient Finanzas failure with no dedicated alert
+   (`-R`, `alerta.py` untouched), `gmail.py`'s listing order unconfirmed
+   (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`), `zoho.py` never setting `es_html` (`-S`), the Gmail-and-Zoho
+   `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822`
+   gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser`
+   (`-T`), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only).
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
 ## Gate
 
 ```

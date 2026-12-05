@@ -14799,3 +14799,140 @@ by a SPECIAL-USE flag change is the same silent, permanent loss of correctly-fil
 first, just one layer narrower. The same census also surfaced two items the ledger had kept listing as open
 for ten-plus sweeps after the code that closed them had already shipped -- corrected here rather than left
 for a fifteenth sweep to repeat.
+
+## BUZON-REBOBINAR-CURSOR-BLOQUEO-1 -- `rebobinar-cursor --aplicar` now takes the pass lock (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving ... don't let anyone to get caught, and put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named a specific item to take first,
+re-verified open by `-AE`'s own census (`-AE`'s ranked list, item 2): `comando_rebobinar_cursor` in
+`cli.py` writes `cursor.json`/`cursor_proveedor.json` directly and never calls `bloqueo.
+adquirir_bloqueo_pasada`, so a rewind that overlaps a running `sincronizar` pass for the SAME source can
+be overwritten or interleaved with that pass's own read-modify-write of the same files -- mail then gets
+skipped (the pass's own advance lost under the rewind) or re-read and re-counted (the rewind lost under
+the pass's own advance).
+
+### Census, re-verified against the code before building
+
+Read `-AE`'s own ranked list and confirmed `BUZON-REBOBINAR-CURSOR-BLOQUEO-1` still genuinely open by
+reading `cli.py` directly: `comando_rebobinar_cursor` (then at line 1974) computed the rewound cursor and,
+on `--aplicar`, called `modulo_cursor.guardar_cursor_atomico` and `modulo_cursor.borrar_cursor_proveedor`
+with no call to `modulo_bloqueo` anywhere in the function, even though `cli.py` already imports
+`bloqueo` as `modulo_bloqueo` and `comando_sincronizar` already holds that same lock
+(`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AA`) for its own entire pass. This was the dispatch's own named
+"TAKE FIRST" item, so no further ranking pass over the rest of the backlog was needed before building it;
+`-AE`'s own full list of everything else (`BUZON-ZOHO-MENSAJE-AUSENTE-1`, the "message retried forever"
+`-T` item, the `-U` rulings, the `-R` alert gap, `gmail.py`'s listing order, `zoho.py`'s `es_html`, the
+Gmail/Zoho `carpetas` gap, and the rest) was re-read and found unchanged by this slice's own diff -- none
+of them touch `cli.py`'s `comando_rebobinar_cursor` or `bloqueo.py`.
+
+Considered building the dispatch's own conditional second item too (`-T`'s "message retried forever", a
+threshold using the existing alertas machinery) since this slice's own fix landed small, but did not: a
+correct fix needs new per-message-or-per-source retry-count state that `alerta.py` has no concept of
+today, plus a new `ALERTA` type surfaced through `alertas --json` -- a second, separate change, not a
+same-sized widening of code already in hand. Named as the top remaining follow-up below instead of
+attempted here, consistent with this round's own value ranking (mail lost or duplicated first, a silent
+stop second, operator clarity third): the lock race is squarely the first tier (mail can be skipped or
+re-counted), the retried-forever gap is the third (an operator-visibility gap, not a loss by itself, since
+`omitidos_por_error_proveedor` is already counted every pass).
+
+### What this slice built
+
+`comando_rebobinar_cursor`'s `--aplicar` path now calls `modulo_bloqueo.adquirir_bloqueo_pasada` before
+its two writes and `modulo_bloqueo.liberar_bloqueo_pasada` in a `finally`, the identical pattern
+`comando_sincronizar` already uses for its own pass. Finding the lock already held by a live process,
+it prints the same one-line, content-free `error: another sincronizar pass is already running (pid=...)`
+`comando_sincronizar` already prints, to stderr, and returns 1 -- never blocking, never touching
+`cursor.json`/`cursor_proveedor.json` at all. The dry-run path (the default, no `--aplicar`) is unchanged:
+it writes nothing, so it never touches the lock and still succeeds even while a pass is running.
+
+No schema or migration change -- `bloqueo.py`'s own lock-file shape (a PID in plain text under
+`sincronizar.lock`) is completely unchanged; this slice only widens WHO takes that same lock, reusing the
+module's own public functions as they already exist. No cross-repo contract or DTO change -- Finanzas',
+Cuenta Duna's and Graph's own request/response shapes are untouched; this command never talks to any of
+them. No customer-facing bytes -- this repository has no product or UI, and Carlos is this system's own
+administrator running this CLI by hand, the same precedent every earlier slice here has used.
+
+### Tests, measured
+
+3 new tests in `tests/test_cli.py`:
+
+- `test_rebobinar_cursor_aplicar_con_pase_vivo_ya_corriendo_no_escribe` -- `bloqueo.py` exercised for
+  real, not monkeypatched, with the held lock's own pid genuinely alive (this test process's own):
+  `comando_rebobinar_cursor(..., aplicar=True)` against a source with an existing cursor returns 1, prints
+  the same `"another sincronizar pass is already running"` text with this process's own pid, and the
+  cursor on disk is proven unchanged afterward (reloaded equal to the pre-existing value).
+- `test_rebobinar_cursor_aplicar_libera_el_bloqueo_al_terminar` -- a normal `--aplicar` run leaves no
+  `sincronizar.lock` file behind.
+- `test_rebobinar_cursor_dry_run_con_pase_vivo_ya_corriendo_no_se_bloquea` -- the dry-run path still
+  returns 0 while a pass genuinely holds the lock, proving it never calls into `bloqueo.py` at all.
+
+Targeted run on this slice's own final tree:
+
+    uv run pytest tests/test_cli.py -k rebobinar -q
+    14 passed, 211 deselected in 1.96s
+
+Full gate, run once on this same final tree (one foreground call, no background polling, no shell
+redirection -- `uv run pytest -q`):
+
+    uv run pytest -q
+    1374 passed, 24 skipped in 613.10s (0:10:13)
+
+Reconciled against this slice's own base (`main` at `4c27c85d204bb822954ee7fa2c5b9036eb6fdf5d` --
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AE`'s own ledger-entry commit, measured 1371 passed / 24 skipped
+one entry above): 1374 - 1371 = 3 new passed, matching the 3 new tests exactly, 24 - 24 = 0 new skipped,
+0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit on `feat/buzon-siguiente-seguimiento-2026-12-04-af`, branched from `main` at
+`4c27c85d204bb822954ee7fa2c5b9036eb6fdf5d` (this file's own prior entry) with no other change. Merged
+`--no-ff` into `main`.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database, and `bloqueo.py`'s own lock-file shape is
+unchanged; this slice only adds two already-existing function calls around an existing write path. No
+cross-repo contract or DTO change -- Finanzas, Cuenta Duna and the R2 wire are all entirely untouched by
+this command. No customer-facing bytes -- this repository has no product or UI, and Carlos is this
+system's own administrator running this CLI by hand, the same precedent every earlier slice here has used.
+All three conditions clear, so this slice merges on green without waiting for further approval, inside the
+standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. **`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-T`'s "message retried forever"** -- a message a provider
+   isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, on every later pass with no
+   threshold or escalation (`alerta.py` re-verified: still no such entry). Considered this round, not
+   built: needs new retry-count state plus a new `ALERTA` type, a separate change from this slice's own
+   one-defect budget. Ranked first of what remains under this round's own value order (mail lost or
+   duplicated first, a silent stop second, operator clarity third) only because `BUZON-REBOBINAR-CURSOR-
+   BLOQUEO-1` itself -- the one item actually in the first tier -- is now closed.
+2. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged, `-AD`/`-AE`): not buildable without a confirmed error code
+   from a live Zoho source or its own docs.
+3. Every other item `-AE`'s own list carried, re-verified unchanged by this slice's own diff (none touch
+   `cli.py`'s `comando_rebobinar_cursor` or `bloqueo.py`): `duna-deploy-buzon`'s missing manual-pass
+   subcommand, the hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a
+   corruption risk), `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-
+   CENSO-1` (cross-repo), `total_diario.json`'s UTC-midnight label (`-U`, a ruling), a far-past `Date`
+   header trusted without bound (`-U`), a source stuck on the same transient Finanzas failure with no
+   dedicated alert (`-R`, `alerta.py` untouched), `gmail.py`'s listing order unconfirmed
+   (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`), `zoho.py` never setting `es_html` (`-S`), the Gmail-and-Zoho
+   `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822`
+   gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser`
+   (`-T`), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only).
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named this exact item, re-verified open by `-AE`'s own census, as the one to take
+first: a rewind landing mid-pass could still silently lose or double mail, the same "mail lost or
+duplicated" tier `-AE`'s own ranking already put first. Took the lock `BUZON-SIGUIENTE-SEGUIMIENTO-
+2026-12-04-AA` had already built for `comando_sincronizar` and reused it exactly, rather than inventing a
+second locking scheme.
