@@ -14936,3 +14936,185 @@ first: a rewind landing mid-pass could still silently lose or double mail, the s
 duplicated" tier `-AE`'s own ranking already put first. Took the lock `BUZON-SIGUIENTE-SEGUIMIENTO-
 2026-12-04-AA` had already built for `comando_sincronizar` and reused it exactly, rather than inventing a
 second locking scheme.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AG -- a message a provider isolates is retried and re-skipped forever, now with an alert (2026-12-04)
+
+### Why
+
+Carlos, through the desk, 28 Nov ~00:35, relayed verbatim in this dispatch's own spec: "please keep
+everything moving ... don't let anyone to get caught, and put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec named a specific item to take first, carried as
+`-AF`'s own top-ranked open follow-up (item 1 of its "Open follow-ups, ranked"): the same message a
+provider isolates (`omitidos_por_error_proveedor`) is retried, and re-skipped, on every later pass forever,
+with no counter or escalation anywhere ever naming how long that had been going on -- named identically,
+across many rounds, back to `-W`.
+
+### Census, re-verified against the code before building
+
+Read `alerta.py` directly: no marker file anywhere in it tracked a per-pass streak of anything --
+`auth_fallando_desde`, `ultimo_visto_en`, `primera_pasada_en` and the two `carpetas_*` maps are the only
+five markers that existed, none of them a count. Read `cli.py`'s `_ejecutar_una_fuente` directly:
+`omitidos_proveedor = getattr(proveedor, "omitidos_por_error_proveedor", 0)` was read every pass and folded
+into `registro.linea_resumen`/`_agregar_historial`, but nothing downstream of that line persisted it across
+passes or fed `_entrada_rechazo_permanente`'s own sibling check, `_estado_wire_para`, `comando_estado` or
+`comando_alertas`. Confirmed the dispatch's own spec restated the Finanzas-facing wire correctly by reading
+`cuenta.py` directly: `FuenteEstadoWire.alerta` (`cuenta.py:92`) already accepts the string `"error"` as one
+of its members (`AlertaEstadoWire`), the SAME value `rechazo_permanente` already sends -- so reaching it for
+a THIRD reason needed no new wire member, confirmed before writing any code rather than assumed.
+
+Collected every open follow-up this file's own last twelve entries (`-AF` down to `-U`) named and still
+carried forward unchanged, ranked by the same value order this round's own spec gave (mail lost or
+duplicated first, a silent stop second, operator clarity third): `BUZON-ZOHO-MENSAJE-AUSENTE-1` (not
+buildable without a confirmed Zoho error code), `duna-deploy-buzon`'s missing manual-pass subcommand, the
+`entrar`/`sincronizar` credential race (`-AA`, not a corruption risk), two rulings (`BUZON-REENVIO-TOKEN-
+REVOCADO-LIMPIEZA-1`, `total_diario.json`'s UTC-midnight label), one cross-repo census
+(`BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`), a far-past `Date` header trusted without bound, a transient
+Finanzas failure with no dedicated alert, `gmail.py`'s unconfirmed listing order, `zoho.py` never setting
+`es_html`, the Gmail/Zoho `carpetas` gap, two attachment-metadata follow-ups, `BUZON-STATUS-BACKLOG-
+AUTOMATICO-1`, the nested `message/rfc822` gap for Zoho, an RFC2231 filename cosmetic, a 50 MB body never
+capped before `html.parser`, and a consistency-only R2 endpoint item -- none of these is a real defect with
+a mail-loss or silent-stop shape the way the isolated-message gap is; this dispatch's own spec named the
+isolated-message item as the one to take first, and nothing in this census out-ranked it.
+
+### What this slice built
+
+`alerta.py` gets one new marker, `aislados.json` (`cargar_aislados_consecutivos`/`marcar_aislados_
+consecutivos`): the number of CONSECUTIVE passes, ending with the most recent one, where this source's own
+provider isolated at least one message. `cli.py`'s `_ejecutar_una_fuente` writes it every pass, right after
+reading `omitidos_proveedor` -- one more than the stored count when this pass isolated anything, `0`
+(which DELETES the marker, exactly like `limpiar_auth_fallando` does) the moment a pass has nothing
+isolated at all. A new `UMBRAL_AISLADOS_CONSECUTIVOS = 3` (a named constant, with its own reason comment:
+one pass is plausibly a one-off blip a provider's own in-pass retry already absorbs elsewhere; three in a
+row is long past that) drives a new `_entrada_mensaje_aislado`, wired into `comando_estado` and
+`comando_alertas` at the same priority `_entrada_rechazo_permanente` already has -- checked after auth,
+before silence, since a source stuck retrying one isolated message is not "silent" either (every OTHER
+message in it still flows, so `ultimo_visto_en` keeps moving and the silence check would never catch it on
+its own). `_estado_wire_para` gets a third `elif` reaching the SAME already-agreed `alerta="error"` value
+`rechazo_permanente` already sends, for this new reason. The message itself keeps being retried exactly as
+before this slice; this only makes the fact that it is stuck visible to a person, as the follow-up asked
+for.
+
+Tracking is per SOURCE, not per literal message identity: no provider today exposes WHICH UID or row was
+isolated, only a count (`omitidos_por_error_proveedor`), and giving it that identity would mean a new field
+on each of the four providers' own listing calls (`cliente_imap.py`, `gmail.py`, `graph.py`, `zoho.py`) --
+a second, separate change, not a same-sized widening of code already in hand. In the common case this
+repository's own invariant already describes -- the cursor frozen on exactly one stuck message per source,
+since a provider isolates deterministically and the cursor can never advance past it -- a per-source streak
+and a per-message streak are the same number; named as the top remaining follow-up below rather than
+guessed at here.
+
+No schema or migration change -- `alerta.py`'s new marker is the SAME per-source JSON-file shape every
+other marker in it already is (a single small JSON object, AES-256-GCM-encrypted via `cripto.
+escribir_archivo_sensible`, 0600 where the OS supports it); this repository has no database. No cross-repo
+contract or DTO change -- `cuenta.py`'s `FuenteEstadoWire.alerta` already accepts `"error"`; this slice
+sends that SAME already-agreed value for a new reason, never a new member, and Finanzas and the R2 wire are
+both untouched. No new outward channel -- `alertas --json` and the Cuenta heartbeat both already exist and
+already carry this exact wire value for a different reason; this slice gives Buzon a new REASON to use
+machinery that was already reaching Main's hub check and Cuenta Duna before this slice. No customer-facing
+bytes -- this repository has no product or UI, and Carlos is this system's own administrator running this
+CLI by hand, the same precedent every earlier slice here has used.
+
+### Tests, measured
+
+5 new tests in `tests/test_alerta.py` (the marker's own load/clear/overwrite shape, the same shape
+`marcar_auth_fallando`'s own tests already use): no marker reads as `0`; writing and reading back a count;
+writing twice keeps the SECOND number (unlike `marcar_primera_pasada`'s own set-once marker); writing `0`
+over an existing marker deletes the file; writing `0` with no marker present does not fail.
+
+10 new tests in `tests/test_cli.py`:
+
+- `test_estado_mensaje_aislado_por_debajo_del_umbral_no_alerta` / `test_estado_mensaje_aislado_en_el_
+  umbral_alerta` -- below `UMBRAL_AISLADOS_CONSECUTIVOS` neither `estado` prints anything; at it, the exact
+  ALERTA line with the remedy text.
+- `test_estado_mensaje_aislado_tiene_prioridad_sobre_silencio` / `test_estado_auth_tiene_prioridad_sobre_
+  mensaje_aislado` / `test_estado_rechazo_permanente_tiene_prioridad_sobre_mensaje_aislado` -- the same
+  priority order `_entrada_rechazo_permanente`'s own tests already proved for themselves, now proved for
+  this new alert against each of the other three.
+- `test_alertas_json_lista_mensaje_aislado` / `test_alertas_json_por_debajo_del_umbral_no_lista_nada` --
+  the machine-readable twin of the two `estado` tests above.
+- `test_estado_wire_para_mensaje_aislado_manda_alerta_error` / `test_estado_wire_para_mensaje_aislado_no_
+  pisa_la_alerta_de_auth` -- the Cuenta heartbeat sends `alerta="error"` for it, unless auth is already
+  failing (checked first, unchanged).
+- `test_sincronizar_cuenta_consecutivas_y_una_pasada_limpia_las_reinicia` -- end to end through
+  `comando_sincronizar`, exactly the three cases the dispatch's own spec asked to be proven: below the
+  threshold (`UMBRAL_AISLADOS_CONSECUTIVOS - 1` consecutive isolating passes) `alertas --json` returns
+  `[]`; AT the threshold (one more isolating pass) it returns exactly one `"tipo": "mensaje_aislado"` entry
+  with `pasadas_consecutivas` equal to the threshold; a further pass with NOTHING isolated (a success)
+  clears it back to `[]`.
+
+Targeted run on this slice's own final tree:
+
+    .venv/Scripts/python.exe -m pytest tests/test_alerta.py tests/test_cli.py -q -k "aislado or rechazo_permanente"
+    23 passed, 236 deselected in 5.04s
+
+    .venv/Scripts/python.exe -m pytest tests/test_cli.py tests/test_alerta.py -q
+    258 passed, 1 skipped in 80.47s
+
+Full gate, run once on this slice's own final tree (one foreground call, no background polling, no shell
+redirection -- `--junitxml` is the runner's own artifact, read with no shell redirection involved):
+
+    .venv/Scripts/python.exe -m pytest -q --junitxml=.gate-out/gate-ag.xml
+    1389 passed, 24 skipped in 240.68s (0:04:00)
+
+Reconciled against this slice's own base (`main` at `2d08ae1fb77bae0e3491d7923388fb947c1356de` --
+`BUZON-REBOBINAR-CURSOR-BLOQUEO-1`'s own ledger-entry commit, measured 1374 passed / 24 skipped one entry
+above): 1389 - 1374 = 15 new passed, matching the 10 new `test_cli.py` functions plus the 5 new
+`test_alerta.py` functions exactly (`git diff 2d08ae1...feat/buzon-siguiente-seguimiento-2026-12-04-ag --
+tests/test_cli.py tests/test_alerta.py | grep -c '^+def test_'` = 15); 24 - 24 = 0 new skipped, 0 new
+failures, nothing pre-existing broke.
+
+### Tree identity
+
+Slice commit (`d57e1ca96a6f5bd2949eea4238ab40eea653e03d`) on `feat/buzon-siguiente-seguimiento-2026-12-04-ag`,
+branched from `main` at `2d08ae1fb77bae0e3491d7923388fb947c1356de` (this file's own prior entry) with no
+other change. Merged `--no-ff` into `main` as `aef149f5ba7123450743121aa77c72245b5f1682`; the merge
+commit's own tree (`a06084007a8ee65aeea11ace6d5577904ff9c705`) is IDENTICAL to the branch tip's own tree
+(same hash, measured with `git rev-parse <ref>^{tree}}` on both), so the merge itself changed nothing beyond
+fast-forwarding history.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- `alerta.py`'s new marker is the same per-source JSON-file shape every sibling
+marker already is; this repository has no database. No cross-repo contract or DTO change -- `cuenta.py`'s
+`FuenteEstadoWire.alerta` already accepts the `"error"` value this slice sends for a new reason; Finanzas
+and the R2 wire are both untouched, and `cuenta.py` itself is not in this slice's own diff at all. No
+customer-facing bytes -- this repository has no product or UI, and Carlos is this system's own
+administrator running this CLI by hand, the same precedent every earlier slice here has used. All three
+conditions clear, so this slice merges on green without waiting for further approval, inside the standing
+deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Open follow-ups, ranked
+
+1. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+2. Per-message (rather than per-source) isolation tracking (named above, under "What this slice built"):
+   today's fix counts consecutive PASSES where a source isolated at least one message, not a specific
+   message's own identity, since no provider exposes which UID or row was isolated. Two SEPARATE messages
+   isolated in alternating passes (one clears, the other appears) would read as one continuous streak.
+   Would need a new field on each of the four providers' own listing calls -- a second, separate change.
+3. Every other follow-up `-AF`'s own section carried forward (its own item 3), re-verified unchanged by
+   this slice's own diff (none touch `alerta.py`'s pre-existing markers or any file outside `alerta.py`'s
+   new marker and `cli.py`'s new alert path): `duna-deploy-buzon`'s missing manual-pass subcommand, the
+   hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption risk),
+   `BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1` (a ruling), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`
+   (cross-repo), `total_diario.json`'s UTC-midnight label (`-U`, a ruling), a far-past `Date` header trusted
+   without bound (`-U`), a source stuck on the same transient Finanzas failure with no dedicated alert
+   (`-R`, `alerta.py`'s OTHER markers untouched by this slice), `gmail.py`'s listing order unconfirmed
+   (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`), `zoho.py` never setting `es_html` (`-S`), the Gmail-and-Zoho
+   `carpetas` gap (`BUZON-CARPETAS-CONTEO-NO-LEIDAS-1`), `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` /
+   `BUZON-GMAIL-RFC822-SIN-FILENAME-1`, `BUZON-STATUS-BACKLOG-AUTOMATICO-1`, the nested `message/rfc822`
+   gap for Zoho, `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic), a 50 MB body never capped before `html.parser`
+   (`-T`), `BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` (`-X`, consistency-only).
+4. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-CENSO-1`,
+   `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+### Attribution
+
+Carlos, through the desk, asked that every queue keep moving (`ORCH-CARLOS-DELEGATES-TIER-1-1`). This
+dispatch's own spec named this exact item -- the top-ranked open follow-up `-AF`'s own section carried --
+as the one to take first: a message retried and re-skipped forever with nobody told is exactly the
+"operator clarity" tier this round's own value order names third, and nothing ranked above it survived this
+slice's own re-verification against the code. Reused the existing `alerta.py`/`alertas --json`/Cuenta-
+heartbeat machinery exactly as it already is, rather than inventing a new channel, per the build
+instructions' own guardrail.
