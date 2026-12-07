@@ -17217,3 +17217,160 @@ process.
 8. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+---
+
+## BUZON-VARIAS-PERSONAS-1 -- a pass serves every Finanzas Personal user Cuenta Duna lists, behind a
+switch (2026-12-07)
+
+### Why
+
+Carlos, 3 Dec 2026, typed to the Personal desk: "Bank emails for Finanzas Personal users: C" -- every
+person gets a private forwarding address. Cuenta Duna already issues the address and lists the people
+(`GET /servicio/fuentes`, live at `df8ff8b`) and signs who each one is (audience `finanzas-buzon`);
+this connector still served exactly one person. Investigated read-only by
+`BUZON-VARIAS-PERSONAS-INV-1` (OBSERVED, re-read by the orchestrator on `bb9efb4`); this slice builds
+the change `ORCH-CARLOS-DELEGATES-TIER-1-1` authorised, off by default.
+
+### What changed, by decision
+
+1. **The switch**: `BUZON_VARIAS_PERSONAS` (`config.py`), parsed like every other on/off variable
+   here (`"1"`/`"true"`), default off. On without Cuenta Duna configured: refused at config load,
+   naming both variables, never a later crash mid-pass. Added to `deploy/host/env-permitidas.json`,
+   pattern `^(0|1)$`, same shape as `BUZON_ENVIAR_ORIGEN`/`BUZON_ENVIAR_ESTADO_CUENTA`.
+2. **The configured person and every local source keep today's path completely** -- unchanged code,
+   unchanged tests, run FIRST. They are excluded from the new path (`_ejecutar_varias_personas` skips
+   `config.cuenta_sub` out of the personas list Cuenta Duna returns), so nobody is served twice.
+3. **Whose source it is**: `fuentes.FuenteConfig` gains `cuenta_sub` (optional, `origen="cuenta"`
+   only); `fuentes.cuenta_sub_efectiva` falls back to `token_finanzas_ref`, which `_pull_fuentes_
+   cuenta` has always set to the owning person's own sub, for a `fuente.json` written before this
+   slice. A source id Cuenta Duna returns under a DIFFERENT sub than the one already on disk is
+   refused and counted (`conflictos`), never reparented or run.
+4. **The list, then each person's own pull**: `cuenta.CuentaClient` gains `listar_personas`
+   (`GET /servicio/fuentes`, paginated, no `{sub}`) and `crear_asercion` (`POST /servicio/aserciones`);
+   its existing `sub` becomes an optional call-time override on every per-person method
+   (`listar_fuentes`, `enviar_estado`, `enviar_confirmacion_reenvio`, `consultar_remitente_reenvio`),
+   so ONE shared client (`sub=None` at construction) serves every other person, while the configured
+   person's own client is unchanged. `cli._listar_personas_cuenta` reads every page before acting; a
+   repeated cursor or over 1,000 pages is a failed list, touching nobody. A person missing from a
+   COMPLETE list is inactivated exactly like today's revoked source, scoped to HER OWN sources only --
+   this slice's own `test_persona_ausente_de_lista_completa_se_inactiva_solo_a_ella` caught a REAL bug
+   in the EXISTING single-person pull while pinning this: `_pull_fuentes_cuenta`'s own inactivation
+   loop had no ownership filter at all, so turning this switch on would have inactivated every OTHER
+   person's source on every single pass. Fixed in the same commit, scoped by `cuenta_sub_efectiva`.
+5. **Posting**: `finanzas.FinanzasClient.enviar_entrada` takes an optional `obtener_asercion` callback,
+   called fresh on EVERY POST attempt (first and every in-pass retry), header `X-Duna-Asercion`, no
+   `Authorization` -- the bearer-token path (`obtener_asercion=None`) is byte-identical to before.
+   Two new estados only that credential can produce: `usuario_no_existe` (Finanzas' 404 with that
+   exact top-level `motivo`, or Cuenta's own 403 `sin_acceso`/404 `persona_no_encontrada` while
+   signing) -- that source stops for the pass, cursor unmoved, never a unit failure, never the
+   permanent-rejection alert; `cuenta_rechazo_cliente` (Cuenta refusing the `buzon` CLIENT itself, 401
+   or 422 `audiencia_no_permitida`) -- stops the REST of the varias-personas path for the pass and DOES
+   fail the unit. A 401 under an assertion gets one extra attempt with a freshly-minted assertion
+   before falling back to `retry`, a separate budget from the transient-class retry budget and never
+   reached at all on the bearer-token path. Cuenta unreachable/5xx while signing is `retry`, exactly
+   like a Finanzas 5xx today.
+6. **What gets through**: `reglas.Reglas` gains an explicit `aceptar_todo` sentinel
+   (`reglas_aceptar_todo`), distinct from empty `remitentes`/`palabras` (still "only ZIP/XML,
+   unconditionally"). A `reenvio` source belonging to another person with no `reglas.json` accepts
+   everything it was forwarded (the choice to forward it there IS the rule); any OTHER source kind
+   with no `reglas.json` is never even read -- no provider call, counted `sin_reglas`. A `reglas.json`
+   that exists is obeyed exactly like any other source's.
+7. **Heartbeats**: `_enviar_estado_a_cuenta` now scopes the configured person's own heartbeat to
+   exactly her own sources (local + her own Cuenta-pulled ones, byte-identical payload to before this
+   slice) and, with the switch on, sends ONE SEPARATE heartbeat per other person, each carrying ONLY
+   her own sources. One failed heartbeat never stops the next person's.
+8. **Operator view**: one count-only line per pass, printed ONLY with the switch on --
+   `personas: listados=<n> fallo_pull=<p> fuentes_corridas=<r> sin_reglas=<s> esperando_finanzas=<w>
+   inactivadas=<i> conflictos=<c>`. A pass with no active LOCAL source but a successful personas list
+   is normal with the switch on (`_comando_sincronizar_pasada`'s own early-exit guard now reads `not
+   activas and not config.varias_personas`): exit 0, revoked cleanup still runs. `estado`/`alertas
+   --json` keep their existing shape untouched.
+
+### Build notes
+
+`finanzas.py` imports `cuenta.CuentaPullError` inside `enviar_entrada` itself, not at module level --
+`cuenta.py` -> `registro.py` -> `sincronizar.py` -> `finanzas.py` is a genuine import cycle at
+module-load time that only a call-time import sidesteps, without restructuring either module.
+`_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` keep their EXACT existing 4-tuple return shape
+(three existing tests monkeypatch them with a fixed-arity fake) -- the two new estados are told apart
+by `cli.py`'s own multi-person loop through distinct, greppable `motivo` text
+(`sincronizar._motivo_usuario_no_existe`/`_motivo_cuenta_rechazo_cliente`, mirrored in `reenvio.py`),
+never a widened return tuple.
+
+### Gate, measured
+
+Collected on this slice's own final tree (`main`, post-merge), before running:
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1586 tests collected in 12.79s
+
+Run once, on the branch tip (`9b41bac`) before merging -- proven identical to the merge tree below, so
+never re-run for the merge itself:
+
+    uv run pytest -q
+    1562 passed, 24 skipped in 432.56s (0:07:12)
+
+1562 + 24 = 1586, matching the collected count exactly. Reconciled against this slice's own base
+(`main` at `bb9efb4` = `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT`'s ledger entry, which recorded 1521
+collected / 1497 passed + 24 skipped): 1586 - 1521 = 65 new collected, 1562 - 1497 = 65 new passed,
+24 - 24 = 0 new skipped -- 0 new failures, nothing pre-existing broke. (An earlier run on this same
+branch tip, before `test_cliente_imap.py`'s own `FinanzasClient` fake was fixed for `enviar_entrada`'s
+new keyword-only parameter, caught exactly that one failure; fixed in a separate commit, then this
+gate was the next run after.)
+
+### Tree identity
+
+Branch `feat/buzon-varias-personas-1` tip `9b41bac523c5b73a8fcb597d86bb61d48511e0ab`, tree
+`9f0335a212094dc001ac6c6844071a7eb329e6ca`, created from `main` at
+`bb9efb40bc63f9bc94ad3fea2b70a6fdb3e8edde` (confirmed: `git merge-base` against that commit equalled it
+exactly, so the branch carried no other change before this slice's own two commits). Merge commit
+`4178f65245ac55bf19d9f4a612f3923b09046847`, tree `9f0335a212094dc001ac6c6844071a7eb329e6ca` -- the
+exact same tree sha as the branch tip, proving the merge introduced no further change; the gate above
+was run once, on the branch tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; `fuentes.FuenteConfig`/`reglas.Reglas` each
+gain an optional dataclass field with a safe default, read by this connector's own code only, never a
+table or a migration. Cross-repo contract DOES change -- new Cuenta Duna calls (`GET /servicio/fuentes`
+with no `{sub}`, `POST /servicio/aserciones`) and a new Finanzas credential shape
+(`X-Duna-Asercion`, Finanzas' own 404 `motivo` field) -- explicitly authorised by this slice's own
+dispatch, in words: "THE MERGE PAST THE CROSS-REPO CONTRACT CONDITION IS AUTHORISED HERE, IN WORDS,
+under ORCH-CARLOS-DELEGATES-TIER-1-1." No customer-facing bytes, the same reasoning every earlier
+entry in this ledger has recorded: this repository has no product, no UI, and no customer or operator
+other than Carlos acting as this system's own administrator. Every new byte here is either
+operator-facing stdout (the new `personas: ...` summary line, same category as every other count-only
+line this connector already prints) or a wire payload sent only while `BUZON_VARIAS_PERSONAS` stays
+off by default -- unchanged for every deployment unless a human deliberately turns it on, per this
+slice's own approval reasoning ("off by default, so nothing changes on deploy; reversible"). Two of
+three conditions clear on their own; the third is pre-authorised in words -- this slice merges on
+green without waiting for further approval.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, dispatched by Main against `BUZON-VARIAS-PERSONAS-INV-1`'s own
+OBSERVED investigation (re-read by the orchestrator on `bb9efb4`), landing Carlos's own choice of
+3 Dec 2026. The switch itself stays off; turning it on is its own later go, once Finanzas' matching
+route is live (see `runbooks/varias-personas.md`).
+
+### Open follow-ups, ranked
+
+1. **Finanzas' own `POST /buzon/entradas` must accept `X-Duna-Asercion`** before this switch is useful
+   at all -- builds in parallel per this slice's own spec; until then every other person's source
+   stops every pass with `usuario_no_existe`, counted, never a unit failure, never silent.
+2. **UNVERIFIED against a live Cuenta Duna**: the exact JSON shapes of `GET /servicio/fuentes` and
+   `POST /servicio/aserciones` were read from this slice's own spec, restated verbatim from the
+   orchestrator -- never confirmed against `../cuenta/duna-cuenta-api`'s own merged code the way
+   `finanzas.py`'s own module docstring already holds itself to for the Finanzas wire. A sibling slice
+   building Cuenta's own side in parallel should either confirm or correct this against the real
+   route.
+3. A `reenvio` source's own Gmail-confirmation call and "who may post" gate now accept a `sub`
+   override (`cuenta.py`), but no test here exercises an ACTUAL mismatch between Cuenta's confirmed
+   `estado` and a cross-person sub -- low risk (the gate already fails closed on anything but
+   `"confirmado"`), named for whoever next touches `reenvio.py`'s own multi-person path.
+4. The per-person Cuenta heartbeat (decision 7) sends one `POST .../estado/{sub}` per OTHER person,
+   every pass, with no batching -- fine at the scale this slice was built for (a handful of Finanzas
+   Personal users), a candidate for revisiting if that number grows into the hundreds.
+5. Every open follow-up this file already carried before this slice (see the entry above) stays
+   exactly as it was -- none of them touched by this one.
