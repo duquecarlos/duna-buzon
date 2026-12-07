@@ -111,8 +111,8 @@ fuentes/<id>/historial.jsonl        -- this source's own last 20 pass summaries 
                                        oldest first), so `estado` can still show a pass before the latest one
                                        even after a pass that forwarded nothing or failed overwrote
                                        estado.json -- see `historial.py` and BUZON-ESTADO-HISTORIAL-PASADAS-1
-fuentes/<id>/total_diario.json     -- this source's own running total (vistos/reenviados/duplicados/omitidos/
-                                       pasadas) for ONE America/Bogota calendar date (never UTC's --
+fuentes/<id>/total_diario.json     -- this source's own running total (vistos/reenviados/duplicados/
+                                       ya_enviados/omitidos/pasadas) for ONE America/Bogota calendar date (never UTC's --
                                        BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP), surviving `historial.jsonl`'s
                                        own 20-pass window (at the timer's 10-minute cadence, roughly 3 hours) --
                                        see `historial.py` and BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-H
@@ -263,8 +263,14 @@ The commands:
   dedicated `ALERTA` of its own -- unlike an auth failure or a permanent rejection, it is visible only in
   `historial.jsonl`'s own `errors` field and in the exit code, a named follow-up below, not built by this slice.
 - `estado [--pasadas <n>]` -- prints every source's own cursor and last-pass counts, when that pass finished,
-  how many Graph retries it used, and -- for a Microsoft source -- the `$top` it was last using.
-  `omitidos_por_error_proveedor` also appears, but only when not zero: how many folders, messages or LIST
+  how many Graph retries it used, and -- for a Microsoft source -- the `$top` it was last using. Always among
+  those counts, right beside `reenviados`/`duplicados` (never hidden, even at 0): `ya_enviados` -- how many
+  messages this pass skipped LOCALLY because the 10-minute overlap window re-read one this SAME source had
+  already finished in an earlier pass, never posted and never answered by Finanzas at all
+  (`BUZON-YA-ENVIADOS-CONTADOR-1`). `duplicados` itself means ONLY a real Finanzas `200 duplicated` answer to
+  an entry this pass actually posted (before this counter existed, the two read identically: a desk reading
+  `duplicados=2` could not tell "Finanzas said duplicated twice" from "this source skipped its own overlap
+  twice without ever asking Finanzas"). `omitidos_por_error_proveedor` also appears, but only when not zero: how many folders, messages or LIST
   rows this pass's own provider skipped because it could not make sense of them -- an IMAP source's own
   broken folder or unparseable message (`BUZON-IMAP-MENSAJE-AISLADO-1`), a Gmail message this client could
   not fetch or parse, or a malformed Graph LIST row (both `BUZON-GMAIL-MENSAJE-AISLADO-1`; see "One broken
@@ -283,7 +289,7 @@ The commands:
   (`BUZON-REMITENTE-ORIGINAL-FUENTES-ORDINARIAS-1`, see "How an ordinary source now recovers the original
   sender" below). Nothing personal. Below that, a
   compact table of up to 5 PREVIOUS passes (`finalizado_en`, `vistos`, `reenviados`,
-  `duplicados`, `omitidos`, `errors`), most recent first, read from that source's own `historial.jsonl`
+  `duplicados`, `ya_enviados`, `omitidos`, `errors`), most recent first, read from that source's own `historial.jsonl`
   (`BUZON-ESTADO-HISTORIAL-PASADAS-1`) -- so a pass that forwarded nothing, or failed, no longer hides what
   the ones before it did; `--pasadas <n>` widens the table up to the 20 passes `historial.jsonl` itself keeps.
   A corrupt history line is skipped and noted once, by count, never raised. A source with no cursor yet also

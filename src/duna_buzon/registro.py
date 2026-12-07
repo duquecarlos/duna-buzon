@@ -1,6 +1,13 @@
 """The one line a pass ever prints: counts, the pass's own finish time,
 retry count (BUZON-GRAPH-TIMEOUT-1), for a Graph source the `$top` the LIST
-call was last using (BUZON-GRAPH-502-1), and -- only when nonzero, for a
+call was last using (BUZON-GRAPH-502-1), `ya_enviados` right beside
+`reenviados`/`duplicados` -- always shown, never hidden when zero, unlike
+every optional counter below -- how many messages this pass skipped LOCALLY
+because the overlap re-read one it already finished in an earlier pass,
+never posted and never answered by Finanzas at all (BUZON-YA-ENVIADOS-
+CONTADOR-1; `duplicados` itself means ONLY a real Finanzas `200 duplicated`
+answer, same as before BUZON-RELEE-ULTIMO-1 ever existed), and -- only when
+nonzero, for a
 provider that has one -- how many folders/messages that provider itself
 skipped rather than let block the rest of the pass (BUZON-IMAP-MENSAJE-
 AISLADO-1), plus how many messages an IMAP source's own date fallback
@@ -76,6 +83,7 @@ def linea_resumen(
         f"vistos={contadores.vistos}",
         f"reenviados={contadores.reenviados}",
         f"duplicados={contadores.duplicados}",
+        f"ya_enviados={contadores.ya_enviados}",
         f"omitidos_por_reglas={contadores.omitidos_por_reglas}",
         f"omitidos_por_413_422={contadores.omitidos_por_413_422}",
         f"adjuntos_descartados={contadores.adjuntos_descartados}",

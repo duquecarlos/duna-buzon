@@ -146,6 +146,21 @@ class Contadores:
     vistos: int = 0
     reenviados: int = 0
     duplicados: int = 0
+    # BUZON-YA-ENVIADOS-CONTADOR-1 -- a message skipped LOCALLY, before ever
+    # building a request, because its own raw provider id is already in
+    # `ids_ventana_inicial` (the overlap re-reading a message this SOURCE
+    # already finished in an earlier pass -- see `ejecutar_pasada`'s own
+    # `ids_ya_enviados` below). Never posted, never leaves this process.
+    # Counted here BECAUSE `BUZON-RELEE-ULTIMO-1` folded it into `duplicados`
+    # above -- the exact same counter a real Finanzas `200 duplicated`
+    # answer also increments -- so a desk reading `duplicados=2` after that
+    # slice could not tell "Finanzas said duplicated twice" from "this
+    # source skipped its own overlap twice without ever asking Finanzas",
+    # and the live proof that slice actually works (no repeated real POST)
+    # read identically to the case it was built to fix. From this slice on,
+    # `duplicados` means ONLY a real Finanzas `200 duplicated` answer again,
+    # exactly as it did before `BUZON-RELEE-ULTIMO-1` ever existed.
+    ya_enviados: int = 0
     omitidos_por_reglas: int = 0
     # A SUBSET of `omitidos_por_reglas` above, never a second total: how
     # many of those rule-skips carried a PDF/XML/ZIP attachment
@@ -567,12 +582,14 @@ def ejecutar_pasada(
             # is a fixed snapshot of before this loop started), so the
             # overlap re-listing it is the known, accepted cost of `cursor.
             # SOLAPE` -- never a reason to fetch its body/attachments or
-            # post it to Finanzas again. Counted as a duplicate (the exact
-            # observable outcome Carlos already reads for a Finanzas-side
-            # `duplicated` answer) -- cheaper here, since it never leaves
-            # this process at all.
+            # post it to Finanzas again. Counted as `ya_enviados`
+            # (BUZON-YA-ENVIADOS-CONTADOR-1) -- a DIFFERENT counter from a
+            # real Finanzas-side `duplicated` answer below, precisely
+            # because this message never leaves this process at all: no
+            # request was ever built or sent, so Finanzas never had a chance
+            # to answer anything.
             if mensaje.id in ids_ya_enviados:
-                contadores.duplicados += 1
+                contadores.ya_enviados += 1
                 _avanzar(mensaje)
                 continue
 
