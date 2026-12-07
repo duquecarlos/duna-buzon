@@ -5,11 +5,16 @@ secret (the credential lives apart, in `credencial.bin`, encrypted exactly
 like today's single `cache.bin` was) -- only the source's own identity and
 whether it is active.
 
-`token_finanzas_ref` names which Finanzas token this source posts with, for
-a future where more than one person's sources share this connector; today
-there is one person and one `FINANZAS_BUZON_TOKEN`, so every source's
-`fuente.json` carries the same ref and `FinanzasClient` keeps reading the
-token straight from `Config` (`BUZON-FUENTES-ESQUEMA-1`).
+`token_finanzas_ref` names which Finanzas credential this source posts
+with. For the configured person's own sources (local, or `origen="cuenta"`
+under `BUZON_CUENTA_SUB`) it is still that one shared `FINANZAS_BUZON_TOKEN`
+bearer token, read straight from `Config` (`BUZON-FUENTES-ESQUEMA-1`). With
+`BUZON_VARIAS_PERSONAS` on (`BUZON-VARIAS-PERSONAS-1`), a source pulled on
+behalf of ANOTHER person Cuenta Duna lists carries that person's own `sub`
+here too -- `cuenta_sub` below is the authoritative field for that; this
+one is kept for every source's own record of who it posts for, and as the
+fallback `cuenta_sub_efectiva` reads for a `fuente.json` written before
+that slice.
 
 `origen` (`BUZON-FUENTES-PULL-1`) tells `cli.py` where this source's own
 credential comes from: `"local"` (default, every source before this slice)
@@ -139,6 +144,16 @@ class FuenteConfig:
     # flags that case for reconnection rather than ever reading it.
     servidor_cuentas: str | None = None
     dominio_api: str | None = None
+    # BUZON-VARIAS-PERSONAS-1 -- only ever set for `origen == "cuenta"`:
+    # whose own person this source belongs to, the Cuenta Duna `sub` it was
+    # pulled under. `None` for a local source, always, and also `None` for
+    # a `fuente.json` written before this slice -- `cuenta_sub_efectiva`
+    # below falls back to `token_finanzas_ref`, which has always carried
+    # that same sub for an `origen == "cuenta"` source
+    # (`cli._pull_fuentes_cuenta`). A source's own id never moves to a
+    # different sub once written: `cli._pull_fuentes_persona` refuses to
+    # overwrite or run a source whose id already belongs to a different one.
+    cuenta_sub: str | None = None
 
     @property
     def etiqueta_registro(self) -> str:
@@ -255,6 +270,14 @@ def _fuente_desde_json(id_fuente: str, datos: dict) -> FuenteConfig:
             f"fuente.json for {id_fuente!r} names an invalid dominio_api: {dominio_api!r}"
         )
 
+    # BUZON-VARIAS-PERSONAS-1 -- absent (`None`) on every `fuente.json`
+    # written before this slice, and always `None` for a local source.
+    cuenta_sub = datos.get("cuenta_sub")
+    if cuenta_sub is not None and not isinstance(cuenta_sub, str):
+        raise FuenteInvalidaError(
+            f"fuente.json for {id_fuente!r} names an invalid cuenta_sub: {cuenta_sub!r}"
+        )
+
     return FuenteConfig(
         id=id_fuente,
         proveedor=proveedor,
@@ -269,6 +292,7 @@ def _fuente_desde_json(id_fuente: str, datos: dict) -> FuenteConfig:
         id_fuente_conectada=id_fuente_conectada,
         servidor_cuentas=servidor_cuentas,
         dominio_api=dominio_api,
+        cuenta_sub=cuenta_sub,
     )
 
 
@@ -299,6 +323,7 @@ def _contenido_fuente_json(fuente: FuenteConfig) -> bytes:
             "id_fuente_conectada": fuente.id_fuente_conectada,
             "servidor_cuentas": fuente.servidor_cuentas,
             "dominio_api": fuente.dominio_api,
+            "cuenta_sub": fuente.cuenta_sub,
         }
     ).encode("utf-8")
 
@@ -428,6 +453,22 @@ def id_fuente_conectada_efectiva(fuente: FuenteConfig) -> str | None:
     if fuente.id.startswith(_PREFIJO_ID_FUENTE_CUENTA):
         return fuente.id[len(_PREFIJO_ID_FUENTE_CUENTA):]
     return None
+
+
+def cuenta_sub_efectiva(fuente: FuenteConfig) -> str | None:
+    """BUZON-VARIAS-PERSONAS-1 -- whose person this source belongs to:
+    `fuente.cuenta_sub` when present, else (for an `origen == "cuenta"`
+    `fuente.json` written before this slice) `fuente.token_finanzas_ref`,
+    which has always carried that same sub (`cli._pull_fuentes_cuenta`
+    writes it as `config.cuenta_sub`, unconditionally, for every
+    Cuenta-origin source it has ever written). `None` for a local source,
+    always -- a local source belongs to the CONFIGURED person implicitly,
+    never through this field."""
+    if fuente.origen != "cuenta":
+        return None
+    if fuente.cuenta_sub is not None:
+        return fuente.cuenta_sub
+    return fuente.token_finanzas_ref or None
 
 
 def _direccion_desde_cache_msal(contenido: bytes) -> str:

@@ -127,6 +127,20 @@ def _motivo_finanzas(resultado: ResultadoEnvio) -> str:
     return f"finanzas enviar error={resultado.clase_excepcion}"
 
 
+# BUZON-VARIAS-PERSONAS-1 -- distinct, greppable text for the two estados
+# `FinanzasClient.enviar_entrada` only ever returns under an assertion
+# credential, so `cli.py`'s own multi-person loop can tell them apart from
+# an ordinary `retry`/`rechazo_permanente` stop by the `motivo` string
+# alone, without widening `_ejecutar_una_fuente`'s own return shape (kept
+# exactly as it was for every existing caller/test).
+def _motivo_usuario_no_existe(resultado: ResultadoEnvio) -> str:
+    return f"cuenta/finanzas usuario_no_existe http={resultado.codigo_http}"
+
+
+def _motivo_cuenta_rechazo_cliente(resultado: ResultadoEnvio) -> str:
+    return f"cuenta rechazo_cliente http={resultado.codigo_http}"
+
+
 @dataclass
 class Contadores:
     vistos: int = 0
@@ -245,6 +259,17 @@ class ResultadoPasada:
     # flag, so a source wedged on its OWN provider is never counted as
     # wedged on Finanzas.
     detenida_por_error_transitorio_finanzas: bool = False
+    # BUZON-VARIAS-PERSONAS-1 -- the person this entry was posted for has no
+    # Finanzas Personal user yet, or Cuenta Duna refused to sign for them
+    # (403/404) -- never a unit failure, never the permanent-rejection
+    # alert, only its own counted reason. Only ever set when the caller
+    # passed `obtener_asercion`.
+    detenida_por_usuario_no_existe: bool = False
+    # Cuenta Duna refused the `buzon` CLIENT itself while signing (401, or
+    # 422 `audiencia_no_permitida`) -- a misconfiguration of the whole
+    # varias-personas path, not one person's own access. The caller stops
+    # that path for the rest of the pass and fails the unit.
+    detenida_por_cuenta_rechazo_cliente: bool = False
     # Which side (`graph`/`finanzas`), which step, and the HTTP status or
     # exception class -- set whenever any `detenida_por_*` flag above is
     # True. Never content: see `sincronizar.py`'s own `_motivo_finanzas` and
@@ -257,6 +282,8 @@ class ResultadoPasada:
             self.detenida_por_autenticacion
             or self.detenida_por_error_transitorio
             or self.detenida_por_rechazo_permanente
+            or self.detenida_por_usuario_no_existe
+            or self.detenida_por_cuenta_rechazo_cliente
         )
 
 
@@ -415,6 +442,11 @@ def ejecutar_pasada(
     # wall-clock `datetime.datetime.now`, since this only ever measures an
     # INTERVAL within one process's own run, never a calendar moment.
     reloj: Callable[[], float] = time.monotonic,
+    # BUZON-VARIAS-PERSONAS-1 -- threaded straight through to
+    # `cliente_finanzas.enviar_entrada`; see that method's own docstring.
+    # `None` (every caller before this slice) keeps the configured person's
+    # own bearer token, unchanged.
+    obtener_asercion: Callable[[], str] | None = None,
 ) -> ResultadoPasada:
     contadores = Contadores()
     cursor_final = cursor_inicial
@@ -694,7 +726,9 @@ def ejecutar_pasada(
             contadores.adjuntos_descartados_por_cuerpo += empaque.descartados_por_cuerpo
             contadores.adjuntos_en_linea_incluidos += adjuntos_en_linea_incluidos_proveedor
 
-            resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
+            resultado = cliente_finanzas.enviar_entrada(
+                meta, empaque.incluidos, obtener_asercion=obtener_asercion
+            )
 
             if resultado.estado == "forwarded":
                 contadores.reenviados += 1
@@ -724,6 +758,22 @@ def ejecutar_pasada(
                     cursor_proveedor_final=cursor_proveedor_final,
                     detenida_por_rechazo_permanente=True,
                     motivo=_motivo_finanzas(resultado),
+                )
+            elif resultado.estado == "usuario_no_existe":
+                return ResultadoPasada(
+                    contadores=contadores,
+                    cursor_final=cursor_final,
+                    cursor_proveedor_final=cursor_proveedor_final,
+                    detenida_por_usuario_no_existe=True,
+                    motivo=_motivo_usuario_no_existe(resultado),
+                )
+            elif resultado.estado == "cuenta_rechazo_cliente":
+                return ResultadoPasada(
+                    contadores=contadores,
+                    cursor_final=cursor_final,
+                    cursor_proveedor_final=cursor_proveedor_final,
+                    detenida_por_cuenta_rechazo_cliente=True,
+                    motivo=_motivo_cuenta_rechazo_cliente(resultado),
                 )
             else:  # "retry": 408, 429, a 5xx, or a connection error
                 return ResultadoPasada(

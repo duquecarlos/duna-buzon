@@ -49,6 +49,16 @@ class Reglas:
     desde: datetime.datetime
     remitentes: tuple[str, ...]
     palabras: tuple[str, ...]
+    # BUZON-VARIAS-PERSONAS-1 -- an EXPLICIT "match everything", never
+    # expressed as empty `remitentes`/`palabras` (which already means
+    # "only a ZIP or XML attachment, unconditionally" via rule (c) below --
+    # a real, narrower rule). Only ever `True` for a `reenvio` source
+    # belonging to another person with no `reglas.json` on disk at all:
+    # that person already chose what reaches this forwarding address by
+    # forwarding it there, so this connector never applies a second filter
+    # on top. `False` for every `Reglas` loaded from an actual file, today
+    # and always -- `parsear_reglas`/`cargar_reglas` never set it.
+    aceptar_todo: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,6 +101,15 @@ def parsear_reglas(texto: str) -> Reglas:
         remitentes=tuple(str(r) for r in remitentes),
         palabras=tuple(str(p) for p in palabras),
     )
+
+
+def reglas_aceptar_todo() -> Reglas:
+    """BUZON-VARIAS-PERSONAS-1 -- the explicit "accept everything" `Reglas`
+    for a `reenvio` source belonging to another person with no
+    `reglas.json` on disk. `desde` is never read for a `reenvio` source
+    (`reenvio.py`'s own docstring: no datetime cursor at all for this
+    provider kind), so it carries a fixed epoch value, never a guess."""
+    return Reglas(desde=datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC), remitentes=(), palabras=(), aceptar_todo=True)
 
 
 def cargar_reglas(ruta: Path) -> Reglas:
@@ -144,6 +163,9 @@ def _palabra_coincide(texto: str | None, palabras: tuple[str, ...]) -> bool:
 
 
 def coincide(mensaje: MensajeCandidato, reglas: Reglas) -> bool:
+    if reglas.aceptar_todo:
+        return True
+
     if _remitente_coincide(mensaje.remitente, reglas.remitentes):
         return True
 

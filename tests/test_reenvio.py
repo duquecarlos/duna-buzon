@@ -75,12 +75,12 @@ class FakeCuenta:
         self._estado_remitente = estado_remitente
         self._falla_remitente = falla_remitente
 
-    def enviar_confirmacion_reenvio(self, *, codigo: str, desde: str) -> None:
+    def enviar_confirmacion_reenvio(self, *, codigo: str, desde: str, sub: str | None = None) -> None:
         self.llamadas.append((codigo, desde))
         if self._falla:
             raise CuentaPullError(paso="confirmacion", http_status=500)
 
-    def consultar_remitente_reenvio(self, *, remitente: str) -> str:
+    def consultar_remitente_reenvio(self, *, remitente: str, sub: str | None = None) -> str:
         self.llamadas_remitente.append(remitente)
         if self._falla_remitente:
             raise CuentaPullError(paso="remitente", http_status=503)
@@ -810,6 +810,88 @@ def test_un_rechazo_permanente_detiene_la_pasada(tmp_path) -> None:
 
     assert resultado.detenida_por_rechazo_permanente is True
     assert r2.movimientos == []
+
+
+# ---------------------------------------------------------------------------
+# BUZON-VARIAS-PERSONAS-1 -- `obtener_asercion`/`sub_cuenta` threaded
+# through, and the two new estados `enviar_entrada` only returns under an
+# assertion credential.
+# ---------------------------------------------------------------------------
+
+
+def test_usuario_no_existe_detiene_sin_mover_el_objeto(tmp_path) -> None:
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico()})
+    finanzas = _finanzas(
+        lambda request: httpx.Response(404, json={"detail": "x", "motivo": "usuario_no_existe"}), tmp_path
+    )
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        obtener_asercion=lambda: "jwt-persona",
+    )
+    finanzas.cerrar()
+
+    assert resultado.detenida_por_usuario_no_existe is True
+    assert resultado.detenida_por_rechazo_permanente is False
+    assert resultado.motivo == "cuenta/finanzas usuario_no_existe http=404"
+    assert r2.movimientos == []
+
+
+def test_cuenta_rechazo_cliente_detiene_sin_mover_el_objeto(tmp_path) -> None:
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico()})
+    finanzas = _finanzas(lambda request: httpx.Response(500), tmp_path)
+
+    def obtener_asercion() -> str:
+        raise CuentaPullError(paso="aserciones", http_status=422)
+
+    resultado = ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=FakeCuenta(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        obtener_asercion=obtener_asercion,
+    )
+    finanzas.cerrar()
+
+    assert resultado.detenida_por_cuenta_rechazo_cliente is True
+    assert resultado.motivo == "cuenta rechazo_cliente http=422"
+    assert r2.movimientos == []
+
+
+def test_sub_cuenta_se_pasa_a_la_confirmacion_de_gmail_y_al_gate_de_remitente(tmp_path) -> None:
+    sub_visto: list[str | None] = []
+
+    class _CuentaConSub(FakeCuenta):
+        def enviar_confirmacion_reenvio(self, *, codigo, desde, sub=None):
+            sub_visto.append(sub)
+            return super().enviar_confirmacion_reenvio(codigo=codigo, desde=desde, sub=sub)
+
+        def consultar_remitente_reenvio(self, *, remitente, sub=None):
+            sub_visto.append(sub)
+            return super().consultar_remitente_reenvio(remitente=remitente, sub=sub)
+
+    clave = f"pendientes/{_TOKEN}/1.eml"
+    r2 = FakeR2({clave: _correo_reenvio_automatico()})
+    finanzas = _finanzas(
+        lambda request: httpx.Response(201, json={"id": "e1", "adjuntos_omitidos": 0}), tmp_path
+    )
+    ejecutar_pasada_reenvio(
+        cliente_r2=r2,
+        cliente_finanzas=finanzas,
+        cliente_cuenta=_CuentaConSub(),
+        reglas=_reglas(),
+        token=_TOKEN,
+        sub_cuenta="sub-persona-b",
+    )
+    finanzas.cerrar()
+
+    assert sub_visto == ["sub-persona-b"]
 
 
 def test_objeto_con_dato_ilegible_se_descarta_sin_bloquear_los_demas(tmp_path, monkeypatch) -> None:

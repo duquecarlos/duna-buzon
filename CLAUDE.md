@@ -1,8 +1,14 @@
 # duna-buzon
 
-The mailbox connector. It reads Carlos's Hotmail READ-ONLY through Microsoft Graph and posts the
-financial items it finds to Duna Finanzas' inbox, buzon-v1: `POST http://127.0.0.1:8010/buzon/entradas`.
-It runs on `duna-prod-1` as `duna`, with nothing exposed to the internet. See `README.md` for the shape
+The mailbox connector. It reads mailboxes READ-ONLY -- Carlos's own Hotmail through Microsoft Graph,
+plus every source a person connects through Cuenta Duna (Gmail, Microsoft, Zoho, or a private
+forwarding address) -- and posts the financial items it finds to Duna Finanzas' inbox, buzon-v1:
+`POST http://127.0.0.1:8010/buzon/entradas`. Every source still belongs to the one person configured
+by `BUZON_CUENTA_SUB`, posting with that person's own `FINANZAS_BUZON_TOKEN`, UNLESS
+`BUZON_VARIAS_PERSONAS` is turned on (`BUZON-VARIAS-PERSONAS-1`, off by default): then a pass also
+serves every OTHER Finanzas Personal user Cuenta Duna lists, each posting under their own short-lived
+Finanzas assertion, never the configured person's own token -- see `runbooks/varias-personas.md`. It
+runs on `duna-prod-1` as `duna`, with nothing exposed to the internet. See `README.md` for the shape
 and `deploy/host/README.md` for the operator steps.
 
 ## Gate

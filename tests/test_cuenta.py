@@ -7,12 +7,14 @@ import pytest
 
 from duna_buzon import temporizadores
 from duna_buzon.cuenta import (
+    AUDIENCIA_FINANZAS_BUZON,
     ESTADO_REMITENTE_CONFIRMADO,
     ESTADO_REMITENTE_POR_CONFIRMAR,
     CuentaClient,
     CuentaPullError,
     FuenteCuenta,
     FuenteEstadoWire,
+    PaginaPersonas,
     enmascarar_direccion,
 )
 
@@ -601,3 +603,218 @@ def test_pull_de_fuentes_sigue_usando_el_paso_fuentes_por_defecto() -> None:
     cliente.cerrar()
     assert excinfo.value.paso == "fuentes"
     assert excinfo.value.motivo == "cuenta fuentes http=500"
+
+
+# ---------------------------------------------------------------------------
+# BUZON-VARIAS-PERSONAS-1 -- `listar_fuentes`/`enviar_estado`/
+# `enviar_confirmacion_reenvio`/`consultar_remitente_reenvio` all accept a
+# call-time `sub` override, for the shared client built with `sub=None`.
+# ---------------------------------------------------------------------------
+
+
+def test_cliente_sin_sub_requiere_el_override_en_cada_llamada() -> None:
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"fuentes": []})),
+    )
+    try:
+        with pytest.raises(AssertionError):
+            cliente.listar_fuentes()
+    finally:
+        cliente.cerrar()
+
+
+def test_cliente_sin_sub_con_override_llega_a_la_ruta_de_esa_persona() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(200, json={"fuentes": []})
+
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+    cliente.listar_fuentes(sub="sub-otra-persona")
+    cliente.cerrar()
+
+    assert capturadas[0].url.path == "/servicio/fuentes/sub-otra-persona"
+
+
+def test_cliente_con_sub_el_override_gana_sobre_el_de_construccion() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(200, json={"fuentes": []})
+
+    cliente = _cliente_con(handler, sub="sub-propietario")
+    cliente.listar_fuentes(sub="sub-otra-persona")
+    cliente.cerrar()
+
+    assert capturadas[0].url.path == "/servicio/fuentes/sub-otra-persona"
+
+
+# ---------------------------------------------------------------------------
+# `listar_personas` (BUZON-VARIAS-PERSONAS-1) -- `GET /servicio/fuentes`,
+# no `{sub}`, paginated.
+# ---------------------------------------------------------------------------
+
+
+def test_listar_personas_pega_a_la_ruta_sin_sub() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(200, json={"personas": [{"sub": "a"}, {"sub": "b"}], "siguiente": None})
+
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+    pagina = cliente.listar_personas()
+    cliente.cerrar()
+
+    assert capturadas[0].method == "GET"
+    assert capturadas[0].url.path == "/servicio/fuentes"
+    assert pagina == PaginaPersonas(personas=("a", "b"), siguiente=None)
+
+
+def test_listar_personas_manda_desde_como_query_param() -> None:
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(200, json={"personas": [], "siguiente": None})
+
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+    cliente.listar_personas(desde="cursor-abc")
+    cliente.cerrar()
+
+    assert capturadas[0].url.params["desde"] == "cursor-abc"
+
+
+def test_listar_personas_trae_siguiente_cuando_hay_mas_paginas() -> None:
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"personas": [{"sub": "a"}], "siguiente": "cursor-2"}
+            )
+        ),
+    )
+    pagina = cliente.listar_personas()
+    cliente.cerrar()
+    assert pagina.siguiente == "cursor-2"
+
+
+def test_listar_personas_404_cliente_no_es_buzon_lanza_cuenta_pull_error() -> None:
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="otro-cliente",
+        client_secret="secreto",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(404, json={"detail": "cuenta_no_encontrada"})
+        ),
+    )
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.listar_personas()
+    cliente.cerrar()
+    assert excinfo.value.paso == "personas"
+    assert excinfo.value.http_status == 404
+
+
+def test_listar_personas_error_de_transporte_lanza_cuenta_pull_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no se pudo conectar")
+
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.listar_personas()
+    cliente.cerrar()
+    assert excinfo.value.paso == "personas"
+    assert excinfo.value.clase_excepcion == "ConnectError"
+
+
+# ---------------------------------------------------------------------------
+# `crear_asercion` (BUZON-VARIAS-PERSONAS-1) -- `POST /servicio/aserciones`.
+# ---------------------------------------------------------------------------
+
+
+def test_crear_asercion_pega_a_la_ruta_con_el_sub_y_la_audiencia() -> None:
+    import json as json_module
+
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(
+            200, json={"asercion": "jwt-de-prueba", "expira_en": "2026-12-04T10:01:00Z"}
+        )
+
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+    asercion = cliente.crear_asercion(sub="sub-otra-persona")
+    cliente.cerrar()
+
+    assert asercion == "jwt-de-prueba"
+    assert capturadas[0].method == "POST"
+    assert capturadas[0].url.path == "/servicio/aserciones"
+    assert json_module.loads(capturadas[0].content) == {
+        "sub": "sub-otra-persona",
+        "audiencia": AUDIENCIA_FINANZAS_BUZON,
+    }
+
+
+@pytest.mark.parametrize("codigo", [403, 404, 422, 500])
+def test_crear_asercion_error_lanza_cuenta_pull_error_con_el_status(codigo: int) -> None:
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(lambda request: httpx.Response(codigo, json={"detail": "x"})),
+    )
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.crear_asercion(sub="sub-otra-persona")
+    cliente.cerrar()
+    assert excinfo.value.paso == "aserciones"
+    assert excinfo.value.http_status == codigo
+
+
+def test_crear_asercion_error_de_transporte_lanza_cuenta_pull_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no se pudo conectar")
+
+    cliente = CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.crear_asercion(sub="sub-otra-persona")
+    cliente.cerrar()
+    assert excinfo.value.paso == "aserciones"
+    assert excinfo.value.clase_excepcion == "ConnectError"
