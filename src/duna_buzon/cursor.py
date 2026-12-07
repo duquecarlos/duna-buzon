@@ -54,6 +54,7 @@ import datetime
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 from duna_buzon import cripto
@@ -113,21 +114,70 @@ def _escribir_json_atomico(ruta: Path, contenido: bytes) -> None:
         raise
 
 
-def guardar_cursor(directorio_datos: str, momento: datetime.datetime) -> None:
+def cargar_ids_ventana(directorio_datos: str) -> dict[str, datetime.datetime]:
+    """BUZON-RELEE-ULTIMO-1 -- the raw provider id (`MensajeResumen.id`,
+    never `id_externo`, which needs a message's full metadata to compute)
+    of every message this source already finished as of the last `guardar_
+    cursor` call, keyed to its own `recibido_en`. `sincronizar.ejecutar_
+    pasada` reads this to skip a message its own overlap re-lists (`cursor.
+    SOLAPE`) WITHOUT ever posting it to Finanzas again -- belt and braces
+    alongside Finanzas' own `id_externo` idempotency, never a replacement
+    for it. `{}` for a source with no `cursor.json` yet, and for one saved
+    by code older than this slice (no `ids_ventana` key at all)."""
+    ruta = _ruta(directorio_datos)
+    if not ruta.is_file():
+        return {}
+    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    filas = datos.get("ids_ventana") or []
+    return {
+        fila["id"]: datetime.datetime.fromisoformat(fila["recibido_en"])
+        for fila in filas
+    }
+
+
+def guardar_cursor(
+    directorio_datos: str,
+    momento: datetime.datetime,
+    ids_ventana: Mapping[str, datetime.datetime] | None = None,
+) -> None:
     """Writes `cursor.json` atomically (see `_escribir_json_atomico`) --
     every caller gets the same crash-safety, not only the operator-
-    triggered `rebobinar-cursor --aplicar` path below."""
+    triggered `rebobinar-cursor --aplicar` path below.
+
+    `ids_ventana` (BUZON-RELEE-ULTIMO-1), when given, is PRUNED to only the
+    entries whose own `recibido_en` is still at or after `momento - SOLAPE`
+    before being written -- anything older can never be re-listed by a
+    future pass's own overlap query (`desde_con_solape = cursor_inicial -
+    SOLAPE`), so keeping it on disk forever would only grow this file
+    without ever being read again. `None` (every caller before this slice,
+    and `rebobinar-cursor --aplicar`'s own deliberate rewind) writes no
+    `ids_ventana` key at all -- `cargar_ids_ventana` then reads `{}`, the
+    same as for a cursor saved before this slice existed."""
     cripto.asegurar_directorio_datos(Path(directorio_datos))
-    contenido = json.dumps({"cursor": momento.isoformat()}).encode("utf-8")
+    contenido_dict: dict[str, object] = {"cursor": momento.isoformat()}
+    if ids_ventana:
+        limite = momento - SOLAPE
+        contenido_dict["ids_ventana"] = [
+            {"id": id_mensaje, "recibido_en": recibido_en.isoformat()}
+            for id_mensaje, recibido_en in ids_ventana.items()
+            if recibido_en >= limite
+        ]
+    contenido = json.dumps(contenido_dict).encode("utf-8")
     _escribir_json_atomico(_ruta(directorio_datos), contenido)
 
 
-def guardar_cursor_atomico(directorio_datos: str, momento: datetime.datetime) -> None:
+def guardar_cursor_atomico(
+    directorio_datos: str,
+    momento: datetime.datetime,
+    ids_ventana: Mapping[str, datetime.datetime] | None = None,
+) -> None:
     """Kept as its own name for `rebobinar-cursor --aplicar`'s own call
     site (BUZON-CURSOR-REBOBINAR-CLI-1) and its own tests -- `guardar_cursor`
     itself now writes atomically too, so this is an explicit alias, not a
-    second implementation."""
-    guardar_cursor(directorio_datos, momento)
+    second implementation. `rebobinar-cursor --aplicar` never passes
+    `ids_ventana` -- a rewind deliberately forgets this memory rather than
+    carry it forward onto a cursor it no longer matches."""
+    guardar_cursor(directorio_datos, momento, ids_ventana)
 
 
 def cargar_cursor_proveedor(directorio_datos: str) -> str | None:

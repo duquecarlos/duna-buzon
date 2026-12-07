@@ -1055,6 +1055,9 @@ def _ejecutar_una_fuente(
 
     cursor_inicial = modulo_cursor.cargar_cursor(directorio, valor_inicial=reglas.desde)
     cursor_proveedor_inicial = modulo_cursor.cargar_cursor_proveedor(directorio)
+    # BUZON-RELEE-ULTIMO-1 -- `{}` for a source with no `cursor.json` yet,
+    # or one saved by code older than this slice.
+    ids_ventana_inicial = modulo_cursor.cargar_ids_ventana(directorio)
 
     # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- only a `proveedor == "zoho"`
     # source ever needs this: see `cursor.py`'s own docstring for why a
@@ -1120,6 +1123,7 @@ def _ejecutar_una_fuente(
             reglas=reglas,
             cursor_inicial=cursor_inicial,
             cursor_proveedor_inicial=cursor_proveedor_inicial,
+            ids_ventana_inicial=ids_ventana_inicial,
             etiqueta_origen=etiqueta_origen,
             punto_de_control=_punto_de_control,
             progreso=_progreso,
@@ -1175,7 +1179,7 @@ def _ejecutar_una_fuente(
         modulo_alerta.limpiar_auth_fallando(directorio)
 
     if resultado.debe_persistir_cursor and resultado.cursor_final is not None:
-        modulo_cursor.guardar_cursor(directorio, resultado.cursor_final)
+        modulo_cursor.guardar_cursor(directorio, resultado.cursor_final, resultado.ids_ventana_final)
     if resultado.debe_persistir_cursor and resultado.cursor_proveedor_final is not None:
         modulo_cursor.guardar_cursor_proveedor(directorio, resultado.cursor_proveedor_final)
 

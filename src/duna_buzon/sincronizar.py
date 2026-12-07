@@ -80,7 +80,7 @@ from __future__ import annotations
 import datetime
 import email.message
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from duna_buzon.adjuntos import AdjuntoCandidato, empacar
@@ -246,6 +246,15 @@ class ResultadoPasada:
     # The provider's own opaque resume token, carried the same way
     # `cursor_final` is -- see `graph.MensajeResumen.cursor_proveedor`.
     cursor_proveedor_final: str | None = None
+    # BUZON-RELEE-ULTIMO-1 -- every raw provider id (`MensajeResumen.id`)
+    # `_avanzar` finished this pass (whether freshly processed or already
+    # skipped via `ids_ventana_inicial` below), keyed to its own `recibido_
+    # en` -- `cli.py`'s `cursor.guardar_cursor` persists this alongside
+    # `cursor_final`, the same way it already persists `cursor_proveedor_
+    # final`. Carried on every return path, including a stopping failure,
+    # exactly like `cursor_final` already is -- `debe_persistir_cursor`
+    # below is what actually gates whether `cli.py` ever writes it to disk.
+    ids_ventana_final: Mapping[str, datetime.datetime] = field(default_factory=dict)
     detenida_por_autenticacion: bool = False
     detenida_por_error_transitorio: bool = False
     detenida_por_rechazo_permanente: bool = False
@@ -410,6 +419,23 @@ def ejecutar_pasada(
     reglas: Reglas,
     cursor_inicial: datetime.datetime,
     cursor_proveedor_inicial: str | None = None,
+    # BUZON-RELEE-ULTIMO-1 -- the raw provider ids (`cursor.cargar_ids_
+    # ventana`, `cli.py`'s own job to load) this source already finished as
+    # of the START of this pass -- `None` (every caller before this slice,
+    # and every test that does not pass it) means today's behaviour
+    # exactly: nothing is known yet, so nothing is skipped on that basis.
+    # Fixes the literal overlap re-read `cursor.SOLAPE`'s own docstring
+    # already names: `desde_con_solape` below re-lists any message still
+    # within 10 minutes of `cursor_inicial` -- INCLUDING the message that
+    # IS `cursor_inicial`'s own boundary -- on every future pass for as
+    # long as no newer mail moves the cursor past it, which before this
+    # slice relied ENTIRELY on Finanzas answering `duplicated` for the same
+    # `id_externo`. Keyed by the provider's own raw id (`MensajeResumen.id`,
+    # available before any per-message fetch), never `id_externo` itself --
+    # checking membership here costs nothing beyond what `listar_mensajes`
+    # already yielded, unlike computing `id_externo` which can need a full
+    # metadata fetch for a header-less message.
+    ids_ventana_inicial: Mapping[str, datetime.datetime] | None = None,
     # BUZON-ZOHO-IDENTIDAD-DE-CONTENIDO-1 -- a FIXED, one-time boundary
     # (`cursor.cargar_corte_identidad_zoho`/`guardar_corte_identidad_zoho`,
     # `cli.py`'s own job to load/create), never the moving `cursor_inicial`
@@ -453,6 +479,18 @@ def ejecutar_pasada(
     cursor_proveedor_final = cursor_proveedor_inicial
     desde_con_solape = cursor_inicial - SOLAPE
 
+    # BUZON-RELEE-ULTIMO-1 -- `ids_ya_enviados` is a FIXED snapshot of what
+    # was already known at the start of this pass (never mutated), so the
+    # skip-check below never reacts to what THIS pass itself just finished;
+    # `ids_ventana_final` is what grows, via `_avanzar`, into this pass's
+    # own answer -- every id it already held, plus every one `_avanzar`
+    # touches this time, which `cli.py` then persists as the NEXT pass's
+    # own `ids_ventana_inicial`.
+    ids_ya_enviados = frozenset(ids_ventana_inicial) if ids_ventana_inicial else frozenset()
+    ids_ventana_final: dict[str, datetime.datetime] = (
+        dict(ids_ventana_inicial) if ids_ventana_inicial else {}
+    )
+
     vistos_en_ultimo_progreso = 0
     momento_ultimo_progreso = reloj()
 
@@ -473,6 +511,7 @@ def ejecutar_pasada(
     def _avanzar(mensaje: MensajeResumen) -> None:
         nonlocal cursor_final, cursor_proveedor_final
         cursor_final = max(cursor_final, mensaje.recibido_en)
+        ids_ventana_final[mensaje.id] = mensaje.recibido_en
         if mensaje.cursor_proveedor is not None:
             cursor_proveedor_final = mensaje.cursor_proveedor
         if punto_de_control is not None:
@@ -522,6 +561,20 @@ def ejecutar_pasada(
     try:
         for mensaje in proveedor.listar_mensajes(desde_con_solape):
             contadores.vistos += 1
+
+            # BUZON-RELEE-ULTIMO-1 -- this message's own raw id was already
+            # finished in an EARLIER pass (never this one: `ids_ya_enviados`
+            # is a fixed snapshot of before this loop started), so the
+            # overlap re-listing it is the known, accepted cost of `cursor.
+            # SOLAPE` -- never a reason to fetch its body/attachments or
+            # post it to Finanzas again. Counted as a duplicate (the exact
+            # observable outcome Carlos already reads for a Finanzas-side
+            # `duplicated` answer) -- cheaper here, since it never leaves
+            # this process at all.
+            if mensaje.id in ids_ya_enviados:
+                contadores.duplicados += 1
+                _avanzar(mensaje)
+                continue
 
             # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-03-D -- everything from
             # here through `empacar` reads THIS ONE message's own data
@@ -748,6 +801,7 @@ def ejecutar_pasada(
                     contadores=contadores,
                     cursor_final=cursor_final,
                     cursor_proveedor_final=cursor_proveedor_final,
+                    ids_ventana_final=ids_ventana_final,
                     detenida_por_autenticacion=True,
                     motivo=_motivo_finanzas(resultado),
                 )
@@ -756,6 +810,7 @@ def ejecutar_pasada(
                     contadores=contadores,
                     cursor_final=cursor_final,
                     cursor_proveedor_final=cursor_proveedor_final,
+                    ids_ventana_final=ids_ventana_final,
                     detenida_por_rechazo_permanente=True,
                     motivo=_motivo_finanzas(resultado),
                 )
@@ -764,6 +819,7 @@ def ejecutar_pasada(
                     contadores=contadores,
                     cursor_final=cursor_final,
                     cursor_proveedor_final=cursor_proveedor_final,
+                    ids_ventana_final=ids_ventana_final,
                     detenida_por_usuario_no_existe=True,
                     motivo=_motivo_usuario_no_existe(resultado),
                 )
@@ -772,6 +828,7 @@ def ejecutar_pasada(
                     contadores=contadores,
                     cursor_final=cursor_final,
                     cursor_proveedor_final=cursor_proveedor_final,
+                    ids_ventana_final=ids_ventana_final,
                     detenida_por_cuenta_rechazo_cliente=True,
                     motivo=_motivo_cuenta_rechazo_cliente(resultado),
                 )
@@ -780,6 +837,7 @@ def ejecutar_pasada(
                     contadores=contadores,
                     cursor_final=cursor_final,
                     cursor_proveedor_final=cursor_proveedor_final,
+                    ids_ventana_final=ids_ventana_final,
                     detenida_por_error_transitorio=True,
                     detenida_por_error_transitorio_finanzas=True,
                     motivo=_motivo_finanzas(resultado),
@@ -789,6 +847,7 @@ def ejecutar_pasada(
             contadores=contadores,
             cursor_final=cursor_final,
             cursor_proveedor_final=cursor_proveedor_final,
+            ids_ventana_final=ids_ventana_final,
             detenida_por_autenticacion=True,
             motivo=str(exc),
         )
@@ -797,6 +856,7 @@ def ejecutar_pasada(
             contadores=contadores,
             cursor_final=cursor_final,
             cursor_proveedor_final=cursor_proveedor_final,
+            ids_ventana_final=ids_ventana_final,
             detenida_por_error_transitorio=True,
             motivo=str(exc),
         )
@@ -806,4 +866,5 @@ def ejecutar_pasada(
         contadores=contadores,
         cursor_final=cursor_final_seguro,
         cursor_proveedor_final=cursor_proveedor_final,
+        ids_ventana_final=ids_ventana_final,
     )
