@@ -179,3 +179,71 @@ def test_corte_identidad_zoho_no_deja_archivo_tmp(tmp_path: Path) -> None:
     nombres = [p.name for p in tmp_path.iterdir()]
     assert cursor.NOMBRE_ARCHIVO_CORTE_IDENTIDAD_ZOHO in nombres
     assert not any(n.endswith(".tmp") for n in nombres)
+
+
+# ---------------------------------------------------------------------------
+# BUZON-RELEE-ULTIMO-1 -- `ids_ventana`, an additive field alongside
+# `cursor` in the SAME `cursor.json`: the raw provider ids a pass already
+# finished, kept only as long as their own `recibido_en` is still within
+# reach of a future overlap query (`cursor - SOLAPE`) -- anything older is
+# pruned on write, since no future pass's own `$filter` can ever re-list it
+# again.
+# ---------------------------------------------------------------------------
+
+
+def test_sin_ids_ventana_cargar_ids_ventana_es_vacio(tmp_path: Path) -> None:
+    assert cursor.cargar_ids_ventana(str(tmp_path)) == {}
+
+
+def test_guardar_cursor_sin_ids_ventana_no_escribe_ninguno(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    cursor.guardar_cursor(str(tmp_path), momento)
+    assert cursor.cargar_ids_ventana(str(tmp_path)) == {}
+
+
+def test_guardar_cursor_con_ids_ventana_ida_y_vuelta(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    ids = {
+        "m1": momento,
+        "m2": momento - datetime.timedelta(minutes=5),
+    }
+    cursor.guardar_cursor(str(tmp_path), momento, ids)
+    assert cursor.cargar_ids_ventana(str(tmp_path)) == ids
+
+
+def test_guardar_cursor_poda_los_ids_fuera_de_la_ventana_de_solape(tmp_path: Path) -> None:
+    """An id whose own `recibido_en` is already older than `momento - SOLAPE`
+    can never be re-listed by a future pass's own overlap query, so it is
+    dropped on write rather than kept forever."""
+    momento = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    ids = {
+        "dentro": momento - datetime.timedelta(minutes=9),
+        "en_el_borde": momento - cursor.SOLAPE,
+        "fuera": momento - datetime.timedelta(minutes=11),
+    }
+    cursor.guardar_cursor(str(tmp_path), momento, ids)
+    recargados = cursor.cargar_ids_ventana(str(tmp_path))
+    assert recargados == {
+        "dentro": momento - datetime.timedelta(minutes=9),
+        "en_el_borde": momento - cursor.SOLAPE,
+    }
+
+
+def test_guardar_cursor_atomico_con_ids_ventana_ida_y_vuelta(tmp_path: Path) -> None:
+    momento = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    ids = {"m1": momento}
+    cursor.guardar_cursor_atomico(str(tmp_path), momento, ids)
+    assert cursor.cargar_ids_ventana(str(tmp_path)) == ids
+
+
+def test_guardar_cursor_sin_ids_ventana_despues_de_uno_con_ids_los_limpia(tmp_path: Path) -> None:
+    """`rebobinar-cursor --aplicar` calls `guardar_cursor_atomico` with no
+    `ids_ventana` at all -- a rewind must forget this memory, not carry it
+    forward onto a cursor it no longer matches."""
+    primero = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    cursor.guardar_cursor(str(tmp_path), primero, {"m1": primero})
+    assert cursor.cargar_ids_ventana(str(tmp_path)) != {}
+
+    segundo = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    cursor.guardar_cursor_atomico(str(tmp_path), segundo)
+    assert cursor.cargar_ids_ventana(str(tmp_path)) == {}

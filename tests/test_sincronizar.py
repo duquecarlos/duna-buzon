@@ -2334,3 +2334,163 @@ def test_errores_de_proveedor_siguen_deteniendo_la_pasada_sin_ser_absorbidos(
         assert resultado.detenida_por_autenticacion
     else:
         assert resultado.detenida_por_error_transitorio
+
+
+# ---------------------------------------------------------------------------
+# BUZON-RELEE-ULTIMO-1 -- the 10-minute overlap (`cursor.SOLAPE`) means
+# `desde_con_solape = cursor_inicial - SOLAPE` re-lists any message still
+# within 10 minutes of the stored cursor, on EVERY future pass, for as long
+# as no newer mail moves the cursor past it -- `graph.py`'s own
+# `$filter=receivedDateTime ge ...` (inclusive) never excludes the message
+# that IS the cursor itself. Before this slice that reliance was entirely on
+# Finanzas answering `duplicated` for the same `id_externo`; these tests
+# prove the connector now also skips it ITSELF, locally, before ever
+# building a request to send -- `ids_ventana_inicial` is the caller-supplied
+# memory of which raw provider ids were already finished as of the start of
+# this pass.
+# ---------------------------------------------------------------------------
+
+
+def test_mensaje_ya_en_la_ventana_de_solape_no_se_repostea(tmp_path) -> None:
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    def finanzas_que_no_debe_recibir_nada(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("un mensaje ya enviado en la ventana de solape nunca debe repostearse")
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_que_no_debe_recibir_nada)
+
+    cursor_inicial = datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=cursor_inicial,
+        ids_ventana_inicial={"m1": cursor_inicial},
+    )
+
+    assert resultado.contadores.vistos == 1
+    assert resultado.contadores.reenviados == 0
+    assert resultado.contadores.duplicados == 1
+    assert resultado.debe_persistir_cursor
+    assert resultado.cursor_final == cursor_inicial
+    assert resultado.ids_ventana_final == {"m1": cursor_inicial}
+
+
+def test_dos_pasadas_reales_sin_correo_nuevo_la_segunda_no_postea_nada(tmp_path) -> None:
+    """The literal symptom (BUZON-RELEE-ULTIMO-1): a quiet mailbox with no
+    new mail between two passes must post NOTHING on the second pass, even
+    though the overlap query re-lists the same one message both times."""
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+
+    cliente_finanzas_1 = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    cliente_graph_1 = GraphClient("token", transport=_transporte_graph(mensajes))
+    resultado_1 = ejecutar_pasada(
+        proveedor=cliente_graph_1,
+        cliente_finanzas=cliente_finanzas_1,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_graph_1.cerrar()
+    assert resultado_1.contadores.reenviados == 1
+
+    def finanzas_que_no_debe_recibir_nada(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("una segunda pasada sin correo nuevo no debe postear nada")
+
+    cliente_finanzas_2 = _cliente_finanzas(tmp_path, finanzas_que_no_debe_recibir_nada)
+    cliente_graph_2 = GraphClient("token", transport=_transporte_graph(mensajes))
+    resultado_2 = ejecutar_pasada(
+        proveedor=cliente_graph_2,
+        cliente_finanzas=cliente_finanzas_2,
+        reglas=_reglas(),
+        cursor_inicial=resultado_1.cursor_final,
+        ids_ventana_inicial=resultado_1.ids_ventana_final,
+    )
+    cliente_graph_2.cerrar()
+
+    assert resultado_2.contadores.vistos == 1
+    assert resultado_2.contadores.reenviados == 0
+    assert resultado_2.contadores.duplicados == 1
+    assert resultado_2.cursor_final == resultado_1.cursor_final
+
+
+def test_empate_de_fecha_ni_se_repite_ni_se_omite(tmp_path) -> None:
+    """Two DIFFERENT messages sharing the exact same `recibido_en` as the
+    cursor: both must be sent the first time (never folded into one another
+    just because they tie), and neither must be silently dropped nor
+    reposted the second time around."""
+    mensajes = [
+        MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-01T10:00:00Z"),
+        MensajeFalso(id="m2", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-01T10:00:00Z"),
+    ]
+
+    cliente_finanzas_1 = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    cliente_graph_1 = GraphClient("token", transport=_transporte_graph(mensajes))
+    resultado_1 = ejecutar_pasada(
+        proveedor=cliente_graph_1,
+        cliente_finanzas=cliente_finanzas_1,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_graph_1.cerrar()
+
+    assert resultado_1.contadores.vistos == 2
+    assert resultado_1.contadores.reenviados == 2  # neither skipped, nor folded together
+    assert set(resultado_1.ids_ventana_final) == {"m1", "m2"}
+
+    def finanzas_que_no_debe_recibir_nada(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("un empate ya enviado no debe repostearse en la siguiente pasada")
+
+    cliente_finanzas_2 = _cliente_finanzas(tmp_path, finanzas_que_no_debe_recibir_nada)
+    cliente_graph_2 = GraphClient("token", transport=_transporte_graph(mensajes))
+    resultado_2 = ejecutar_pasada(
+        proveedor=cliente_graph_2,
+        cliente_finanzas=cliente_finanzas_2,
+        reglas=_reglas(),
+        cursor_inicial=resultado_1.cursor_final,
+        ids_ventana_inicial=resultado_1.ids_ventana_final,
+    )
+    cliente_graph_2.cerrar()
+
+    assert resultado_2.contadores.vistos == 2
+    assert resultado_2.contadores.reenviados == 0
+    assert resultado_2.contadores.duplicados == 2  # neither repeated (posted), nor skipped (uncounted)
+
+
+def test_un_envio_fallido_se_reintenta_sin_quedar_marcado_como_ya_enviado(tmp_path) -> None:
+    """A message a pass could not finish (a transient Finanzas rejection)
+    must still be retried on the very next pass -- `debe_persistir_cursor`
+    is already `False` here (unchanged), so `cli.py` never persists
+    `ids_ventana_final` for THIS pass either, and the retry pass starts with
+    the SAME empty memory as before."""
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+
+    def finanzas_503(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"detail": "unavailable"})
+
+    cliente_finanzas_1 = _cliente_finanzas(tmp_path, finanzas_503)
+    cliente_graph_1 = GraphClient("token", transport=_transporte_graph(mensajes))
+    resultado_1 = ejecutar_pasada(
+        proveedor=cliente_graph_1,
+        cliente_finanzas=cliente_finanzas_1,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+    cliente_graph_1.cerrar()
+
+    assert resultado_1.contadores.reenviados == 0
+    assert not resultado_1.debe_persistir_cursor  # cli.py never persists ids_ventana_final either
+
+    cliente_finanzas_2 = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    cliente_graph_2 = GraphClient("token", transport=_transporte_graph(mensajes))
+    resultado_2 = ejecutar_pasada(
+        proveedor=cliente_graph_2,
+        cliente_finanzas=cliente_finanzas_2,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,  # unchanged: never persisted after the failure
+        ids_ventana_inicial=None,  # unchanged: never persisted after the failure
+    )
+    cliente_graph_2.cerrar()
+
+    assert resultado_2.contadores.reenviados == 1
+    assert resultado_2.contadores.duplicados == 0

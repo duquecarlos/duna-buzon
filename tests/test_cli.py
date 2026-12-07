@@ -1231,6 +1231,46 @@ def test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de
     )
 
 
+def test_sincronizar_carga_y_persiste_ids_ventana(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BUZON-RELEE-ULTIMO-1 -- `_ejecutar_una_fuente` loads whatever
+    `ids_ventana` the last pass left on disk, wires it into `ejecutar_pasada`
+    as `ids_ventana_inicial`, and persists the fresh one the pass returns --
+    the same round trip `cursor_final` already gets."""
+    from duna_buzon import cursor as modulo_cursor
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    cursor_previo = datetime.datetime(2026, 12, 3, 9, 0, tzinfo=datetime.UTC)
+    modulo_cursor.guardar_cursor(str(directorio), cursor_previo, {"m1": cursor_previo})
+
+    cursor_nuevo = datetime.datetime(2026, 12, 3, 9, 5, tzinfo=datetime.UTC)
+    ids_ventana_nuevo = {"m1": cursor_previo, "m2": cursor_nuevo}
+    kwargs_capturados: dict = {}
+
+    def falso_ejecutar_pasada(**kwargs):  # type: ignore[no-untyped-def]
+        kwargs_capturados.update(kwargs)
+        return ResultadoPasada(
+            contadores=Contadores(vistos=1, reenviados=1),
+            cursor_final=cursor_nuevo,
+            ids_ventana_final=ids_ventana_nuevo,
+        )
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", falso_ejecutar_pasada)
+
+    assert cli.comando_sincronizar(config) == 0
+
+    assert kwargs_capturados["ids_ventana_inicial"] == {"m1": cursor_previo}
+    assert modulo_cursor.cargar_ids_ventana(str(directorio)) == ids_ventana_nuevo
+
+
 def test_sincronizar_pasa_un_progreso_que_imprime_solo_conteos(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
