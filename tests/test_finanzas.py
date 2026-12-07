@@ -8,6 +8,7 @@ import pytest
 
 from duna_buzon import temporizadores
 from duna_buzon.config import Config
+from duna_buzon.cuenta import CuentaPullError
 from duna_buzon.finanzas import FinanzasClient, MetaEntrada
 
 from .conftest import CLAVE_VALIDA_BASE64
@@ -354,3 +355,211 @@ def test_el_cliente_usa_el_timeout_explicito_compartido(tmp_path) -> None:
         assert cliente._cliente.timeout == temporizadores.TIMEOUT_HTTPX
     finally:
         cliente.cerrar()
+
+
+# ---------------------------------------------------------------------------
+# BUZON-VARIAS-PERSONAS-1 -- `obtener_asercion`: posting on behalf of a
+# person other than the one configured by `BUZON_CUENTA_SUB`, with
+# `X-Duna-Asercion` instead of the bearer token.
+# ---------------------------------------------------------------------------
+
+
+def test_con_asercion_manda_el_encabezado_de_asercion_y_no_autorizacion(tmp_path) -> None:
+    capturada: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturada["asercion"] = request.headers.get("x-duna-asercion")
+        capturada["auth"] = request.headers.get("authorization")
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=lambda: "jwt-persona-a")
+    cliente.cerrar()
+
+    assert capturada["asercion"] == "jwt-persona-a"
+    assert capturada["auth"] is None
+    assert resultado.estado == "forwarded"
+
+
+def test_con_asercion_pide_una_nueva_en_cada_intento_de_retry(tmp_path) -> None:
+    """A NEW assertion is fetched right before every POST attempt, in-pass
+    retries included -- never cached and reused across attempts."""
+    asersiones_pedidas: list[str] = []
+    intentos = 0
+
+    def obtener() -> str:
+        valor = f"jwt-{len(asersiones_pedidas) + 1}"
+        asersiones_pedidas.append(valor)
+        return valor
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal intentos
+        intentos += 1
+        if intentos < 3:
+            return httpx.Response(503, text="boom")
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+
+    assert resultado.estado == "forwarded"
+    assert intentos == 3
+    assert asersiones_pedidas == ["jwt-1", "jwt-2", "jwt-3"]
+
+
+def test_con_asercion_401_reintenta_una_vez_con_asercion_nueva_y_sigue_siendo_retry_si_persiste(
+    tmp_path,
+) -> None:
+    asersiones_pedidas: list[str] = []
+    intentos = 0
+
+    def obtener() -> str:
+        valor = f"jwt-{len(asersiones_pedidas) + 1}"
+        asersiones_pedidas.append(valor)
+        return valor
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal intentos
+        intentos += 1
+        return httpx.Response(401, json={"detail": "bad"})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+
+    assert intentos == 2
+    assert asersiones_pedidas == ["jwt-1", "jwt-2"]
+    # Never the bearer-token path's own "unauthorized" -- 401 under an
+    # assertion, after the one extra attempt, is transient.
+    assert resultado.estado == "retry"
+
+
+def test_con_asercion_401_que_se_recupera_en_el_reintento_es_forwarded(tmp_path) -> None:
+    intentos = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal intentos
+        intentos += 1
+        if intentos == 1:
+            return httpx.Response(401, json={"detail": "bad"})
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=lambda: "jwt")
+    cliente.cerrar()
+
+    assert intentos == 2
+    assert resultado.estado == "forwarded"
+
+
+def test_sin_asercion_401_sigue_siendo_unauthorized_sin_reintentar(tmp_path) -> None:
+    """The bearer-token path (`obtener_asercion=None`) never touches this
+    new retry -- byte-identical to before this slice."""
+    intentos = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal intentos
+        intentos += 1
+        return httpx.Response(401, json={"detail": "bad"})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [])
+    cliente.cerrar()
+
+    assert intentos == 1
+    assert resultado.estado == "unauthorized"
+
+
+def test_con_asercion_404_usuario_no_existe_es_su_propio_estado(tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "no existe", "motivo": "usuario_no_existe"})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=lambda: "jwt")
+    cliente.cerrar()
+    assert resultado.estado == "usuario_no_existe"
+    assert resultado.codigo_http == 404
+
+
+def test_con_asercion_404_sin_el_motivo_exacto_sigue_siendo_rechazo_permanente(tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "algo distinto"})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=lambda: "jwt")
+    cliente.cerrar()
+    assert resultado.estado == "rechazo_permanente"
+
+
+def test_sin_asercion_404_nunca_inspecciona_el_motivo(tmp_path) -> None:
+    """The bearer-token path never reads `motivo` at all -- even a 404
+    that happens to carry it stays a plain `rechazo_permanente`."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "x", "motivo": "usuario_no_existe"})
+
+    cliente = _cliente_con(handler, tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [])
+    cliente.cerrar()
+    assert resultado.estado == "rechazo_permanente"
+
+
+def test_obtener_asercion_403_es_usuario_no_existe(tmp_path) -> None:
+    def obtener() -> str:
+        raise CuentaPullError(paso="aserciones", http_status=403)
+
+    cliente = _cliente_con(lambda request: httpx.Response(500), tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+    assert resultado.estado == "usuario_no_existe"
+    assert resultado.codigo_http == 403
+
+
+def test_obtener_asercion_404_persona_no_encontrada_es_usuario_no_existe(tmp_path) -> None:
+    def obtener() -> str:
+        raise CuentaPullError(paso="aserciones", http_status=404)
+
+    cliente = _cliente_con(lambda request: httpx.Response(500), tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+    assert resultado.estado == "usuario_no_existe"
+
+
+@pytest.mark.parametrize("codigo", [401, 422])
+def test_obtener_asercion_401_o_422_es_rechazo_de_cliente(tmp_path, codigo: int) -> None:
+    def obtener() -> str:
+        raise CuentaPullError(paso="aserciones", http_status=codigo)
+
+    cliente = _cliente_con(lambda request: httpx.Response(500), tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+    assert resultado.estado == "cuenta_rechazo_cliente"
+    assert resultado.codigo_http == codigo
+
+
+def test_obtener_asercion_5xx_es_retry(tmp_path) -> None:
+    def obtener() -> str:
+        raise CuentaPullError(paso="aserciones", http_status=500)
+
+    cliente = _cliente_con(lambda request: httpx.Response(500), tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+    assert resultado.estado == "retry"
+
+
+def test_obtener_asercion_error_de_transporte_es_retry(tmp_path) -> None:
+    def obtener() -> str:
+        raise CuentaPullError(paso="aserciones", clase_excepcion="ConnectError")
+
+    cliente = _cliente_con(lambda request: httpx.Response(500), tmp_path)
+    resultado = cliente.enviar_entrada(_meta(), [], obtener_asercion=obtener)
+    cliente.cerrar()
+    assert resultado.estado == "retry"
+    assert resultado.clase_excepcion == "ConnectError"
+
+
+def test_con_asercion_los_reintentos_de_401_cuentan_en_reintentos_usados(tmp_path) -> None:
+    cliente = _cliente_con(lambda request: httpx.Response(401, json={}), tmp_path)
+    cliente.enviar_entrada(_meta(), [], obtener_asercion=lambda: "jwt")
+    cliente.cerrar()
+    assert cliente.reintentos_usados == 1

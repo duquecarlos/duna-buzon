@@ -2762,7 +2762,17 @@ def test_pull_dispatcha_una_fuente_reenvio_a_ejecutar_pasada_reenvio(
     tokens_vistos: list[str] = []
 
     def falso_ejecutar_pasada_reenvio(
-        *, cliente_r2, cliente_finanzas, cliente_cuenta, reglas, token, etiqueta_origen=None, progreso=None, reloj=None
+        *,
+        cliente_r2,
+        cliente_finanzas,
+        cliente_cuenta,
+        reglas,
+        token,
+        etiqueta_origen=None,
+        progreso=None,
+        reloj=None,
+        obtener_asercion=None,
+        sub_cuenta=None,
     ):
         tokens_vistos.append(token)
         return ResultadoPasadaReenvio(contadores=Contadores(vistos=5, reenviados=5))
@@ -2806,7 +2816,17 @@ def test_reenvio_pasa_un_progreso_que_imprime_solo_conteos(
     monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
 
     def falso_ejecutar_pasada_reenvio(
-        *, cliente_r2, cliente_finanzas, cliente_cuenta, reglas, token, etiqueta_origen=None, progreso=None, reloj=None
+        *,
+        cliente_r2,
+        cliente_finanzas,
+        cliente_cuenta,
+        reglas,
+        token,
+        etiqueta_origen=None,
+        progreso=None,
+        reloj=None,
+        obtener_asercion=None,
+        sub_cuenta=None,
     ):
         progreso(Contadores(vistos=250, reenviados=240, duplicados=5))
         return ResultadoPasadaReenvio(contadores=Contadores(vistos=250, reenviados=240, duplicados=5))

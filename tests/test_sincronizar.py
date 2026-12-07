@@ -336,6 +336,87 @@ def test_4xx_no_transitorio_de_finanzas_detiene_la_pasada_como_rechazo_permanent
     assert resultado.motivo == f"finanzas enviar http={codigo}"
 
 
+# ---------------------------------------------------------------------------
+# BUZON-VARIAS-PERSONAS-1 -- `obtener_asercion` threaded to
+# `cliente_finanzas.enviar_entrada`, and the two new estados it can only
+# ever return under that credential.
+# ---------------------------------------------------------------------------
+
+
+def test_usuario_no_existe_detiene_sin_ser_rechazo_permanente_ni_fallo_unitario(tmp_path) -> None:
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    def finanzas_usuario_no_existe(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "x", "motivo": "usuario_no_existe"})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_usuario_no_existe)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        obtener_asercion=lambda: "jwt-persona",
+    )
+
+    assert resultado.detenida_por_usuario_no_existe
+    assert not resultado.detenida_por_rechazo_permanente
+    assert not resultado.detenida_por_autenticacion
+    assert not resultado.detenida_por_error_transitorio
+    assert not resultado.debe_persistir_cursor
+    assert resultado.motivo == "cuenta/finanzas usuario_no_existe http=404"
+
+
+def test_cuenta_rechazo_cliente_detiene_sin_persistir_cursor(tmp_path) -> None:
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    from duna_buzon.cuenta import CuentaPullError
+
+    def obtener_asercion() -> str:
+        raise CuentaPullError(paso="aserciones", http_status=401)
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, lambda request: httpx.Response(500))
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        obtener_asercion=obtener_asercion,
+    )
+
+    assert resultado.detenida_por_cuenta_rechazo_cliente
+    assert not resultado.detenida_por_rechazo_permanente
+    assert not resultado.debe_persistir_cursor
+    assert resultado.motivo == "cuenta rechazo_cliente http=401"
+
+
+def test_sin_obtener_asercion_nunca_puede_devolver_los_nuevos_estados(tmp_path) -> None:
+    """The bearer-token path (`obtener_asercion=None`, every caller before
+    this slice) can never reach `usuario_no_existe`: a 404 with that exact
+    `motivo` would still classify as `rechazo_permanente`, byte-identical
+    to before this slice."""
+    mensajes = [MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com")]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+
+    def finanzas_404_con_motivo(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "x", "motivo": "usuario_no_existe"})
+
+    cliente_finanzas = _cliente_finanzas(tmp_path, finanzas_404_con_motivo)
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+    )
+
+    assert resultado.detenida_por_rechazo_permanente
+    assert not resultado.detenida_por_usuario_no_existe
+
+
 def test_graph_401_detiene_la_pasada(tmp_path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": "unauthorized"})

@@ -54,6 +54,21 @@ from duna_buzon import registro, temporizadores
 
 RUTA_SERVICIO_FUENTES = "/servicio/fuentes/{sub}"
 RUTA_SERVICIO_ESTADO = "/servicio/buzon/estado/{sub}"
+# BUZON-VARIAS-PERSONAS-1 -- the SAME base path as `RUTA_SERVICIO_FUENTES`
+# above, with no `{sub}` at all: Cuenta Duna's own "every person this
+# client (`buzon`) may serve" listing (`CUENTA-API-FUENTES-CONECTADAS-1`),
+# paginated at most 100 a page. A client that is not `buzon` gets the SAME
+# 404 `cuenta_no_encontrada` `listar_fuentes` already raises
+# `CuentaPullError` for.
+RUTA_SERVICIO_PERSONAS = "/servicio/fuentes"
+# The short-lived, single-use credential this connector posts a buzon-v1
+# entry with on behalf of ANY person Cuenta Duna lists, never the long-lived
+# `FINANZAS_BUZON_TOKEN` bearer this connector's own configured person keeps
+# using unchanged (BUZON-VARIAS-PERSONAS-1). Lives 60 seconds and works
+# once -- `finanzas.FinanzasClient.enviar_entrada` asks for a fresh one
+# right before every POST attempt, never caches or logs it.
+RUTA_SERVICIO_ASERCIONES = "/servicio/aserciones"
+AUDIENCIA_FINANZAS_BUZON: Final[str] = "finanzas-buzon"
 # BUZON-REENVIO-RECEPTOR-1 -- `contracts/reenvio-entrada-v1.md`'s own
 # Gmail-confirmation route, restated verbatim: "POST
 # /servicio/fuentes/{sub}/reenvio/confirmacion {codigo, desde}". Scoped by
@@ -236,6 +251,16 @@ def _fuente_estado_a_wire(fuente: FuenteEstadoWire) -> dict[str, object]:
     }
 
 
+@dataclass(frozen=True)
+class PaginaPersonas:
+    """One page of `GET /servicio/fuentes`'s own listing -- every person's
+    `sub`, never anything else about them (invariant 2: no email, no name).
+    `siguiente` is the cursor for the next page, `None` on the last one."""
+
+    personas: tuple[str, ...]
+    siguiente: str | None
+
+
 class CuentaClient:
     def __init__(
         self,
@@ -243,7 +268,15 @@ class CuentaClient:
         url_base: str,
         client_id: str,
         client_secret: str,
-        sub: str,
+        # BUZON-VARIAS-PERSONAS-1 -- `None` for the shared client this
+        # connector builds to list every person and pull/post on their
+        # behalf (`cli._construir_cliente_cuenta_multi`): every method
+        # below that acts on ONE person takes that person's own `sub` as a
+        # call-time argument instead. The configured person's own client
+        # (`cli._construir_cliente_cuenta`) keeps passing a real `sub` here,
+        # unchanged, and every method's own `sub` parameter then defaults
+        # to it -- today's single-person callers never pass `sub` at all.
+        sub: str | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._sub = sub
@@ -257,9 +290,14 @@ class CuentaClient:
     def cerrar(self) -> None:
         self._cliente.close()
 
-    def listar_fuentes(self) -> list[FuenteCuenta]:
+    def _sub_efectivo(self, sub: str | None) -> str:
+        sub_efectivo = sub if sub is not None else self._sub
+        assert sub_efectivo is not None, "CuentaClient built with sub=None needs a call-time sub"
+        return sub_efectivo
+
+    def listar_fuentes(self, *, sub: str | None = None) -> list[FuenteCuenta]:
         try:
-            respuesta = self._cliente.get(RUTA_SERVICIO_FUENTES.format(sub=self._sub))
+            respuesta = self._cliente.get(RUTA_SERVICIO_FUENTES.format(sub=self._sub_efectivo(sub)))
         except httpx.TransportError as exc:
             raise CuentaPullError(clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != 200:
@@ -267,7 +305,54 @@ class CuentaClient:
         cuerpo = respuesta.json()
         return [_fuente_cuenta_desde_json(fila) for fila in cuerpo.get("fuentes", [])]
 
-    def enviar_estado(self, fuentes: list[FuenteEstadoWire], *, enviado_en: datetime.datetime) -> None:
+    def listar_personas(self, *, desde: str | None = None) -> PaginaPersonas:
+        """BUZON-VARIAS-PERSONAS-1 -- `GET /servicio/fuentes` (no `{sub}`
+        at all, unlike `listar_fuentes` above): every person this client
+        (`buzon`) may serve, at most 100 a page. The caller
+        (`cli._listar_personas_cuenta`) follows `siguiente` until it comes
+        back `None`, and treats a repeated cursor or more than 1,000 pages
+        as a FAILED list, never an infinite loop."""
+        parametros = {"desde": desde} if desde else None
+        try:
+            respuesta = self._cliente.get(RUTA_SERVICIO_PERSONAS, params=parametros)
+        except httpx.TransportError as exc:
+            raise CuentaPullError(paso="personas", clase_excepcion=type(exc).__name__) from exc
+        if respuesta.status_code != 200:
+            raise CuentaPullError(paso="personas", http_status=respuesta.status_code)
+        cuerpo = respuesta.json()
+        personas = tuple(str(fila["sub"]) for fila in cuerpo.get("personas", []))
+        siguiente = cuerpo.get("siguiente")
+        return PaginaPersonas(personas=personas, siguiente=siguiente)
+
+    def crear_asercion(self, *, sub: str) -> str:
+        """BUZON-VARIAS-PERSONAS-1 -- `POST /servicio/aserciones`: a
+        short-lived (60 seconds), single-use JWT this connector sends to
+        Finanzas as `X-Duna-Asercion` instead of its own bearer token, when
+        posting on behalf of a person other than the one configured by
+        `BUZON_CUENTA_SUB`. Never cached, stored or logged -- the caller
+        (`finanzas.FinanzasClient.enviar_entrada`) asks for a fresh one
+        right before every POST attempt, including in-pass retries.
+
+        Raises `CuentaPullError(paso="aserciones", ...)` on anything but a
+        200, or a transport failure -- the caller classifies `http_status`
+        (403 `sin_acceso`, 404 `persona_no_encontrada` -- this one person's
+        own Finanzas access; 401, 422 `audiencia_no_permitida` -- Cuenta
+        refusing this CLIENT; anything else, including a transport failure
+        -- transient) rather than this client guessing what each one means
+        for the pass."""
+        try:
+            respuesta = self._cliente.post(
+                RUTA_SERVICIO_ASERCIONES, json={"sub": sub, "audiencia": AUDIENCIA_FINANZAS_BUZON}
+            )
+        except httpx.TransportError as exc:
+            raise CuentaPullError(paso="aserciones", clase_excepcion=type(exc).__name__) from exc
+        if respuesta.status_code != 200:
+            raise CuentaPullError(paso="aserciones", http_status=respuesta.status_code)
+        return str(respuesta.json()["asercion"])
+
+    def enviar_estado(
+        self, fuentes: list[FuenteEstadoWire], *, enviado_en: datetime.datetime, sub: str | None = None
+    ) -> None:
         """`POST /servicio/buzon/estado/{sub}` -- one heartbeat carrying
         `fuentes`' FULL current set, per `buzon-estado-a-cuenta-v1.md`.
         Raises `CuentaPullError(paso="estado", ...)` on anything but a 204;
@@ -290,13 +375,15 @@ class CuentaClient:
             "enviado_en": registro.formato_fecha_utc(enviado_en),
         }
         try:
-            respuesta = self._cliente.post(RUTA_SERVICIO_ESTADO.format(sub=self._sub), json=cuerpo)
+            respuesta = self._cliente.post(
+                RUTA_SERVICIO_ESTADO.format(sub=self._sub_efectivo(sub)), json=cuerpo
+            )
         except httpx.TransportError as exc:
             raise CuentaPullError(paso="estado", clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != ESTADO_HTTP_OK:
             raise CuentaPullError(paso="estado", http_status=respuesta.status_code)
 
-    def enviar_confirmacion_reenvio(self, *, codigo: str, desde: str) -> None:
+    def enviar_confirmacion_reenvio(self, *, codigo: str, desde: str, sub: str | None = None) -> None:
         """BUZON-REENVIO-RECEPTOR-1 -- `RUTA_SERVICIO_REENVIO_CONFIRMACION`
         above, restated verbatim from `contracts/reenvio-entrada-v1.md`.
         `codigo` is the confirmation code `reenvio.py` extracted from
@@ -319,7 +406,7 @@ class CuentaClient:
         re-check once that slice merges."""
         try:
             respuesta = self._cliente.post(
-                RUTA_SERVICIO_REENVIO_CONFIRMACION.format(sub=self._sub),
+                RUTA_SERVICIO_REENVIO_CONFIRMACION.format(sub=self._sub_efectivo(sub)),
                 json={"codigo": codigo, "desde": desde},
             )
         except httpx.TransportError as exc:
@@ -327,7 +414,7 @@ class CuentaClient:
         if respuesta.status_code != ESTADO_HTTP_OK:
             raise CuentaPullError(paso="confirmacion", http_status=respuesta.status_code)
 
-    def consultar_remitente_reenvio(self, *, remitente: str) -> str:
+    def consultar_remitente_reenvio(self, *, remitente: str, sub: str | None = None) -> str:
         """BUZON-REENVIO-REMITENTE-1 -- `RUTA_SERVICIO_REENVIO_REMITENTE`
         above, the gate `contracts/reenvio-entrada-v1.md` names as
         "who may post": `remitente` is the message's own FORWARDING
@@ -345,7 +432,7 @@ class CuentaClient:
         `pendientes/` for the next pass to retry), never open."""
         try:
             respuesta = self._cliente.post(
-                RUTA_SERVICIO_REENVIO_REMITENTE.format(sub=self._sub),
+                RUTA_SERVICIO_REENVIO_REMITENTE.format(sub=self._sub_efectivo(sub)),
                 json={"remitente": remitente},
             )
         except httpx.TransportError as exc:

@@ -67,6 +67,17 @@ _VARS_REENVIO_R2 = (
     _VAR_REENVIO_R2_SECRET_ACCESS_KEY,
 )
 
+# BUZON-VARIAS-PERSONAS-1 -- OFF unless set to exactly "1" or "true": a
+# second Finanzas Personal user per Cuenta-connected source
+# (`CUENTA-API-FUENTES-CONECTADAS-1`'s own `GET /servicio/fuentes`, listing
+# every person, not just the one configured below) is not live for this
+# connector until this slice's own build is turned on, deliberately, by a
+# separate go. Requires Cuenta Duna to already be configured
+# (`_VARS_CUENTA`) -- refused at config load, in one clear line, never a
+# later crash deep inside a pass.
+_VAR_VARIAS_PERSONAS = "BUZON_VARIAS_PERSONAS"
+_VALORES_VARIAS_PERSONAS_VERDADEROS = frozenset({"1", "true"})
+
 # BUZON-ALERTA-AUTH-1 -- how long a source's own unbroken run of auth
 # failures (`alerta.py`) must last before `estado`/`alertas` call it an
 # ALERTA. A named, non-secret setting, never a literal buried in `cli.py`.
@@ -266,6 +277,10 @@ class Config:
     reenvio_r2_bucket: str | None = None
     reenvio_r2_access_key_id: str | None = None
     reenvio_r2_secret_access_key: str | None = None
+    # BUZON-VARIAS-PERSONAS-1 -- see `_VAR_VARIAS_PERSONAS` above. `False`
+    # for every deployment that never set the variable, which is every
+    # deployment before this slice: a pass behaves exactly as it does today.
+    varias_personas: bool = False
 
     @property
     def cuenta_configurada(self) -> bool:
@@ -309,6 +324,12 @@ class Config:
             reenvio_r2_access_key_id,
             reenvio_r2_secret_access_key,
         ) = _reenvio_r2_desde_entorno(entorno)
+        varias_personas = entorno.get(_VAR_VARIAS_PERSONAS) in _VALORES_VARIAS_PERSONAS_VERDADEROS
+        if varias_personas and cuenta_url is None:
+            raise ConfigError(
+                f"{_VAR_VARIAS_PERSONAS} is set but Cuenta Duna is not configured "
+                f"(set {', '.join(_VARS_CUENTA)})"
+            )
         return cls(
             graph_client_id=graph_client_id,
             clave_cifrado=clave_cifrado,
@@ -327,4 +348,5 @@ class Config:
             reenvio_r2_bucket=reenvio_r2_bucket,
             reenvio_r2_access_key_id=reenvio_r2_access_key_id,
             reenvio_r2_secret_access_key=reenvio_r2_secret_access_key,
+            varias_personas=varias_personas,
         )

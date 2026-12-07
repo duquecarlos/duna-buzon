@@ -12,6 +12,7 @@ from duna_buzon.fuentes import (
     FuenteError,
     FuenteInvalidaError,
     cargar_fuente,
+    cuenta_sub_efectiva,
     directorio_fuente,
     fuentes_activas,
     guardar_fuente,
@@ -687,3 +688,78 @@ def test_migracion_solo_con_reglas_json(tmp_path: Path) -> None:
     destino = directorio_fuente(str(tmp_path), "hotmail-carlos")
     assert (destino / "reglas.json").is_file()
     assert not (destino / "credencial.bin").exists()
+
+
+# ---------------------------------------------------------------------------
+# `cuenta_sub` / `cuenta_sub_efectiva` (BUZON-VARIAS-PERSONAS-1) -- whose
+# person a Cuenta-origin source belongs to.
+# ---------------------------------------------------------------------------
+
+
+def test_cuenta_sub_ausente_para_una_fuente_local() -> None:
+    assert cuenta_sub_efectiva(_fuente(origen="local")) is None
+
+
+def test_cuenta_sub_se_guarda_y_se_carga(tmp_path: Path) -> None:
+    guardar_fuente(
+        str(tmp_path),
+        _fuente(
+            id="cuenta-abc",
+            proveedor="google",
+            direccion="x@gmail.com",
+            origen="cuenta",
+            token_finanzas_ref="sub-persona-b",
+            cuenta_sub="sub-persona-b",
+        ),
+    )
+    fuente = cargar_fuente(str(tmp_path), "cuenta-abc")
+    assert fuente.cuenta_sub == "sub-persona-b"
+    assert cuenta_sub_efectiva(fuente) == "sub-persona-b"
+
+
+def test_cuenta_sub_ausente_cae_al_token_finanzas_ref(tmp_path: Path) -> None:
+    """A `fuente.json` written before this slice has no `cuenta_sub` key at
+    all -- `cuenta_sub_efectiva` recovers the same value from
+    `token_finanzas_ref`, which `cli._pull_fuentes_cuenta` has always set
+    to the owning person's own sub for an `origen == "cuenta"` source."""
+    ruta_fuentes = tmp_path / "fuentes" / "cuenta-xyz"
+    ruta_fuentes.mkdir(parents=True)
+    (ruta_fuentes / "fuente.json").write_text(
+        json.dumps(
+            {
+                "id": "cuenta-xyz",
+                "proveedor": "google",
+                "direccion": "x@gmail.com",
+                "etiqueta": "x@gmail.com",
+                "token_finanzas_ref": "sub-carlos",
+                "activa": True,
+                "origen": "cuenta",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fuente = cargar_fuente(str(tmp_path), "cuenta-xyz")
+    assert fuente.cuenta_sub is None
+    assert cuenta_sub_efectiva(fuente) == "sub-carlos"
+
+
+def test_cuenta_sub_invalido_se_rechaza(tmp_path: Path) -> None:
+    ruta_fuentes = tmp_path / "fuentes" / "cuenta-xyz"
+    ruta_fuentes.mkdir(parents=True)
+    (ruta_fuentes / "fuente.json").write_text(
+        json.dumps(
+            {
+                "id": "cuenta-xyz",
+                "proveedor": "google",
+                "direccion": "x@gmail.com",
+                "etiqueta": "x@gmail.com",
+                "token_finanzas_ref": "sub-carlos",
+                "activa": True,
+                "origen": "cuenta",
+                "cuenta_sub": 123,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FuenteInvalidaError):
+        cargar_fuente(str(tmp_path), "cuenta-xyz")

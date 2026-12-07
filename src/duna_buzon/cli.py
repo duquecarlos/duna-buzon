@@ -167,6 +167,7 @@ import datetime
 import hashlib
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from duna_buzon import alerta as modulo_alerta
@@ -191,7 +192,7 @@ from duna_buzon.reenvio import (
     ejecutar_pasada_reenvio,
     eliminar_pendientes_revocado,
 )
-from duna_buzon.reglas import ReglasInvalidasError, cargar_reglas, parsear_reglas
+from duna_buzon.reglas import Reglas, ReglasInvalidasError, cargar_reglas, parsear_reglas, reglas_aceptar_todo
 from duna_buzon.sincronizar import Contadores, ejecutar_pasada
 
 NOMBRE_ARCHIVO_REGLAS = "reglas.json"
@@ -251,6 +252,12 @@ UMBRAL_AISLADOS_CONSECUTIVOS = 3
 # `_huella_mensaje_aislado` below): it carries no provider identity at all, so
 # there is nothing in it invariant 2 could ever apply to.
 _ID_AISLADO_SIN_IDENTIDAD = "_sin_identidad"
+
+# BUZON-VARIAS-PERSONAS-1 -- `_listar_personas_cuenta`'s own ceiling on
+# `GET /servicio/fuentes`'s own pagination: a repeated `siguiente` or more
+# pages than this is a FAILED list (never trusted enough to inactivate
+# anyone), never an infinite loop.
+LIMITE_PAGINAS_PERSONAS = 1000
 
 
 def _huella_mensaje_aislado(id_bruto: str) -> str:
@@ -683,6 +690,26 @@ def _construir_cliente_cuenta(config: Config) -> CuentaClient:
     )
 
 
+def _construir_cliente_cuenta_multi(config: Config) -> CuentaClient:
+    """BUZON-VARIAS-PERSONAS-1 -- the ONE shared client every call this
+    connector makes on behalf of a person OTHER than the one configured by
+    `BUZON_CUENTA_SUB` uses: listing every person, pulling each one's own
+    sources, minting a per-attempt Finanzas assertion, and (for a
+    `reenvio` source) the Gmail confirmation and the "who may post" gate --
+    each one taking that person's own `sub` as a call-time argument
+    (`cuenta.CuentaClient`'s own `sub` override) instead of baking one in
+    at construction. `config.varias_personas` must already be `True`;
+    the one caller (`_ejecutar_varias_personas`) checks that first."""
+    assert config.cuenta_url is not None
+    assert config.cuenta_client_id is not None
+    assert config.cuenta_client_secret is not None
+    return CuentaClient(
+        url_base=config.cuenta_url,
+        client_id=config.cuenta_client_id,
+        client_secret=config.cuenta_client_secret,
+    )
+
+
 def _construir_cliente_r2(config: Config) -> R2Client:
     """BUZON-REENVIO-RECEPTOR-1 -- `config.reenvio_r2_configurado` must
     already be `True`; the one caller (`comando_sincronizar`) checks that
@@ -943,6 +970,17 @@ def _ejecutar_una_fuente(
     cliente_finanzas: FinanzasClient,
     *,
     token_cuenta: str | None = None,
+    # BUZON-VARIAS-PERSONAS-1 -- threaded straight through to `ejecutar_
+    # pasada`/`cliente_finanzas.enviar_entrada`; `None` (every caller
+    # before this slice, and the configured person's own loop, still) keeps
+    # the bearer token, unchanged. The return SHAPE here is unchanged too,
+    # on purpose -- `_ejecutar_varias_personas` tells the two new estados
+    # (`usuario_no_existe`/`cuenta_rechazo_cliente`) apart from an ordinary
+    # stop by the `motivo` STRING alone (`sincronizar._motivo_usuario_no_
+    # existe`/`_motivo_cuenta_rechazo_cliente`'s own distinct text), so
+    # every EXISTING caller and test of this function keeps unpacking the
+    # same 4-tuple it always has.
+    obtener_asercion: Callable[[], str] | None = None,
 ) -> tuple[str, str | None, bool, bool]:
     """Runs one source's own pass end to end and returns `(linea, motivo,
     fue_fallo_auth, fue_rechazo_permanente)` -- the summary line this
@@ -1086,6 +1124,7 @@ def _ejecutar_una_fuente(
             punto_de_control=_punto_de_control,
             progreso=_progreso,
             corte_identidad_contenido=corte_identidad_contenido,
+            obtener_asercion=obtener_asercion,
         )
         # BUZON-SILENCIO-INFO-GMAIL-GRAPH-1 -- Gmail/Graph have no folder-
         # watermark byproduct of their own listing call the way IMAP's
@@ -1305,6 +1344,21 @@ def _ejecutar_una_fuente_reenvio(
     cliente_finanzas: FinanzasClient,
     cliente_r2: R2Client | None,
     cliente_cuenta: CuentaClient | None,
+    *,
+    # BUZON-VARIAS-PERSONAS-1 -- `None` (every caller before this slice,
+    # and the configured person's own loop, still) keeps today's
+    # behaviour exactly: `cliente_cuenta`'s own `sub` (set at
+    # construction) and the bearer token. See `_ejecutar_una_fuente`'s own
+    # docstring for why the return shape stays a 4-tuple.
+    sub_cuenta: str | None = None,
+    obtener_asercion: Callable[[], str] | None = None,
+    # A `reenvio` source belonging to another person with NO `reglas.json`
+    # on disk accepts every email its person forwarded -- the choice to
+    # forward it here IS the rule (BUZON-VARIAS-PERSONAS-1, decision 6).
+    # `None` (every caller before this slice) keeps today's behaviour
+    # exactly: a missing `reglas.json` stops this source with `reglas
+    # error=...`, unchanged.
+    reglas_predeterminadas: Reglas | None = None,
 ) -> tuple[str, str | None, bool, bool]:
     """BUZON-REENVIO-RECEPTOR-1's own twin of `_ejecutar_una_fuente` above,
     for a `proveedor == "reenvio"` source -- `reenvio.ejecutar_pasada_
@@ -1341,7 +1395,10 @@ def _ejecutar_una_fuente_reenvio(
     try:
         reglas = cargar_reglas(ruta_reglas)
     except ReglasInvalidasError as exc:
-        return _detenida(f"reglas error={exc}")
+        if reglas_predeterminadas is not None and not ruta_reglas.is_file():
+            reglas = reglas_predeterminadas
+        else:
+            return _detenida(f"reglas error={exc}")
 
     # `fuente.direccion` is the full forwarding address
     # (`<token>@entrada.duna.solutions`); the token is the local part --
@@ -1381,6 +1438,8 @@ def _ejecutar_una_fuente_reenvio(
         token=token,
         etiqueta_origen=etiqueta_origen,
         progreso=_progreso_reenvio,
+        obtener_asercion=obtener_asercion,
+        sub_cuenta=sub_cuenta,
     )
     reintentos_finanzas = cliente_finanzas.reintentos_usados - reintentos_finanzas_antes
 
@@ -1488,7 +1547,19 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
 
     inactivadas = 0
     for existente in modulo_fuentes.listar_fuentes(config.directorio_datos):
-        if existente.origen == "cuenta" and existente.activa and existente.id not in presentes:
+        # BUZON-VARIAS-PERSONAS-1 -- scoped to the CONFIGURED person's own
+        # sources only (`cuenta_sub_efectiva` falls back to `token_
+        # finanzas_ref`, which this very loop has always set to `config.
+        # cuenta_sub` -- so every pre-existing owner source still matches).
+        # Without this, this pull -- which only ever returns the OWNER's
+        # own sources -- would inactivate every OTHER person's own source
+        # too, since none of them is ever in `presentes` here.
+        if (
+            existente.origen == "cuenta"
+            and existente.activa
+            and existente.id not in presentes
+            and modulo_fuentes.cuenta_sub_efectiva(existente) == config.cuenta_sub
+        ):
             modulo_fuentes.guardar_fuente(config.directorio_datos, dataclasses.replace(existente, activa=False))
             inactivadas += 1
             if existente.proveedor == "reenvio":
@@ -1517,6 +1588,293 @@ def _pull_fuentes_cuenta(config: Config) -> dict[str, str] | None:
     )
 
     return tokens
+
+
+def _listar_personas_cuenta(config: Config, cliente: CuentaClient) -> list[str] | None:
+    """BUZON-VARIAS-PERSONAS-1 -- every person this client (`buzon`) may
+    serve, read to the LAST page before anything else runs -- this slice's
+    own build instructions: "read every page before acting". A repeated
+    cursor or more than `LIMITE_PAGINAS_PERSONAS` pages is a FAILED list,
+    `None`, same as any other failed pull -- never trusted enough to
+    inactivate anyone or pull anyone's own sources this pass."""
+    personas: list[str] = []
+    vistas: set[str] = set()
+    desde: str | None = None
+    paginas = 0
+    try:
+        while True:
+            pagina = cliente.listar_personas(desde=desde)
+            personas.extend(pagina.personas)
+            if pagina.siguiente is None:
+                return personas
+            if pagina.siguiente in vistas or paginas >= LIMITE_PAGINAS_PERSONAS:
+                print("cuenta: personas error=paginacion_invalida", file=sys.stderr)
+                return None
+            vistas.add(pagina.siguiente)
+            desde = pagina.siguiente
+            paginas += 1
+    except CuentaPullError as exc:
+        print(f"cuenta: {exc.motivo}", file=sys.stderr)
+        return None
+
+
+def _marcar_fuentes_de_persona_inactivas(
+    config: Config, fuentes: list[FuenteConfig], momento: datetime.datetime
+) -> int:
+    """Marks every still-active source in `fuentes` inactive -- cursor,
+    rules and credential untouched, exactly like today's single-person
+    revocation (`_pull_fuentes_cuenta`'s own inactivation above). A
+    `reenvio` source also starts its own 30-day retention clock
+    (`BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1`), the SAME marker
+    `_limpiar_reenvio_revocados` already reads -- its own next run picks
+    up the cleanup, whoever the source belonged to. Returns how many
+    sources were actually marked (an already-inactive one is a no-op)."""
+    marcadas = 0
+    for existente in fuentes:
+        if not existente.activa:
+            continue
+        modulo_fuentes.guardar_fuente(config.directorio_datos, dataclasses.replace(existente, activa=False))
+        marcadas += 1
+        if existente.proveedor == "reenvio":
+            modulo_alerta.marcar_revocada(
+                str(modulo_fuentes.directorio_fuente(config.directorio_datos, existente.id)), momento
+            )
+    return marcadas
+
+
+# BUZON-VARIAS-PERSONAS-1 -- distinct, greppable prefixes
+# `sincronizar._motivo_usuario_no_existe`/`_motivo_cuenta_rechazo_cliente`
+# (and `reenvio.py`'s own copies) write into `ResultadoPasada.motivo`/
+# `ResultadoPasadaReenvio.motivo` -- the one way `_ejecutar_una_fuente_de_
+# persona` below tells these two outcomes apart from an ordinary stop,
+# without widening `_ejecutar_una_fuente`'s own return shape (kept exactly
+# as it was for every existing caller and test).
+_PREFIJO_MOTIVO_USUARIO_NO_EXISTE = "cuenta/finanzas usuario_no_existe"
+_PREFIJO_MOTIVO_CUENTA_RECHAZO_CLIENTE = "cuenta rechazo_cliente"
+
+
+@dataclasses.dataclass(frozen=True)
+class _ResultadoFuentePersona:
+    """One other person's own source's outcome this pass -- never a unit
+    failure by itself except `detuvo_el_resto` (decision 5: Cuenta
+    refusing the `buzon` CLIENT itself, not one person's own access)."""
+
+    corrida: bool = False
+    sin_reglas: bool = False
+    esperando_finanzas: bool = False
+    detuvo_el_resto: bool = False
+
+
+def _ejecutar_una_fuente_de_persona(
+    config: Config,
+    fuente: FuenteConfig,
+    persona_sub: str,
+    cliente_finanzas: FinanzasClient,
+    cliente_r2: R2Client | None,
+    cliente_cuenta_multi: CuentaClient,
+    token_proveedor: str,
+) -> _ResultadoFuentePersona:
+    """Runs ONE other person's own source for this pass -- the SAME
+    `_ejecutar_una_fuente`/`_ejecutar_una_fuente_reenvio` every local or
+    configured-person source already runs through, with a fresh per-
+    attempt Finanzas assertion (`cliente_cuenta_multi.crear_asercion`)
+    instead of the bearer token, and `cliente_cuenta_multi`'s own `sub`
+    override for the `reenvio`-only Gmail confirmation / "who may post"
+    gate (`sub_cuenta=persona_sub`).
+
+    A whole mailbox (google/microsoft/zoho) with NO `reglas.json` is never
+    even read (decision 6: no request to the provider, no guessed rules) --
+    `sin_reglas=True`. A `reenvio` source with no `reglas.json` accepts
+    everything its person forwarded instead (`reglas.reglas_aceptar_todo`):
+    forwarding it here IS the choice. A `reglas.json` that exists is
+    obeyed exactly like any other source's; a malformed one is an error
+    exactly like today, never "accept everything"."""
+    directorio = str(modulo_fuentes.directorio_fuente(config.directorio_datos, fuente.id))
+    ruta_reglas = Path(directorio) / NOMBRE_ARCHIVO_REGLAS
+
+    if fuente.proveedor != "reenvio" and not ruta_reglas.is_file():
+        return _ResultadoFuentePersona(sin_reglas=True)
+
+    def obtener_asercion() -> str:
+        return cliente_cuenta_multi.crear_asercion(sub=persona_sub)
+
+    try:
+        if fuente.proveedor == "reenvio":
+            reglas_predeterminadas = None if ruta_reglas.is_file() else reglas_aceptar_todo()
+            linea, motivo, _, _ = _ejecutar_una_fuente_reenvio(
+                config,
+                fuente,
+                cliente_finanzas,
+                cliente_r2,
+                cliente_cuenta_multi,
+                sub_cuenta=persona_sub,
+                obtener_asercion=obtener_asercion,
+                reglas_predeterminadas=reglas_predeterminadas,
+            )
+        else:
+            linea, motivo, _, _ = _ejecutar_una_fuente(
+                config,
+                fuente,
+                cliente_finanzas,
+                token_cuenta=token_proveedor,
+                obtener_asercion=obtener_asercion,
+            )
+    except Exception as exc:
+        # BUZON-CLI-PER-SOURCE-CATCHALL-1's own twin for this path -- one
+        # other person's own broken source must never stop this pass, let
+        # alone every OTHER person's.
+        linea, motivo = _fallo_inesperado_fuente(directorio, exc)
+
+    print(f"fuente={fuente.id} {linea}")
+    if motivo is None:
+        return _ResultadoFuentePersona(corrida=True)
+
+    print(f"fuente={fuente.id} parada: {motivo}", file=sys.stderr)
+    if motivo.startswith(_PREFIJO_MOTIVO_CUENTA_RECHAZO_CLIENTE):
+        return _ResultadoFuentePersona(corrida=True, detuvo_el_resto=True)
+    if motivo.startswith(_PREFIJO_MOTIVO_USUARIO_NO_EXISTE):
+        return _ResultadoFuentePersona(corrida=True, esperando_finanzas=True)
+    return _ResultadoFuentePersona(corrida=True)
+
+
+def _ejecutar_varias_personas(
+    config: Config,
+    cliente_finanzas: FinanzasClient,
+    cliente_r2: R2Client | None,
+    momento: datetime.datetime,
+) -> bool:
+    """BUZON-VARIAS-PERSONAS-1 -- everyone Cuenta Duna lists OTHER than the
+    configured person (`BUZON_CUENTA_SUB`, already served by `_pull_
+    fuentes_cuenta`/the ordinary per-source loop above, which runs FIRST
+    and is entirely untouched by this function -- decision 2: "they run
+    first" and "are excluded from the new path even when Cuenta lists
+    them"). A no-op, printing nothing at all, unless `config.varias_
+    personas` is on.
+
+    Returns whether this path hit a condition that must fail THIS pass's
+    own unit (decision 5: Cuenta refusing the `buzon` client itself, 401 or
+    422 `audiencia_no_permitida`, while signing) -- never for an ordinary
+    per-source stop, which is already visible exactly like a local/owner
+    source's own stop (printed, logged in `historial.jsonl`)."""
+    if not config.varias_personas:
+        return False
+
+    cliente_multi = _construir_cliente_cuenta_multi(config)
+    try:
+        personas = _listar_personas_cuenta(config, cliente_multi)
+        if personas is None:
+            return False
+        # Decision 2 -- the configured person is served by the EXISTING,
+        # unchanged path above; never served twice.
+        personas = [sub for sub in personas if sub != config.cuenta_sub]
+
+        todas_las_fuentes = modulo_fuentes.listar_fuentes(config.directorio_datos)
+        fuentes_por_sub: dict[str, list[FuenteConfig]] = {}
+        for f in todas_las_fuentes:
+            sub = modulo_fuentes.cuenta_sub_efectiva(f)
+            if sub is not None and sub != config.cuenta_sub:
+                fuentes_por_sub.setdefault(sub, []).append(f)
+
+        # Decision 4 -- a person missing from a COMPLETE list is treated
+        # like today's revoked source: inactive. Scoped to exactly that
+        # person's own sources, never anyone else's.
+        inactivadas = 0
+        for sub_ausente in sorted(set(fuentes_por_sub) - set(personas)):
+            inactivadas += _marcar_fuentes_de_persona_inactivas(
+                config, fuentes_por_sub[sub_ausente], momento
+            )
+
+        fallo_pull = 0
+        fuentes_corridas = 0
+        sin_reglas = 0
+        esperando_finanzas = 0
+        conflictos = 0
+        algun_fallo_unitario = False
+
+        for persona_sub in personas:
+            try:
+                pulladas = cliente_multi.listar_fuentes(sub=persona_sub)
+            except CuentaPullError as exc:
+                # Decision 4 -- one person's failed pull touches only that
+                # person: her sources do not run and stay exactly as they
+                # are, and nothing is marked inactive. Never her own `sub`.
+                print(f"cuenta: persona pull {exc.motivo}", file=sys.stderr)
+                fallo_pull += 1
+                continue
+
+            presentes: set[str] = set()
+            fuentes_a_correr: list[tuple[FuenteConfig, str]] = []
+            for pullada in pulladas:
+                id_fuente = modulo_fuentes.id_fuente_cuenta(pullada.id)
+                presentes.add(id_fuente)
+                try:
+                    existente = modulo_fuentes.cargar_fuente(config.directorio_datos, id_fuente)
+                except FuenteInvalidaError:
+                    existente = None
+                if existente is not None:
+                    sub_existente = modulo_fuentes.cuenta_sub_efectiva(existente)
+                    if sub_existente is not None and sub_existente != persona_sub:
+                        # Decision 3 -- a source never changes person.
+                        conflictos += 1
+                        continue
+
+                activa = not (pullada.proveedor == "zoho" and pullada.servidor_cuentas is None)
+                if activa and pullada.proveedor == "reenvio":
+                    modulo_alerta.limpiar_revocada(
+                        str(modulo_fuentes.directorio_fuente(config.directorio_datos, id_fuente))
+                    )
+                nueva_fuente = FuenteConfig(
+                    id=id_fuente,
+                    proveedor=pullada.proveedor,
+                    direccion=pullada.direccion,
+                    etiqueta=pullada.direccion,
+                    token_finanzas_ref=persona_sub,
+                    activa=activa,
+                    origen="cuenta",
+                    id_fuente_conectada=pullada.id,
+                    servidor_cuentas=pullada.servidor_cuentas,
+                    dominio_api=pullada.dominio_api,
+                    cuenta_sub=persona_sub,
+                )
+                modulo_fuentes.guardar_fuente(config.directorio_datos, nueva_fuente)
+                if activa:
+                    fuentes_a_correr.append((nueva_fuente, pullada.access_token))
+
+            # Removed-from-THIS-person sources only -- decision 4's own
+            # test instruction: "today's loop would switch off everybody
+            # else's sources: pin that with a test."
+            for existente in fuentes_por_sub.get(persona_sub, []):
+                if existente.activa and existente.id not in presentes:
+                    inactivadas += _marcar_fuentes_de_persona_inactivas(config, [existente], momento)
+
+            for fuente, token_proveedor in fuentes_a_correr:
+                resultado = _ejecutar_una_fuente_de_persona(
+                    config, fuente, persona_sub, cliente_finanzas, cliente_r2, cliente_multi, token_proveedor
+                )
+                if resultado.sin_reglas:
+                    sin_reglas += 1
+                    continue
+                if resultado.corrida:
+                    fuentes_corridas += 1
+                if resultado.esperando_finanzas:
+                    esperando_finanzas += 1
+                if resultado.detuvo_el_resto:
+                    algun_fallo_unitario = True
+                    break
+            if algun_fallo_unitario:
+                break
+
+        # Decision 8 -- one count-only line per pass, never a sub, an
+        # email or a token.
+        print(
+            f"personas: listados={len(personas)} fallo_pull={fallo_pull} "
+            f"fuentes_corridas={fuentes_corridas} sin_reglas={sin_reglas} "
+            f"esperando_finanzas={esperando_finanzas} inactivadas={inactivadas} "
+            f"conflictos={conflictos}"
+        )
+        return algun_fallo_unitario
+    finally:
+        cliente_multi.cerrar()
 
 
 def _limpiar_reenvio_revocados(
@@ -1800,11 +2158,15 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
     `../dev-protocol/contracts/buzon-estado-a-cuenta-v1.md`. A no-op unless
     BOTH `config.enviar_estado_cuenta` (the off-by-default switch) and
     `config.cuenta_configurada` (there is a `sub` and a credential to push
-    with) hold -- today's connector serves exactly one person, so that one
-    configured `sub` is the "owner sub" for every source, local or
-    Cuenta-sourced alike; a deployment with no Cuenta Duna configured at
-    all has no sub to push under, same as the contract's own "a fuente
-    with no sub is not sent" read at the whole-deployment level.
+    with) hold. The CONFIGURED person's own heartbeat -- every local
+    source plus the owner's own Cuenta-pulled ones -- is unchanged from
+    before this slice: one push, under `config.cuenta_sub`.
+
+    BUZON-VARIAS-PERSONAS-1, decision 7 -- with `config.varias_personas`
+    on, every OTHER person gets her OWN heartbeat too, carrying ONLY her
+    own sources (never the configured person's, never another person's --
+    a heartbeat that carried a stranger's mailbox would show them someone
+    else's mail). One failed heartbeat never stops the next person's.
 
     Never fails the pass: a `CuentaPullError` (bad credential, Cuenta Duna
     down, an unknown `sub`) is caught here and logged as one count-only
@@ -1813,10 +2175,17 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
         return
 
     ahora = _ahora()
+    todas = modulo_fuentes.listar_fuentes(config.directorio_datos)
+
+    def _pertenece_al_propietario(fuente: FuenteConfig) -> bool:
+        if fuente.origen != "cuenta":
+            return True  # a local source belongs to the configured person
+        return modulo_fuentes.cuenta_sub_efectiva(fuente) == config.cuenta_sub
+
     fuentes_wire = [
         wire
-        for fuente in modulo_fuentes.listar_fuentes(config.directorio_datos)
-        if (wire := _estado_wire_para(config, fuente)) is not None
+        for fuente in todas
+        if _pertenece_al_propietario(fuente) and (wire := _estado_wire_para(config, fuente)) is not None
     ]
 
     cliente = _construir_cliente_cuenta(config)
@@ -1842,6 +2211,36 @@ def _enviar_estado_a_cuenta(config: Config) -> None:
         )
     finally:
         cliente.cerrar()
+
+    if not config.varias_personas:
+        return
+
+    otras_por_sub: dict[str, list[FuenteConfig]] = {}
+    for fuente in todas:
+        if _pertenece_al_propietario(fuente):
+            continue
+        sub = modulo_fuentes.cuenta_sub_efectiva(fuente)
+        if sub is not None:
+            otras_por_sub.setdefault(sub, []).append(fuente)
+    if not otras_por_sub:
+        return
+
+    cliente_multi = _construir_cliente_cuenta_multi(config)
+    try:
+        for sub_persona in sorted(otras_por_sub):
+            fuentes_wire_persona = [
+                wire
+                for fuente in otras_por_sub[sub_persona]
+                if (wire := _estado_wire_para(config, fuente)) is not None
+            ]
+            try:
+                cliente_multi.enviar_estado(fuentes_wire_persona, enviado_en=ahora, sub=sub_persona)
+            except CuentaPullError as exc:
+                print(f"cuenta: {exc.motivo}", file=sys.stderr)
+            else:
+                print(f"cuenta: estado enviado fuentes={len(fuentes_wire_persona)} http={ESTADO_HTTP_OK}")
+    finally:
+        cliente_multi.cerrar()
 
 
 def _fallo_inesperado_fuente(directorio: str, exc: Exception) -> tuple[str, str]:
@@ -1902,7 +2301,17 @@ def _comando_sincronizar_pasada(config: Config) -> int:
 
     todas_las_fuentes = modulo_fuentes.listar_fuentes(config.directorio_datos)
     activas = [f for f in todas_las_fuentes if f.activa]
-    if not activas:
+    # BUZON-VARIAS-PERSONAS-1, decision 8 -- with the switch on, an empty
+    # `activas` here only means "nobody local, and not the configured
+    # person either" -- another person's own sources may still be waiting
+    # to be pulled for the very first time this pass. The early "no active
+    # sources" exit below is for the switch-off world only; with it on,
+    # this falls through into the ordinary body (whose own `for fuente in
+    # activas:` loop below is then simply a no-op) so `_ejecutar_varias_
+    # personas` still gets to run -- a pass with no active LOCAL source but
+    # a successful personas list is normal: exit 0, revoked cleanup
+    # included.
+    if not activas and not config.varias_personas:
         # BUZON-SINCRONIZAR-SIN-ACTIVAS-BLOQUEA-LIMPIEZA-1 -- a revoked
         # `reenvio` source's own retention cleanup (`_limpiar_reenvio_
         # revocados`, BUZON-REENVIO-TOKEN-REVOCADO-LIMPIEZA-1) must still run
@@ -1934,9 +2343,16 @@ def _comando_sincronizar_pasada(config: Config) -> int:
     # active `reenvio` source existing.
     hay_fuente_reenvio = any(f.proveedor == "reenvio" for f in activas)
     hay_reenvio_revocado = any(f.proveedor == "reenvio" and not f.activa for f in todas_las_fuentes)
+    # BUZON-VARIAS-PERSONAS-1 -- with the switch on, another person's own
+    # `reenvio` source might be pulled for the FIRST time this very pass,
+    # so `activas`/`todas_las_fuentes` above (captured before any pull has
+    # ever run for them) can never rule that out in advance -- built
+    # whenever R2 is configured at all, same as a known `reenvio` source
+    # would already force.
     cliente_r2 = (
         _construir_cliente_r2(config)
-        if (hay_fuente_reenvio or hay_reenvio_revocado) and config.reenvio_r2_configurado
+        if (hay_fuente_reenvio or hay_reenvio_revocado or config.varias_personas)
+        and config.reenvio_r2_configurado
         else None
     )
     cliente_cuenta_reenvio = (
@@ -2012,6 +2428,17 @@ def _comando_sincronizar_pasada(config: Config) -> int:
                 print(parada, file=sys.stderr)
                 if not (fue_fallo_auth or fue_rechazo_permanente):
                     algun_fallo_no_alertado = True
+
+        # BUZON-VARIAS-PERSONAS-1 -- runs AFTER the configured person's and
+        # every local source's own loop above, decision 2's "they run
+        # first"; a no-op, printing nothing, with the switch off. Re-reads
+        # `fuentes/` for the cleanup call below so a source this run just
+        # inactivated (the configured person's, or another person's) is
+        # already reflected there, exactly like `_pull_fuentes_cuenta`'s
+        # own inactivation already is by the time this point is reached.
+        if _ejecutar_varias_personas(config, cliente_finanzas, cliente_r2, _ahora()):
+            algun_fallo_no_alertado = True
+        todas_las_fuentes = modulo_fuentes.listar_fuentes(config.directorio_datos)
         _limpiar_reenvio_revocados(config, cliente_r2, todas_las_fuentes, _ahora())
     finally:
         cliente_finanzas.cerrar()

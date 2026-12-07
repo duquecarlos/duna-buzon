@@ -13,11 +13,14 @@ import httpx
 import pytest
 
 from duna_buzon.config import Config
+from duna_buzon.cuenta import FuenteCuenta
 from duna_buzon.finanzas import FinanzasClient
 from duna_buzon.graph import GraphClient
 from duna_buzon.reglas import Reglas
 from duna_buzon.registro import linea_resumen
 from duna_buzon.sincronizar import ejecutar_pasada
+
+from duna_buzon import cli
 
 from .conftest import CLAVE_VALIDA_BASE64
 
@@ -198,6 +201,116 @@ def test_el_marcador_no_aparece_ni_en_el_contador_de_riesgo_por_adjunto(tmp_path
     assert resultado.contadores.omitidos_por_reglas_con_adjunto_financiero == 1
 
     print(linea_resumen(resultado.contadores))
+
+    salida = capsys.readouterr()
+    assert _MARCADOR not in salida.out
+    assert _MARCADOR not in salida.err
+    for registro in caplog.records:
+        assert _MARCADOR not in registro.getMessage()
+
+
+# ---------------------------------------------------------------------------
+# BUZON-VARIAS-PERSONAS-1 -- the SAME marker, now planted in the Cuenta
+# Duna `sub` AND the Finanzas assertion value, proves invariant 2 extends
+# to both: neither ever reaches stdout, stderr or a log record.
+# ---------------------------------------------------------------------------
+
+
+def test_el_marcador_no_aparece_cuando_esta_en_la_asercion(tmp_path, caplog, capsys) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    cliente_graph = GraphClient("token", transport=_transporte_graph_con_marcador())
+    asercion_con_marcador = f"jwt-{_MARCADOR}"
+
+    def finanzas_201(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-duna-asercion") == asercion_con_marcador
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    cliente_finanzas = FinanzasClient(_config(tmp_path), transport=httpx.MockTransport(finanzas_201))
+    reglas = Reglas(desde=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC), remitentes=(), palabras=())
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=reglas,
+        cursor_inicial=datetime.datetime(2026, 2, 1, tzinfo=datetime.UTC),
+        obtener_asercion=lambda: asercion_con_marcador,
+    )
+    assert resultado.contadores.reenviados == 1
+
+    print(linea_resumen(resultado.contadores))
+
+    salida = capsys.readouterr()
+    assert _MARCADOR not in salida.out
+    assert _MARCADOR not in salida.err
+    for registro in caplog.records:
+        assert _MARCADOR not in registro.getMessage()
+
+
+def test_el_marcador_no_aparece_cuando_esta_en_el_sub_de_una_persona(
+    tmp_path, caplog, capsys, monkeypatch
+) -> None:
+    """The SAME marker, now as a Cuenta Duna person's own `sub` -- a whole
+    `cli.comando_sincronizar` pass through the varias-personas path, never
+    only `ejecutar_pasada` in isolation."""
+    caplog.set_level(logging.DEBUG)
+    sub_con_marcador = f"sub-{_MARCADOR}"
+
+    config = Config.desde_entorno(
+        {
+            "BUZON_GRAPH_CLIENT_ID": "cliente",
+            "BUZON_CLAVE_CIFRADO": CLAVE_VALIDA_BASE64,
+            "FINANZAS_BUZON_TOKEN": "token",
+            "BUZON_DATOS": str(tmp_path),
+            "BUZON_FINANZAS_URL": "http://127.0.0.1:8010",
+            "BUZON_CUENTA_URL": "https://cuenta.duna.internal",
+            "BUZON_CUENTA_CLIENT_ID": "buzon",
+            "BUZON_CUENTA_CLIENT_SECRET": "secreto-cuenta",
+            "BUZON_CUENTA_SUB": "sub-carlos",
+            "BUZON_VARIAS_PERSONAS": "1",
+        }
+    )
+
+    class _CuentaConMarcador:
+        def __call__(self, **kwargs):
+            self._sub = kwargs.get("sub")
+            return self
+
+        def listar_personas(self, *, desde=None):
+            from duna_buzon.cuenta import PaginaPersonas
+
+            return PaginaPersonas(personas=(sub_con_marcador,), siguiente=None)
+
+        def crear_asercion(self, *, sub):
+            return f"jwt-{sub}"
+
+        def listar_fuentes(self, *, sub=None):
+            sub_efectivo = sub if sub is not None else self._sub
+            if sub_efectivo == sub_con_marcador:
+                return [
+                    FuenteCuenta(
+                        id="fuente-marcada",
+                        proveedor="google",
+                        direccion="x@gmail.com",
+                        access_token="tok",
+                        expira_en_segundos=1,
+                    )
+                ]
+            return []
+
+        def enviar_estado(self, fuentes, *, enviado_en, sub=None):
+            pass
+
+        def cerrar(self):
+            pass
+
+    monkeypatch.setattr(cli, "CuentaClient", _CuentaConMarcador())
+
+    def _nunca_construir_proveedor(*args, **kwargs):
+        raise AssertionError("no reglas.json for this source -- never read at all")
+
+    monkeypatch.setattr(cli, "construir_proveedor", _nunca_construir_proveedor)
+    assert cli.comando_sincronizar(config) == 0
 
     salida = capsys.readouterr()
     assert _MARCADOR not in salida.out

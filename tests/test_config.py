@@ -363,3 +363,56 @@ def test_reenvio_r2_endpoint_https_es_aceptado(entorno_valido: dict[str, str]) -
     entorno_valido["BUZON_REENVIO_R2_SECRET_ACCESS_KEY"] = "secreto-r2"
     config = Config.desde_entorno(entorno_valido)
     assert config.reenvio_r2_endpoint == "https://abc123.r2.cloudflarestorage.com"
+
+
+# ---------------------------------------------------------------------------
+# BUZON_VARIAS_PERSONAS (BUZON-VARIAS-PERSONAS-1) -- off unless set to
+# exactly "1"/"true", and refused at config load when Cuenta Duna is not
+# configured at all (there would be no one to list sources for).
+# ---------------------------------------------------------------------------
+
+
+def test_varias_personas_ausente_queda_apagado(entorno_valido: dict[str, str]) -> None:
+    config = Config.desde_entorno(entorno_valido)
+    assert config.varias_personas is False
+
+
+def _con_cuenta(entorno: dict[str, str]) -> dict[str, str]:
+    entorno = dict(entorno)
+    entorno["BUZON_CUENTA_URL"] = "https://cuenta.duna.internal"
+    entorno["BUZON_CUENTA_CLIENT_ID"] = "buzon"
+    entorno["BUZON_CUENTA_CLIENT_SECRET"] = "secreto-cuenta"
+    entorno["BUZON_CUENTA_SUB"] = "sub-carlos"
+    return entorno
+
+
+@pytest.mark.parametrize("valor", ["1", "true"])
+def test_varias_personas_se_enciende_con_los_valores_exactos_si_cuenta_esta_configurada(
+    entorno_valido: dict[str, str], valor: str
+) -> None:
+    entorno = _con_cuenta(entorno_valido)
+    entorno["BUZON_VARIAS_PERSONAS"] = valor
+    config = Config.desde_entorno(entorno)
+    assert config.varias_personas is True
+
+
+@pytest.mark.parametrize("valor", ["0", "false", "True", "TRUE", "yes", "on", ""])
+def test_varias_personas_con_cualquier_otro_valor_queda_apagado(
+    entorno_valido: dict[str, str], valor: str
+) -> None:
+    entorno = _con_cuenta(entorno_valido)
+    entorno["BUZON_VARIAS_PERSONAS"] = valor
+    config = Config.desde_entorno(entorno)
+    assert config.varias_personas is False
+
+
+def test_varias_personas_sin_cuenta_configurada_se_rechaza(entorno_valido: dict[str, str]) -> None:
+    """Off by default means nothing changes on deploy; turning it on with
+    no Cuenta Duna configured at all would mean "serve everyone" with no
+    one to even list -- refused at config load, in one clear line, never a
+    later crash deep inside a pass."""
+    entorno_valido["BUZON_VARIAS_PERSONAS"] = "1"
+    with pytest.raises(ConfigError) as excinfo:
+        Config.desde_entorno(entorno_valido)
+    assert "BUZON_VARIAS_PERSONAS" in str(excinfo.value)
+    assert "BUZON_CUENTA_URL" in str(excinfo.value)

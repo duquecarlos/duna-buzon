@@ -723,9 +723,10 @@ re-sent, none is skipped. See `deploy/host/README.md` for what this means operat
 
 Configuration comes from the environment only: `BUZON_GRAPH_CLIENT_ID`, `BUZON_CLAVE_CIFRADO`,
 `FINANZAS_BUZON_TOKEN`, `BUZON_DATOS` (default `/srv/duna/data/buzon`), `BUZON_FINANZAS_URL` (default
-`http://127.0.0.1:8010`, refused if it is not loopback). These stay global, shared by every source -- there is one
-person and one Finanzas token today (`token_finanzas_ref` in each `fuente.json` already names which one, ready for
-when that changes).
+`http://127.0.0.1:8010`, refused if it is not loopback). These stay global: `FINANZAS_BUZON_TOKEN` is the
+CONFIGURED person's own bearer token, shared by every one of THEIR sources (`token_finanzas_ref` in each
+`fuente.json` names which one). With `BUZON_VARIAS_PERSONAS` on (see below), another person's own source posts
+with a short-lived Finanzas assertion instead -- never this bearer token.
 
 Four more, for Cuenta Duna sources (`BUZON-FUENTES-PULL-1`), OPTIONAL AS A GROUP -- a deployment that has not
 connected any source through Cuenta Duna yet sets none of them, and this connector works exactly as before, pulling
@@ -792,6 +793,24 @@ uuid check is sent as `null` instead (never itself -- Cuenta would reject the wh
 one bad field) and logged as one count-only line (`cuenta: fuente_conectada_id invalido omitidos=<n>`), never
 the id itself. A failed or unconfigured push is never an error for the pass: logged as one count-only line
 (`cuenta: cuenta estado http=...` / `error=...`) and the pass's own exit code is unaffected.
+
+One more, `BUZON_VARIAS_PERSONAS` (`BUZON-VARIAS-PERSONAS-1`) -- **off by default; see
+`runbooks/varias-personas.md` for what must be live first.** Off unless set to exactly `1` or `true`,
+and refused at startup unless Cuenta Duna is already configured (the four `BUZON_CUENTA_*` variables
+above). Off, every request, file, line and exit code is exactly what it is today. On, a pass also
+serves every OTHER Finanzas Personal user Cuenta Duna lists (`GET /servicio/fuentes`), besides the one
+configured by `BUZON_CUENTA_SUB` -- who keeps running on today's path completely, unchanged. Each
+other person's own sources are pulled the same way (`GET /servicio/fuentes/{sub}`), run the same
+matcher (`reglas.coincide`), and post through the same `FinanzasClient.enviar_entrada` -- but with a
+FRESH, single-use Finanzas assertion (`POST /servicio/aserciones`, header `X-Duna-Asercion`, never
+`Authorization`) minted right before EVERY post attempt, never cached, stored or logged. A `reenvio`
+source with no `reglas.json` accepts every email its person forwarded (forwarding it there IS the
+choice); any OTHER source kind with no `reglas.json` is never even read. A person with no Finanzas
+user yet, or no active Finanzas access, is retried next pass -- never a unit failure. Cuenta Duna
+refusing the `buzon` client itself (never one person's own access) stops this path for the rest of
+the pass and does fail the unit. One count-only line per pass names how many people were listed, how
+many pulls failed, how many sources ran, how many had no rules, and how many are waiting for a
+Finanzas user -- see the runbook for the exact shape.
 
 ### Receiving forwarded mail instead of an OAuth connection (BUZON-REENVIO-RECEPTOR-1)
 

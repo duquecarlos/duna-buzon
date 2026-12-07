@@ -340,6 +340,10 @@ class ResultadoPasadaReenvio:
     # while confirming a forwarding sender.
     detenida_por_error_transitorio_finanzas: bool = False
     detenida_por_rechazo_permanente: bool = False
+    # BUZON-VARIAS-PERSONAS-1 -- `sincronizar.ResultadoPasada`'s own twin;
+    # see that dataclass's own docstring for what each means.
+    detenida_por_usuario_no_existe: bool = False
+    detenida_por_cuenta_rechazo_cliente: bool = False
     motivo: str | None = None
 
 
@@ -681,6 +685,18 @@ def _motivo_finanzas(resultado: ResultadoEnvio) -> str:
     return f"finanzas enviar error={resultado.clase_excepcion}"
 
 
+# BUZON-VARIAS-PERSONAS-1 -- `sincronizar.py`'s own twin of each, kept as
+# this module's own copy rather than a shared import, the same "every
+# provider owns its own copy of this shape" convention `_motivo_finanzas`
+# above already follows.
+def _motivo_usuario_no_existe(resultado: ResultadoEnvio) -> str:
+    return f"cuenta/finanzas usuario_no_existe http={resultado.codigo_http}"
+
+
+def _motivo_cuenta_rechazo_cliente(resultado: ResultadoEnvio) -> str:
+    return f"cuenta rechazo_cliente http={resultado.codigo_http}"
+
+
 def ejecutar_pasada_reenvio(
     *,
     cliente_r2: R2Client,
@@ -702,6 +718,15 @@ def ejecutar_pasada_reenvio(
     # sleeping -- same reasoning as `sincronizar.ejecutar_pasada`'s own
     # `reloj` parameter.
     reloj: Callable[[], float] = time.monotonic,
+    # BUZON-VARIAS-PERSONAS-1 -- threaded straight through to `cliente_
+    # finanzas.enviar_entrada`; `None` (every caller before this slice)
+    # keeps the configured person's own bearer token, unchanged.
+    obtener_asercion: Callable[[], str] | None = None,
+    # Whose person `cliente_cuenta`'s own two calls below (the Gmail
+    # confirmation and the "who may post" gate) act on -- `None` keeps
+    # today's behaviour exactly (the client's own `sub`, set at
+    # construction, for the configured person).
+    sub_cuenta: str | None = None,
 ) -> ResultadoPasadaReenvio:
     if token == TOKEN_PRUEBA_RESERVADO:
         # Never even lists `pendientes/`, let alone calls Finanzas --
@@ -752,7 +777,9 @@ def ejecutar_pasada_reenvio(
                 codigo = extraer_codigo_confirmacion_gmail(crudo)
                 if codigo is not None and cliente_cuenta is not None:
                     try:
-                        cliente_cuenta.enviar_confirmacion_reenvio(codigo=codigo, desde=token)
+                        cliente_cuenta.enviar_confirmacion_reenvio(
+                            codigo=codigo, desde=token, sub=sub_cuenta
+                        )
                     except CuentaPullError:
                         # Left in `pendientes/`: the code was never
                         # delivered, so this object is retried next pass
@@ -800,7 +827,9 @@ def ejecutar_pasada_reenvio(
                 )
 
             try:
-                estado_remitente = cliente_cuenta.consultar_remitente_reenvio(remitente=remitente_reenvio)
+                estado_remitente = cliente_cuenta.consultar_remitente_reenvio(
+                    remitente=remitente_reenvio, sub=sub_cuenta
+                )
             except CuentaPullError as exc:
                 return ResultadoPasadaReenvio(
                     contadores=contadores,
@@ -836,7 +865,9 @@ def ejecutar_pasada_reenvio(
             contadores.adjuntos_descartados_por_cantidad += empaque.descartados_por_cantidad
             contadores.adjuntos_descartados_por_cuerpo += empaque.descartados_por_cuerpo
 
-            resultado = cliente_finanzas.enviar_entrada(meta, empaque.incluidos)
+            resultado = cliente_finanzas.enviar_entrada(
+                meta, empaque.incluidos, obtener_asercion=obtener_asercion
+            )
 
             if resultado.estado == "forwarded":
                 contadores.reenviados += 1
@@ -857,6 +888,20 @@ def ejecutar_pasada_reenvio(
                     confirmaciones_gmail=confirmaciones_gmail,
                     detenida_por_rechazo_permanente=True,
                     motivo=_motivo_finanzas(resultado),
+                )
+            elif resultado.estado == "usuario_no_existe":
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_usuario_no_existe=True,
+                    motivo=_motivo_usuario_no_existe(resultado),
+                )
+            elif resultado.estado == "cuenta_rechazo_cliente":
+                return ResultadoPasadaReenvio(
+                    contadores=contadores,
+                    confirmaciones_gmail=confirmaciones_gmail,
+                    detenida_por_cuenta_rechazo_cliente=True,
+                    motivo=_motivo_cuenta_rechazo_cliente(resultado),
                 )
             else:  # "retry": 408, 429, a 5xx, or a connection error
                 return ResultadoPasadaReenvio(

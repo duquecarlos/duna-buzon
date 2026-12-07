@@ -13,6 +13,7 @@ from duna_buzon.reglas import (
     nombre_parece_adjunto_financiero,
     parece_financiero_sin_coincidir,
     parsear_reglas,
+    reglas_aceptar_todo,
 )
 
 import datetime
@@ -279,3 +280,30 @@ def test_ejemplo_enviado_no_contiene_remitentes_reales() -> None:
     reglas = cargar_reglas(ruta)
     # Only generic placeholders -- never a real bank or employer domain.
     assert all("ejemplo" in remitente for remitente in reglas.remitentes)
+
+
+# ---------------------------------------------------------------------------
+# `aceptar_todo` (BUZON-VARIAS-PERSONAS-1) -- an EXPLICIT "match
+# everything", never an empty `remitentes`/`palabras` (which already means
+# "only a ZIP or XML attachment", a real, narrower rule -- see rule (c)).
+# ---------------------------------------------------------------------------
+
+
+def test_aceptar_todo_coincide_con_cualquier_mensaje_sin_adjuntos_ni_reglas() -> None:
+    mensaje = MensajeCandidato(remitente="quien-sea@dominio-cualquiera.com", asunto=None, nombres_adjuntos=[])
+    assert coincide(mensaje, reglas_aceptar_todo())
+
+
+def test_aceptar_todo_distinto_de_remitentes_y_palabras_vacios() -> None:
+    """The EXISTING empty-everything `Reglas` (today's `_reglas_vacias`
+    convention across the test suite) still means "only a ZIP or XML
+    attachment" -- `aceptar_todo=False` by default, so this never silently
+    becomes "accept everything" just because nobody configured a sender."""
+    vacias = Reglas(desde=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC), remitentes=(), palabras=())
+    mensaje = MensajeCandidato(remitente="quien-sea@dominio-cualquiera.com", asunto=None, nombres_adjuntos=[])
+    assert vacias.aceptar_todo is False
+    assert not coincide(mensaje, vacias)
+
+
+def test_aceptar_todo_normal_no_lo_activa_por_accidente() -> None:
+    assert _reglas().aceptar_todo is False
