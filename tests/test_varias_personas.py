@@ -588,3 +588,174 @@ def test_mismo_id_bajo_otro_sub_se_rechaza_y_no_se_corre(
     assert cargar_fuente(str(tmp_path), "cuenta-compartida").cuenta_sub == SUB_A
     salida = capsys.readouterr()
     assert "conflictos=1" in salida.out
+
+
+# ---------------------------------------------------------------------------
+# BUZON-PERSONAS-RESPUESTA-RARA-1 -- a 200 from Cuenta whose body does not
+# have the contract's shape is a FAILED call, end to end through the REAL
+# `cuenta.CuentaClient` (never the hand-rolled `FakeCuentaVariasPersonas`
+# above, which already assumes a well-shaped body): nobody is inactivated,
+# a malformed per-person pull touches only that person, a malformed
+# assertion is transient for that one source, and the pass still reaches
+# the cleanup and the heartbeat either way.
+# ---------------------------------------------------------------------------
+
+
+def _config_real(tmp_path: Path, **overrides: str) -> Config:
+    entorno = {
+        "BUZON_GRAPH_CLIENT_ID": "cliente",
+        "BUZON_CLAVE_CIFRADO": CLAVE_VALIDA_BASE64,
+        "FINANZAS_BUZON_TOKEN": "token-propietario",
+        "BUZON_DATOS": str(tmp_path),
+        "BUZON_FINANZAS_URL": "http://127.0.0.1:8010",
+        "BUZON_CUENTA_URL": "https://cuenta.duna.internal",
+        "BUZON_CUENTA_CLIENT_ID": "buzon",
+        "BUZON_CUENTA_CLIENT_SECRET": "secreto-cuenta",
+        "BUZON_CUENTA_SUB": SUB_PROPIETARIO,
+        "BUZON_VARIAS_PERSONAS": "1",
+        "BUZON_ENVIAR_ESTADO_CUENTA": "1",
+    }
+    entorno.update(overrides)
+    return Config.desde_entorno(entorno)
+
+
+def _parchar_cliente_cuenta_real(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    """Replaces `cli.CuentaClient` with the REAL `cuenta.CuentaClient`,
+    only injecting a `MockTransport` -- every call still runs through this
+    slice's own validation helpers, never a fake that already assumes a
+    well-shaped body."""
+    from duna_buzon.cuenta import CuentaClient as _CuentaClienteReal
+
+    def _construir(**kwargs: object) -> _CuentaClienteReal:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return _CuentaClienteReal(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "CuentaClient", _construir)
+
+
+def test_listar_personas_forma_invalida_no_toca_a_nadie_y_llega_al_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config_real(tmp_path)
+    guardar_fuente(
+        str(tmp_path),
+        FuenteConfig(
+            id="cuenta-vieja-a",
+            proveedor="google",
+            direccion="a@gmail.com",
+            etiqueta="a@gmail.com",
+            token_finanzas_ref=SUB_A,
+            activa=True,
+            origen="cuenta",
+            cuenta_sub=SUB_A,
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/servicio/fuentes" and request.method == "GET":
+            return httpx.Response(200, content=b'{"personas": null}')
+        if request.url.path == f"/servicio/fuentes/{SUB_PROPIETARIO}":
+            return httpx.Response(200, json={"fuentes": []})
+        if request.url.path.startswith("/servicio/buzon/estado/"):
+            return httpx.Response(204)
+        raise AssertionError(f"ruta inesperada {request.method} {request.url.path}")
+
+    _parchar_cliente_cuenta_real(monkeypatch, handler)
+
+    assert cli.comando_sincronizar(config) == 0
+
+    salida = capsys.readouterr()
+    assert "cuenta: cuenta personas error=RespuestaInvalida" in salida.err
+    assert "null" not in salida.err  # the malformed body never leaked
+    assert "personas:" not in salida.out  # the whole multi-person body never ran
+    assert "cuenta: estado enviado" in salida.out  # the pass still reached the heartbeat
+    assert cargar_fuente(str(tmp_path), "cuenta-vieja-a").activa is True
+
+
+def test_listar_fuentes_de_una_persona_con_forma_invalida_solo_la_toca_a_ella(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config_real(tmp_path)
+    guardar_fuente(
+        str(tmp_path),
+        FuenteConfig(
+            id="cuenta-vieja-a",
+            proveedor="google",
+            direccion="a@gmail.com",
+            etiqueta="a@gmail.com",
+            token_finanzas_ref=SUB_A,
+            activa=True,
+            origen="cuenta",
+            cuenta_sub=SUB_A,
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/servicio/fuentes" and request.method == "GET":
+            return httpx.Response(
+                200, json={"personas": [{"sub": SUB_A}, {"sub": SUB_B}], "siguiente": None}
+            )
+        if request.url.path == f"/servicio/fuentes/{SUB_A}":
+            # A row with no "id" -- the whole call fails, never a partial
+            # list that could decide SOME of A's sources are gone.
+            return httpx.Response(200, content=b'{"fuentes": [{"proveedor": "google"}]}')
+        if request.url.path in (f"/servicio/fuentes/{SUB_B}", f"/servicio/fuentes/{SUB_PROPIETARIO}"):
+            return httpx.Response(200, json={"fuentes": []})
+        if request.url.path.startswith("/servicio/buzon/estado/"):
+            return httpx.Response(204)
+        raise AssertionError(f"ruta inesperada {request.method} {request.url.path}")
+
+    _parchar_cliente_cuenta_real(monkeypatch, handler)
+
+    assert cli.comando_sincronizar(config) == 0
+
+    salida = capsys.readouterr()
+    assert "cuenta: persona pull cuenta fuentes error=RespuestaInvalida" in salida.err
+    assert "fallo_pull=1" in salida.out
+    assert "cuenta: estado enviado" in salida.out  # the pass still reached the heartbeat
+    # A's existing source is untouched -- never inactivated by the
+    # malformed pull.
+    assert cargar_fuente(str(tmp_path), "cuenta-vieja-a").activa is True
+
+
+def test_asercion_forma_invalida_es_transitoria_para_esa_fuente(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config_real(tmp_path)
+    r2 = FakeR2({"pendientes/token-a/1.eml": _correo_reenvio()})
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/servicio/fuentes" and request.method == "GET":
+            return httpx.Response(200, json={"personas": [{"sub": SUB_A}], "siguiente": None})
+        if request.url.path == f"/servicio/fuentes/{SUB_A}":
+            return httpx.Response(
+                200,
+                json={
+                    "fuentes": [
+                        {"id": "fuente-a", "proveedor": "reenvio", "direccion": "token-a@entrada.duna.solutions"}
+                    ]
+                },
+            )
+        if request.url.path == f"/servicio/fuentes/{SUB_PROPIETARIO}":
+            return httpx.Response(200, json={"fuentes": []})
+        if request.url.path == "/servicio/aserciones":
+            return httpx.Response(200, content=b'{"asercion": ""}')
+        if request.url.path.startswith("/servicio/buzon/estado/"):
+            return httpx.Response(204)
+        raise AssertionError(f"ruta inesperada {request.method} {request.url.path}")
+
+    _parchar_cliente_cuenta_real(monkeypatch, handler)
+
+    def _finanzas_nunca_llamado(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("Finanzas must never be posted to when the assertion itself failed")
+
+    monkeypatch.setattr(cli, "FinanzasClient", _finanzas_factory(_finanzas_nunca_llamado))
+
+    assert cli.comando_sincronizar(config) == 0
+
+    salida = capsys.readouterr()
+    assert "cuenta: estado enviado" in salida.out  # the pass still reached the heartbeat
+    # Transient for this one source -- the email is kept, never moved, so
+    # the next pass can retry it once a real assertion is minted.
+    assert "pendientes/token-a/1.eml" in r2.objetos

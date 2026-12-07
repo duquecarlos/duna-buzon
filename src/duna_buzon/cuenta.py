@@ -165,6 +165,46 @@ class FuenteCuenta:
     dominio_api: str | None = None
 
 
+# BUZON-PERSONAS-RESPUESTA-RARA-1 -- the ONE class name every shape
+# failure below raises under, so `CuentaPullError.motivo` never carries
+# a real exception's message (which could echo a fragment of the body)
+# and every malformed-shape failure reads identically in a log line.
+_CLASE_RESPUESTA_INVALIDA: Final[str] = "RespuestaInvalida"
+
+
+def _cuerpo_objeto_o_falla(respuesta: httpx.Response, *, paso: str) -> dict:
+    """A 200 whose body is not JSON at all, or is JSON but not an object
+    (a list, a string, `null`...), is a FAILED call -- never a body a
+    caller's own `.get(...)` quietly treats as empty. Never echoes the
+    body itself in the raised error."""
+    try:
+        cuerpo = respuesta.json()
+    except ValueError as exc:
+        raise CuentaPullError(paso=paso, clase_excepcion=_CLASE_RESPUESTA_INVALIDA) from exc
+    if not isinstance(cuerpo, dict):
+        raise CuentaPullError(paso=paso, clase_excepcion=_CLASE_RESPUESTA_INVALIDA)
+    return cuerpo
+
+
+def _lista_de_objetos_o_falla(cuerpo: dict, clave: str, *, paso: str) -> list[dict]:
+    """`cuerpo[clave]` must be present and a JSON array of objects -- a
+    missing key, `null`, a scalar, or a row that is not itself an object
+    all fail the WHOLE call. An empty list with the key present is left
+    untouched: a valid, complete answer, exactly as before this slice."""
+    valor = cuerpo.get(clave)
+    if not isinstance(valor, list) or any(not isinstance(fila, dict) for fila in valor):
+        raise CuentaPullError(paso=paso, clase_excepcion=_CLASE_RESPUESTA_INVALIDA)
+    return valor
+
+
+def _texto_no_vacio_o_falla(valor: object, *, paso: str) -> str:
+    """`valor` unchanged when it is a non-empty string; otherwise this
+    call's own failure -- missing, `null`, empty, or any other type."""
+    if not isinstance(valor, str) or not valor:
+        raise CuentaPullError(paso=paso, clase_excepcion=_CLASE_RESPUESTA_INVALIDA)
+    return valor
+
+
 def _fuente_cuenta_desde_json(fila: dict) -> FuenteCuenta:
     return FuenteCuenta(
         id=str(fila["id"]),
@@ -302,8 +342,17 @@ class CuentaClient:
             raise CuentaPullError(clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != 200:
             raise CuentaPullError(http_status=respuesta.status_code)
-        cuerpo = respuesta.json()
-        return [_fuente_cuenta_desde_json(fila) for fila in cuerpo.get("fuentes", [])]
+        # BUZON-PERSONAS-RESPUESTA-RARA-1 -- a 200 whose body does not
+        # have this shape is this call's own failure, never a `.get`
+        # default that marks every other source inactive underneath it.
+        cuerpo = _cuerpo_objeto_o_falla(respuesta, paso="fuentes")
+        filas = _lista_de_objetos_o_falla(cuerpo, "fuentes", paso="fuentes")
+        try:
+            return [_fuente_cuenta_desde_json(fila) for fila in filas]
+        except (KeyError, TypeError, ValueError) as exc:
+            # One bad row fails the WHOLE call -- a partial list must
+            # never decide who is switched off.
+            raise CuentaPullError(paso="fuentes", clase_excepcion=_CLASE_RESPUESTA_INVALIDA) from exc
 
     def listar_personas(self, *, desde: str | None = None) -> PaginaPersonas:
         """BUZON-VARIAS-PERSONAS-1 -- `GET /servicio/fuentes` (no `{sub}`
@@ -319,9 +368,17 @@ class CuentaClient:
             raise CuentaPullError(paso="personas", clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != 200:
             raise CuentaPullError(paso="personas", http_status=respuesta.status_code)
-        cuerpo = respuesta.json()
-        personas = tuple(str(fila["sub"]) for fila in cuerpo.get("personas", []))
+        # BUZON-PERSONAS-RESPUESTA-RARA-1 -- same shape failure as
+        # `listar_fuentes` above: a malformed body never reads as "nobody
+        # left", which would inactivate every source this pass.
+        cuerpo = _cuerpo_objeto_o_falla(respuesta, paso="personas")
+        filas = _lista_de_objetos_o_falla(cuerpo, "personas", paso="personas")
+        personas = tuple(
+            _texto_no_vacio_o_falla(fila.get("sub"), paso="personas") for fila in filas
+        )
         siguiente = cuerpo.get("siguiente")
+        if siguiente is not None:
+            siguiente = _texto_no_vacio_o_falla(siguiente, paso="personas")
         return PaginaPersonas(personas=personas, siguiente=siguiente)
 
     def crear_asercion(self, *, sub: str) -> str:
@@ -348,7 +405,12 @@ class CuentaClient:
             raise CuentaPullError(paso="aserciones", clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != 200:
             raise CuentaPullError(paso="aserciones", http_status=respuesta.status_code)
-        return str(respuesta.json()["asercion"])
+        # BUZON-PERSONAS-RESPUESTA-RARA-1 -- a malformed `asercion` is
+        # transient for the one source that attempted this (email kept,
+        # cursor not moved), never a crash that skips the pass's own
+        # cleanup and heartbeat.
+        cuerpo = _cuerpo_objeto_o_falla(respuesta, paso="aserciones")
+        return _texto_no_vacio_o_falla(cuerpo.get("asercion"), paso="aserciones")
 
     def enviar_estado(
         self, fuentes: list[FuenteEstadoWire], *, enviado_en: datetime.datetime, sub: str | None = None
@@ -439,7 +501,12 @@ class CuentaClient:
             raise CuentaPullError(paso="remitente", clase_excepcion=type(exc).__name__) from exc
         if respuesta.status_code != 200:
             raise CuentaPullError(paso="remitente", http_status=respuesta.status_code)
-        estado = respuesta.json().get("estado")
+        # BUZON-PERSONAS-RESPUESTA-RARA-1 -- a body that is not JSON, or
+        # not a JSON object, must keep failing this gate CLOSED exactly
+        # like an unrecognised `estado` already does, never raise past
+        # `CuentaPullError` uncaught.
+        cuerpo = _cuerpo_objeto_o_falla(respuesta, paso="remitente")
+        estado = cuerpo.get("estado")
         if estado not in (ESTADO_REMITENTE_CONFIRMADO, ESTADO_REMITENTE_POR_CONFIRMAR):
             raise CuentaPullError(paso="remitente", http_status=respuesta.status_code)
         return estado

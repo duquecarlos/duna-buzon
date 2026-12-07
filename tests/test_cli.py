@@ -2712,6 +2712,84 @@ def test_fuente_de_cuenta_revocada_se_marca_inactiva_y_deja_de_ejecutarse(
     assert (tmp_path / "fuentes" / "cuenta-abc123" / "reglas.json").is_file()
 
 
+# ---------------------------------------------------------------------------
+# BUZON-PERSONAS-RESPUESTA-RARA-1 -- a 200 whose `fuentes` body does not
+# have the contract's shape is a FAILED pull, end to end through the REAL
+# `cuenta.CuentaClient`: no source is inactivated, the local source still
+# runs, and the pass still reaches the heartbeat.
+# ---------------------------------------------------------------------------
+
+
+def test_pull_forma_invalida_no_inactiva_nada_y_llega_al_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from duna_buzon.cuenta import CuentaClient as _CuentaClienteReal
+    from duna_buzon.sincronizar import Contadores, ResultadoPasada
+
+    config = Config.desde_entorno(
+        {
+            "BUZON_GRAPH_CLIENT_ID": "cliente",
+            "BUZON_CLAVE_CIFRADO": CLAVE_VALIDA_BASE64,
+            "FINANZAS_BUZON_TOKEN": "token",
+            "BUZON_DATOS": str(tmp_path),
+            "BUZON_FINANZAS_URL": "http://127.0.0.1:8010",
+            "BUZON_CUENTA_URL": "https://cuenta.duna.internal",
+            "BUZON_CUENTA_CLIENT_ID": "buzon",
+            "BUZON_CUENTA_CLIENT_SECRET": "secreto-cuenta",
+            "BUZON_CUENTA_SUB": "sub-carlos",
+            "BUZON_ENVIAR_ESTADO_CUENTA": "1",
+        }
+    )
+    _escribir_fuente_y_reglas(tmp_path)  # the usual LOCAL "hotmail-carlos" source
+    guardar_fuente(
+        str(tmp_path),
+        FuenteConfig(
+            id="cuenta-vieja",
+            proveedor="google",
+            direccion="carlos@gmail.com",
+            etiqueta="carlos@gmail.com",
+            token_finanzas_ref="sub-carlos",
+            activa=True,
+            origen="cuenta",
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/servicio/fuentes/sub-carlos":
+            return httpx.Response(200, content=b'{"fuentes": "no-es-una-lista"}')
+        if request.url.path == "/servicio/buzon/estado/sub-carlos":
+            return httpx.Response(204)
+        raise AssertionError(f"ruta inesperada {request.url.path}")
+
+    def _construir_con_transporte_de_prueba(**kwargs: object) -> _CuentaClienteReal:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return _CuentaClienteReal(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "CuentaClient", _construir_con_transporte_de_prueba)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+    monkeypatch.setattr(
+        cli, "ejecutar_pasada", lambda **kwargs: ResultadoPasada(contadores=Contadores(vistos=1))
+    )
+
+    assert cli.comando_sincronizar(config) == 0
+
+    salida = capsys.readouterr()
+    assert "cuenta: cuenta fuentes error=RespuestaInvalida" in salida.err
+    # The malformed body never leaked into the log line.
+    assert "no-es-una-lista" not in salida.err
+    assert "no-es-una-lista" not in salida.out
+    # The local source still ran.
+    assert "fuente=hotmail-carlos vistos=1" in salida.out
+    # The pass still reached the heartbeat.
+    assert "cuenta: estado enviado" in salida.out
+
+    # No source changed `activa` because of the malformed pull.
+    assert cargar_fuente(str(tmp_path), "cuenta-vieja").activa is True
+
+
 def _config_con_cuenta_y_r2(tmp_path: Path) -> Config:
     return Config.desde_entorno(
         {
