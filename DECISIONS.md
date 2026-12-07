@@ -17374,3 +17374,142 @@ route is live (see `runbooks/varias-personas.md`).
    Personal users), a candidate for revisiting if that number grows into the hundreds.
 5. Every open follow-up this file already carried before this slice (see the entry above) stays
    exactly as it was -- none of them touched by this one.
+
+## BUZON-PERSONAS-RESPUESTA-RARA-1 -- a malformed 200 body from Cuenta Duna now fails closed
+(2026-12-07)
+
+### Why
+
+Found by the orchestrator reviewing `BUZON-VARIAS-PERSONAS-1` (`645e4bb`) before its own switch goes
+on. `cuenta.py`'s `listar_personas`/`listar_fuentes`/`crear_asercion` each read a 200 body with
+`cuerpo.get("personas", [])`/`cuerpo.get("fuentes", [])`-style defaults -- a body WITHOUT the key read
+as a complete, empty answer, so every other person's sources (or all of one person's, the configured
+person included) would be marked inactive, and a revoked `reenvio` source would start its 30-day
+deletion clock, on nothing more than Cuenta Duna answering oddly. A body that was not JSON, or a row
+without its `sub`/`id`, raised `ValueError`/`KeyError`/`TypeError` straight past `CuentaPullError`, which
+in the new multi-person path would have ended the pass before its own cleanup and heartbeat.
+`ORCH-CARLOS-DELEGATES-TIER-1-1` authorised this fix: the state it produces (a failed pull) is one the
+code already handles; no wire, no schema, no customer bytes; reversible.
+
+### What changed
+
+A 200 whose body does not have the contract's shape is now this call's own failure, raised as
+`CuentaPullError` with the SAME fixed class name, `"RespuestaInvalida"`, for every shape violation --
+never a real exception's message, which could echo a fragment of the body. Three small helpers in
+`cuenta.py` do the work, shared by all four calls rather than one check per caller:
+
+- `_cuerpo_objeto_o_falla` -- a 200 body that is not JSON at all, or is JSON but not an object (a list,
+  a string, `null`), fails.
+- `_lista_de_objetos_o_falla` -- `cuerpo[clave]` must be present and a JSON array of objects; missing,
+  `null`, a scalar, or a row that is not itself an object all fail the WHOLE call. An empty list with
+  the key present is untouched -- a valid, complete answer, exactly as before.
+- `_texto_no_vacio_o_falla` -- a required string field (`sub`, `siguiente` when present, `asercion`)
+  must be a non-empty string.
+
+`listar_fuentes` additionally wraps `_fuente_cuenta_desde_json` per row: one row that does not parse
+(missing `id`/`proveedor`/`direccion`) fails the WHOLE call, never a partial list that could decide
+part of who stays active -- a `KeyError`/`TypeError`/`ValueError` from that one construction is caught
+and reraised as the same `"RespuestaInvalida"`. `consultar_remitente_reenvio` now reads its body
+through `_cuerpo_objeto_o_falla` too, so a non-JSON or non-object body keeps failing CLOSED exactly like
+an unrecognised `estado` already did, instead of raising `ValueError`/`AttributeError` uncaught. A
+provider this build does not know in a `fuentes` row is left exactly as before -- no enum check was
+added, per the dispatch's own decision 3.
+
+Every caller already treated a `CuentaPullError` as a failed pull touching nobody (the single-person
+`_pull_fuentes_cuenta`, and the multi-person `_listar_personas_cuenta`/`_ejecutar_varias_personas`/
+`finanzas.enviar_entrada`'s own `obtener_asercion` classification), so NONE of `cli.py` or `finanzas.py`
+changed -- only `cuenta.py`'s own parsing did. Proven end to end (not just at the client level) through
+the REAL `cuenta.CuentaClient` with an `httpx.MockTransport`, never the hand-rolled
+`FakeCuentaVariasPersonas`/`_CuentaClienteFalso` fakes that already assume a well-shaped body: no source
+changes `activa`, a malformed per-person `fuentes` pull touches only that person, a malformed
+`asercion` is transient for that one source (its email stays in `pendientes/`, cursor unmoved -- the
+existing `obtener_asercion` classification in `finanzas.py` already routes an `http_status=None`
+`CuentaPullError` to `estado="retry"`), and the pass still reaches `_limpiar_reenvio_revocados` and
+`_enviar_estado_a_cuenta` in every case.
+
+`runbooks/varias-personas.md`'s own sentence, "every other person's own source will stop every pass
+with `cuenta/finanzas usuario_no_existe` ... until Finanzas' route is live", was not certain -- a
+Finanzas that does not yet accept `X-Duna-Asercion` most likely ignores the header and answers 401 for
+the missing bearer token, which this connector's own `obtener_asercion` classification treats as
+`estado="retry"` (transient), never `usuario_no_existe`. Corrected to say the mail simply waits either
+way (object kept / cursor unmoved), and that the switch stays off until the route is confirmed live.
+
+### Tests, measured
+
+`tests/test_cuenta.py` -- 8 new parametrized cases on `listar_fuentes` (not JSON, a JSON list, `{}`,
+`null`, `fuentes: null`, a non-list `fuentes`, a list of non-objects, a row without `id`) plus one
+"empty list with the key present stays valid" case; 12 parametrized cases on `listar_personas`
+(the same shape matrix, plus a row without `sub`, an empty `sub`, a `null` `sub`, and a malformed
+`siguiente`) plus "empty list" and "siguiente absent" cases; 7 parametrized cases on `crear_asercion`;
+5 parametrized cases on `consultar_remitente_reenvio` proving it still fails closed.
+
+`tests/test_cli.py` -- `test_pull_forma_invalida_no_inactiva_nada_y_llega_al_heartbeat`: the configured
+person's own pull, end to end through the real client, with a pre-existing active `cuenta`-origin
+source and a local source; proves the local source still runs, the pre-existing source stays `activa`,
+the malformed body never reaches stdout/stderr, and the heartbeat still fires.
+
+`tests/test_varias_personas.py` -- three end-to-end tests through the real client:
+`test_listar_personas_forma_invalida_no_toca_a_nadie_y_llega_al_heartbeat` (a malformed `personas` list
+touches nobody and the heartbeat still fires), `test_listar_fuentes_de_una_persona_con_forma_invalida_
+solo_la_toca_a_ella` (one person's malformed `fuentes` pull leaves her existing source untouched,
+`fallo_pull=1`, heartbeat still fires), `test_asercion_forma_invalida_es_transitoria_para_esa_fuente`
+(a malformed `asercion` leaves the email in `pendientes/`, Finanzas never even posted to, heartbeat
+still fires).
+
+Targeted run before the full gate: `test_cuenta.py` 81 passed; `test_varias_personas.py` 13 passed;
+`test_cli.py` 266 passed, 1 skipped; `test_reenvio.py`/`test_dedupe_cuenta_y_local.py`/`test_finanzas.py`
+126 passed.
+
+### Gate, measured
+
+Collected on this slice's own final tree (branch tip, pre-merge):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1625 tests collected in 6.13s
+
+Run once, on the branch tip (`270ce39b57f2fa531684d94c353d36d6f38ec9f1`), before merging:
+
+    .venv/Scripts/python.exe -m pytest -q
+    1601 passed, 24 skipped in 327.16s (0:05:27)
+
+1601 + 24 = 1625, matching the collected count exactly. Reconciled against this slice's own base
+(`main` at `645e4bbdf341153bac6f1e702072318c6bfdce7b` = `BUZON-VARIAS-PERSONAS-1`'s own ledger-entry
+commit, carrying the SAME code tree as its merge commit `4178f65`/fix commit `9b41bac`, which recorded
+1586 collected / 1562 passed + 24 skipped): 1625 - 1586 = 39 new collected, 1601 - 1562 = 39 new passed,
+24 - 24 = 0 new skipped -- 0 new failures, nothing pre-existing broke. Never re-run for the merge itself
+(tree identity below proves the merge tree equals the branch tree).
+
+### Tree identity
+
+Branch `feat/buzon-personas-respuesta-rara-1` tip `270ce39b57f2fa531684d94c353d36d6f38ec9f1`, tree
+`390c60b35caac8da7f65210b1216bca291477c6f`, created from `main` at
+`645e4bbdf341153bac6f1e702072318c6bfdce7b` (the working tree was clean and `main` was already at that
+commit at the start of this slice, confirmed by `git rev-parse HEAD` before any edit). Merge commit
+`0fa0efb3cda244835c6a2e58eba48da4591d7c91`, tree `390c60b35caac8da7f65210b1216bca291477c6f` -- the
+EXACT same tree sha as the branch tip (`git diff feat/buzon-personas-respuesta-rara-1 HEAD` is empty),
+proving the merge introduced no further change; the gate above was run once, on the branch tip, and
+never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration -- this repository has no database; nothing here touches a stored shape. No
+cross-repo contract change -- this connector sends no new request and no changed request to Cuenta Duna
+or Finanzas; it only changes how it validates a response body it already expected, entirely on this
+connector's own side of the wire. No customer-facing bytes -- the same reasoning every earlier entry in
+this ledger has recorded: this repository has no product, no UI, and no customer or operator other than
+Carlos acting as this system's own administrator; the one new string that reaches stdout/stderr is the
+fixed `"RespuestaInvalida"` class name inside an existing count-only/motivo-only log line, the same
+category every other stop reason here already prints. All three conditions clear on their own -- this
+slice merges on green without waiting for further approval.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, the orchestrator's own approval reasoning quoted verbatim in this
+slice's dispatch: "Makes a strange answer a failed pull, the state the code already handles; no wire,
+no schema, no customer bytes; reversible." Found by the orchestrator reviewing
+`BUZON-VARIAS-PERSONAS-1` (`645e4bb`) before its own switch is ever turned on.
+
+### Open follow-ups, ranked
+
+1. Every open follow-up this file already carried before this slice (see the two entries above) stays
+   exactly as it was -- none of them touched by this one.
