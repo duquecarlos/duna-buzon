@@ -1883,7 +1883,9 @@ def test_mensaje_desaparecido_a_mitad_de_pasada_no_detiene_las_demas() -> None:
         def __init__(self) -> None:
             self.asuntos_recibidos: list[str | None] = []
 
-        def enviar_entrada(self, meta: MetaEntrada, adjuntos: object) -> ResultadoEnvio:
+        def enviar_entrada(
+            self, meta: MetaEntrada, adjuntos: object, *, obtener_asercion=None
+        ) -> ResultadoEnvio:
             self.asuntos_recibidos.append(meta.asunto)
             return ResultadoEnvio(estado="forwarded")
 
