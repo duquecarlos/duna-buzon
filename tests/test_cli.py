@@ -440,7 +440,8 @@ def test_estado_muestra_el_total_diario_de_hoy(
     assert cli.comando_estado(config) == 0
     salida = capsys.readouterr().out
     assert (
-        "fuente=hotmail-carlos hoy(2026-12-04) vistos=4 reenviados=3 duplicados=1 omitidos=1 pasadas=2"
+        "fuente=hotmail-carlos hoy(2026-12-04) vistos=4 reenviados=3 duplicados=1 ya_enviados=0 "
+        "omitidos=1 pasadas=2"
         in salida
     )
 

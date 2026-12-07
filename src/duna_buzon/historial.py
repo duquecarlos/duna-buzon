@@ -46,6 +46,17 @@ total. `0` for every line written before this field existed, same reasoning
 as `rechazo_permanente`'s own default above: that pass's own Finanzas
 retries, if any, were simply never recorded, not a measurement of zero.
 
+`ya_enviados` (BUZON-YA-ENVIADOS-CONTADOR-1) is how many messages THIS pass
+skipped LOCALLY because the overlap re-read one it had already finished in an
+earlier pass (`sincronizar.Contadores.ya_enviados`) -- never posted, never
+answered by Finanzas at all, and from this field on DISTINCT from `duplicados`
+(a real Finanzas `200 duplicated` answer, same meaning it had before
+BUZON-RELEE-ULTIMO-1 folded this local skip into it). `0` for every line
+written before this field existed, same reasoning as `reintentos_finanzas`'s
+own default above: that pass's own local skips, if any, were simply counted
+as `duplicados` back then, never separately, so `0` here is correct, not a
+guess that nothing was skipped.
+
 `ultimo_exito.json`, beside this same file (BUZON-ESTADO-REAL-2), carries the
 LATEST pass whose `leyo_buzon` was `True` -- finish time, `vistos`,
 `reenviados` only, the same three numbers the heartbeat reports -- kept
@@ -65,17 +76,19 @@ the day off the end, and an operator reading `estado` has no way to add up a
 whole day's own `reenviados`/`omitidos` by hand. This file holds exactly one
 running total, keyed by its own BUSINESS calendar date (`fecha`, the
 finished pass's own date in `cli.ZONA_NEGOCIO` -- America/Bogota, never UTC
-and never the date `estado` happens to be read on): the SAME four counters
+and never the date `estado` happens to be read on): the SAME counters
 `historial.jsonl` already carries per pass (`vistos`, `reenviados`,
-`duplicados`, `omitidos`), summed, plus `pasadas` (how many passes
-contributed). `acumular_total_diario` resets to the one pass's own numbers
-the moment its date is STRICTLY BEFORE what is stored -- never carries a
-previous day's total into a new one, and never needs a background job to
-roll over at midnight, since the reset happens lazily on the next pass that
-runs. Overwritten atomically on EVERY pass, successful or not (unlike
-`ultimo_exito.json`, which only moves on a pass that reached the mailbox): a
-pass that saw nothing, or failed outright, still truthfully contributes
-`vistos=0 reenviados=0 duplicados=0 omitidos=0` to today's own total.
+`duplicados`, `omitidos`, and -- BUZON-YA-ENVIADOS-CONTADOR-1 -- `ya_enviados`),
+summed, plus `pasadas` (how many passes contributed). `acumular_total_diario`
+resets to the one pass's own numbers the moment its date is STRICTLY BEFORE
+what is stored -- never carries a previous day's total into a new one, and
+never needs a background job to roll over at midnight, since the reset
+happens lazily on the next pass that runs. Overwritten atomically on EVERY
+pass, successful or not (unlike `ultimo_exito.json`, which only moves on a
+pass that reached the mailbox): a pass that saw nothing, or failed outright,
+still truthfully contributes
+`vistos=0 reenviados=0 duplicados=0 omitidos=0 ya_enviados=0` to today's own
+total.
 
 BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AP -- this file used to be keyed by
 UTC's own calendar date, which from 19:00 America/Bogota onward already
@@ -121,6 +134,13 @@ class RegistroPasada:
     duplicados: int
     omitidos: int
     errors: str | None = None
+    # `0` for every line written before BUZON-YA-ENVIADOS-CONTADOR-1 -- see
+    # this module's own docstring and `sincronizar.Contadores.ya_enviados`.
+    # A pass that predates this field genuinely never counted this
+    # separately from `duplicados`, so `0` here is simply correct, not a
+    # guess -- same reasoning as `rechazo_permanente`/`reintentos_finanzas`
+    # below.
+    ya_enviados: int = 0
     # `None` for every line written before BUZON-ESTADO-REAL-2 -- see this
     # module's own docstring.
     leyo_buzon: bool | None = None
@@ -155,6 +175,9 @@ class TotalDiario:
     duplicados: int
     omitidos: int
     pasadas: int
+    # `0` for a total accumulated entirely from passes written before
+    # BUZON-YA-ENVIADOS-CONTADOR-1 -- see `RegistroPasada.ya_enviados`.
+    ya_enviados: int = 0
 
 
 def _ruta(directorio_fuente: str) -> Path:
@@ -180,6 +203,7 @@ def _a_dict(registro: RegistroPasada) -> dict[str, object]:
         "leyo_buzon": registro.leyo_buzon,
         "rechazo_permanente": registro.rechazo_permanente,
         "reintentos_finanzas": registro.reintentos_finanzas,
+        "ya_enviados": registro.ya_enviados,
     }
 
 
@@ -205,6 +229,10 @@ def _registro_desde_dict(datos: dict[str, object]) -> RegistroPasada:
         # existed, and `0` is simply correct there -- see this module's own
         # docstring.
         reintentos_finanzas=int(datos.get("reintentos_finanzas", 0)),  # type: ignore[arg-type]
+        # `.get(..., 0)`: absent on a line written before BUZON-YA-ENVIADOS-
+        # CONTADOR-1, and `0` is simply correct there -- see this module's
+        # own docstring and `RegistroPasada.ya_enviados` above.
+        ya_enviados=int(datos.get("ya_enviados", 0)),  # type: ignore[arg-type]
     )
 
 
@@ -314,6 +342,10 @@ def cargar_total_diario(directorio_fuente: str) -> TotalDiario | None:
             duplicados=int(datos["duplicados"]),
             omitidos=int(datos["omitidos"]),
             pasadas=int(datos["pasadas"]),
+            # `.get(..., 0)`: absent in a file last written before
+            # BUZON-YA-ENVIADOS-CONTADOR-1 -- `0` is correct there, same
+            # reasoning as `RegistroPasada.ya_enviados`.
+            ya_enviados=int(datos.get("ya_enviados", 0)),
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
         return None
@@ -341,6 +373,7 @@ def acumular_total_diario(directorio_fuente: str, registro: RegistroPasada, *, f
             duplicados=anterior.duplicados + registro.duplicados,
             omitidos=anterior.omitidos + registro.omitidos,
             pasadas=anterior.pasadas + 1,
+            ya_enviados=anterior.ya_enviados + registro.ya_enviados,
         )
     else:
         nuevo = TotalDiario(
@@ -350,6 +383,7 @@ def acumular_total_diario(directorio_fuente: str, registro: RegistroPasada, *, f
             duplicados=registro.duplicados,
             omitidos=registro.omitidos,
             pasadas=1,
+            ya_enviados=registro.ya_enviados,
         )
     contenido = json.dumps(
         {
@@ -359,6 +393,7 @@ def acumular_total_diario(directorio_fuente: str, registro: RegistroPasada, *, f
             "duplicados": nuevo.duplicados,
             "omitidos": nuevo.omitidos,
             "pasadas": nuevo.pasadas,
+            "ya_enviados": nuevo.ya_enviados,
         }
     ).encode("utf-8")
     _escribir_atomico_bytes(_ruta_total_diario(directorio_fuente), contenido)

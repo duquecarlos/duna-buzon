@@ -2371,7 +2371,10 @@ def test_mensaje_ya_en_la_ventana_de_solape_no_se_repostea(tmp_path) -> None:
 
     assert resultado.contadores.vistos == 1
     assert resultado.contadores.reenviados == 0
-    assert resultado.contadores.duplicados == 1
+    # BUZON-YA-ENVIADOS-CONTADOR-1 -- a local skip (never left this process,
+    # never answered by Finanzas) is `ya_enviados`, not `duplicados`.
+    assert resultado.contadores.ya_enviados == 1
+    assert resultado.contadores.duplicados == 0
     assert resultado.debe_persistir_cursor
     assert resultado.cursor_final == cursor_inicial
     assert resultado.ids_ventana_final == {"m1": cursor_inicial}
@@ -2410,7 +2413,12 @@ def test_dos_pasadas_reales_sin_correo_nuevo_la_segunda_no_postea_nada(tmp_path)
 
     assert resultado_2.contadores.vistos == 1
     assert resultado_2.contadores.reenviados == 0
-    assert resultado_2.contadores.duplicados == 1
+    # BUZON-YA-ENVIADOS-CONTADOR-1 -- the literal symptom this slice proves
+    # quiet: a local skip, never a real Finanzas duplicate (nothing was ever
+    # posted this pass, so `finanzas_que_no_debe_recibir_nada` above never
+    # fired, which is itself the proof).
+    assert resultado_2.contadores.ya_enviados == 1
+    assert resultado_2.contadores.duplicados == 0
     assert resultado_2.cursor_final == resultado_1.cursor_final
 
 
@@ -2454,7 +2462,9 @@ def test_empate_de_fecha_ni_se_repite_ni_se_omite(tmp_path) -> None:
 
     assert resultado_2.contadores.vistos == 2
     assert resultado_2.contadores.reenviados == 0
-    assert resultado_2.contadores.duplicados == 2  # neither repeated (posted), nor skipped (uncounted)
+    # BUZON-YA-ENVIADOS-CONTADOR-1 -- both are local skips, never posted.
+    assert resultado_2.contadores.ya_enviados == 2  # neither repeated (posted), nor skipped (uncounted)
+    assert resultado_2.contadores.duplicados == 0
 
 
 def test_un_envio_fallido_se_reintenta_sin_quedar_marcado_como_ya_enviado(tmp_path) -> None:

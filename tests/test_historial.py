@@ -304,6 +304,64 @@ def test_reintentos_finanzas_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# `ya_enviados` persisted on the pass record (BUZON-YA-ENVIADOS-CONTADOR-1)
+# ---------------------------------------------------------------------------
+
+
+def test_ya_enviados_ausente_en_una_linea_legada_es_cero(tmp_path: Path) -> None:
+    """A line with no `ya_enviados` key at all -- exactly what every line
+    written before this field existed looks like -- deserializes to `0`, not
+    an error and not a guess: that pass's own local skips, if any, were
+    simply folded into `duplicados` back then, never recorded separately."""
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO
+    ruta.write_text(
+        json.dumps(
+            {
+                "finalizado_en": "2026-11-01T10:00:00Z",
+                "vistos": 1,
+                "reenviados": 1,
+                "duplicados": 2,
+                "omitidos": 0,
+                "errors": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    registros, descartadas = historial.leer_historial(str(tmp_path))
+    assert descartadas == 0
+    assert registros[0].ya_enviados == 0
+    assert registros[0].duplicados == 2
+
+
+def test_ya_enviados_se_conserva_ida_y_vuelta(tmp_path: Path) -> None:
+    con_ya_enviados = historial.RegistroPasada(
+        finalizado_en="2026-12-07T10:00:00Z",
+        vistos=1,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        ya_enviados=1,
+    )
+    sin_ya_enviados = historial.RegistroPasada(
+        finalizado_en="2026-12-07T10:10:00Z",
+        vistos=1,
+        reenviados=1,
+        duplicados=0,
+        omitidos=0,
+        errors=None,
+        ya_enviados=0,
+    )
+    historial.agregar_pasada(str(tmp_path), con_ya_enviados)
+    historial.agregar_pasada(str(tmp_path), sin_ya_enviados)
+
+    registros, _ = historial.leer_historial(str(tmp_path))
+    assert [r.ya_enviados for r in registros] == [1, 0]
+
+
+# ---------------------------------------------------------------------------
 # `ultimo_exito.json`, outside `historial.jsonl`'s own bound (BUZON-ESTADO-REAL-2)
 # ---------------------------------------------------------------------------
 
@@ -450,3 +508,55 @@ def test_total_diario_archivo_es_modo_0600(tmp_path: Path, no_es_windows: None) 
     historial.acumular_total_diario(str(tmp_path), _registro(1), fecha="2026-12-04")
     ruta = tmp_path / historial.NOMBRE_ARCHIVO_TOTAL_DIARIO
     assert cripto.modo_octal(ruta) == 0o600
+
+
+# ---------------------------------------------------------------------------
+# `total_diario.json` gains `ya_enviados` (BUZON-YA-ENVIADOS-CONTADOR-1)
+# ---------------------------------------------------------------------------
+
+
+def test_total_diario_ya_enviados_se_acumula_entre_pasadas(tmp_path: Path) -> None:
+    con_ya_enviados = historial.RegistroPasada(
+        finalizado_en="2026-12-07T10:00:00Z",
+        vistos=1,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        ya_enviados=1,
+    )
+    otra = historial.RegistroPasada(
+        finalizado_en="2026-12-07T10:10:00Z",
+        vistos=1,
+        reenviados=0,
+        duplicados=0,
+        omitidos=0,
+        ya_enviados=2,
+    )
+    historial.acumular_total_diario(str(tmp_path), con_ya_enviados, fecha="2026-12-07")
+    total = historial.acumular_total_diario(str(tmp_path), otra, fecha="2026-12-07")
+
+    assert total == historial.TotalDiario(
+        fecha="2026-12-07", vistos=2, reenviados=0, duplicados=0, omitidos=0, pasadas=2, ya_enviados=3
+    )
+    assert historial.cargar_total_diario(str(tmp_path)) == total
+
+
+def test_total_diario_ya_enviados_ausente_en_un_archivo_legado_es_cero(tmp_path: Path) -> None:
+    ruta = tmp_path / historial.NOMBRE_ARCHIVO_TOTAL_DIARIO
+    ruta.write_text(
+        json.dumps(
+            {
+                "fecha": "2026-12-07",
+                "vistos": 3,
+                "reenviados": 3,
+                "duplicados": 0,
+                "omitidos": 0,
+                "pasadas": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    total = historial.cargar_total_diario(str(tmp_path))
+    assert total is not None
+    assert total.ya_enviados == 0

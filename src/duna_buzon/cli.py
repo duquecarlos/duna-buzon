@@ -939,6 +939,7 @@ def _agregar_historial(
         vistos=contadores.vistos,
         reenviados=contadores.reenviados,
         duplicados=contadores.duplicados,
+        ya_enviados=contadores.ya_enviados,
         omitidos=(
             contadores.omitidos_por_reglas
             + contadores.omitidos_por_413_422
@@ -1106,7 +1107,8 @@ def _ejecutar_una_fuente(
     def _progreso(contadores: Contadores) -> None:
         print(
             f"fuente={fuente.id} progreso vistos={contadores.vistos} "
-            f"reenviados={contadores.reenviados} duplicados={contadores.duplicados}"
+            f"reenviados={contadores.reenviados} duplicados={contadores.duplicados} "
+            f"ya_enviados={contadores.ya_enviados}"
         )
 
     proveedor = construir_proveedor(fuente, token, cursor_proveedor_inicial=cursor_proveedor_inicial)
@@ -1427,7 +1429,8 @@ def _ejecutar_una_fuente_reenvio(
     def _progreso_reenvio(contadores: Contadores) -> None:
         print(
             f"fuente={fuente.id} progreso vistos={contadores.vistos} "
-            f"reenviados={contadores.reenviados} duplicados={contadores.duplicados}"
+            f"reenviados={contadores.reenviados} duplicados={contadores.duplicados} "
+            f"ya_enviados={contadores.ya_enviados}"
         )
 
     # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AJ -- same snapshot/delta as
@@ -2472,7 +2475,8 @@ def _imprimir_total_diario(id_fuente: str, directorio: str, ahora: datetime.date
         return
     print(
         f"fuente={id_fuente} hoy({total.fecha}) vistos={total.vistos} reenviados={total.reenviados} "
-        f"duplicados={total.duplicados} omitidos={total.omitidos} pasadas={total.pasadas}"
+        f"duplicados={total.duplicados} ya_enviados={total.ya_enviados} omitidos={total.omitidos} "
+        f"pasadas={total.pasadas}"
     )
 
 
@@ -2503,7 +2507,8 @@ def _imprimir_historial(id_fuente: str, directorio: str, limite: int) -> None:
         print(
             f"fuente={id_fuente} historial finalizado_en={pasada.finalizado_en} "
             f"vistos={pasada.vistos} reenviados={pasada.reenviados} duplicados={pasada.duplicados} "
-            f"omitidos={pasada.omitidos} errors={errors_txt}{reintentos_finanzas_txt}"
+            f"ya_enviados={pasada.ya_enviados} omitidos={pasada.omitidos} "
+            f"errors={errors_txt}{reintentos_finanzas_txt}"
         )
 
 
