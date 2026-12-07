@@ -17628,3 +17628,148 @@ seen live by the desk on `duna-buzon` `645e4bb` and again on `084aa65`, 7 Dec 20
    ledger entry already did for the wire shape itself.
 3. Every open follow-up this file already carried before this slice stays exactly as it was -- none of
    them touched by this one.
+
+---
+
+## BUZON-YA-ENVIADOS-CONTADOR-1 -- a local skip and a real Finanzas duplicate are two different numbers (2026-12-07)
+
+### Why
+
+The desk (Carlos's own "Assistant" session) could not prove `BUZON-RELEE-ULTIMO-1` (`eac4780`) live from
+the pass line alone. Measured on `eac4780`: `sincronizar.py:574-576` (before this slice) counted a message
+skipped LOCALLY -- already in `ids_ventana`, never sent, never leaving this process at all -- as
+`contadores.duplicados`, the exact same counter `sincronizar.py:791-792` and `reenvio.py:877-878` already
+use when Finanzas itself ANSWERS `duplicated` to a real POST. So `duplicados=2` after the fix reads
+exactly like `duplicados=1` before it: a desk watching the pass line cannot tell "Finanzas said duplicated
+twice" from "this source skipped its own overlap twice without ever asking Finanzas", and the live proof
+that the fix actually works (the same message never reposted) read identically to the failure it was built
+to stop. Live on `hotmail-carlos`, 7 Dec: before 20:40Z `reenviados=0 duplicados=1`; after 20:50Z
+`duplicados=1`, then `duplicados=2` -- no way to see, from that number alone, that the second and third
+increments were a local skip, not a second and third real Finanzas round trip.
+
+Dispatched under `ORCH-CARLOS-DELEGATES-TIER-1-1`, which also pre-authorised merging past an additive
+`historial.jsonl` schema change should the fix need one (old lines without the new field must still read
+as 0).
+
+### The fix
+
+`sincronizar.Contadores` gains `ya_enviados`. `ejecutar_pasada`'s own local-skip site
+(`mensaje.id in ids_ya_enviados`, the `BUZON-RELEE-ULTIMO-1` check) now increments `contadores.ya_enviados`
+instead of `contadores.duplicados` -- its own comment, which used to say the opposite ("Counted as a
+duplicate... the exact observable outcome Carlos already reads for a Finanzas-side `duplicated` answer"),
+now says why the two are DIFFERENT counters. From this slice on, `duplicados` means ONLY a real Finanzas
+`200 duplicated` answer to an entry this pass actually posted -- exactly what it meant before
+`BUZON-RELEE-ULTIMO-1` ever folded the local skip into it. `reenvio.py` has no local `ids_ventana` skip of
+its own (only the real-dedupe path, `reenvio.py:878`), so its own `duplicados` was never affected by this
+confusion and needed no code change.
+
+`ya_enviados` is shown UNCONDITIONALLY, right beside `reenviados`/`duplicados`, never hidden at 0 the way
+every other optional counter in `registro.linea_resumen` is -- the same "always visible" treatment
+`reenviados`/`duplicados` themselves already get, since the whole point is that a desk reading the line
+must never wonder whether it was merely omitted. Wired into every place the pass line already appears:
+
+- `registro.linea_resumen` (the `estado.json`/stdout summary line every pass prints).
+- `historial.jsonl` -- `historial.RegistroPasada.ya_enviados`, additive (default `0`), `cli._agregar_historial`
+  passes `contadores.ya_enviados` straight through. A line written before this slice has no such key;
+  `_registro_desde_dict` reads it back with `.get("ya_enviados", 0)`, same convention
+  `rechazo_permanente`/`reintentos_finanzas` already established -- `0` there is correct, not a guess,
+  because that pass's own local skips, if any, were genuinely counted as `duplicados` back then, never
+  separately.
+- `total_diario.json` -- `historial.TotalDiario.ya_enviados`, additive, summed by `acumular_total_diario`
+  exactly like `vistos`/`reenviados`/`duplicados`/`omitidos` already are; `cargar_total_diario` reads a
+  file from before this slice back as `0` the same way.
+- The per-pass `progreso` line (`cli._progreso`/`cli._progreso_reenvio`).
+- `estado`'s own compact history table (`cli._imprimir_historial`) and its `hoy(<fecha>)` daily-total line
+  (`cli._imprimir_total_diario`).
+
+### The alert, the daily total and the silence logic
+
+Checked every reader of `Contadores.duplicados`/`RegistroPasada.duplicados` this slice could find
+(`grep -rn "\.duplicados" src/duna_buzon`), to confirm none of them needed to change how they treat a
+pass whose only activity is a local skip:
+
+- **`alerta.py`'s silence logic never reads `duplicados` at all** -- `cli.py`'s own
+  `if resultado.contadores.vistos > 0: modulo_alerta.marcar_ultimo_visto(...)` is keyed on `vistos`, which
+  a `ya_enviados` message still increments (`contadores.vistos += 1` runs before the skip-check, unchanged).
+  So a pass whose only activity is `ya_enviados` was already read as non-silent before this slice (via the
+  old `duplicados` increment driving nothing silence-related either) and still is now, unaffected by the
+  split. No code change needed here.
+- **The daily total (`total_diario.json`)** keeps summing `duplicados` (now correctly scoped to real
+  Finanzas answers only) and gains its own `ya_enviados` running total alongside it, additively -- see "The
+  fix" above.
+- **`_entrada_rechazo_permanente`/`_estado_alerta`** read `rechazo_permanente`/auth state, never
+  `duplicados` either -- untouched.
+
+### Tests
+
+RED first, in `tests/test_sincronizar.py`: the three tests covering the `BUZON-RELEE-ULTIMO-1` local-skip
+path (`test_mensaje_ya_en_la_ventana_de_solape_no_se_repostea`,
+`test_dos_pasadas_reales_sin_correo_nuevo_la_segunda_no_postea_nada`,
+`test_empate_de_fecha_ni_se_repite_ni_se_omite`) now assert `ya_enviados == 1` (or `2`) and
+`duplicados == 0`, instead of the old `duplicados == 1`/`2`. A fake Finanzas answering `duplicated` to a
+real POST (`test_reenvio_duplicado_por_el_solape_se_cuenta_como_duplicado`,
+`test_finanzas_reporta_adjunto_omitido_en_entrada_duplicada_se_cuenta`, both Zoho/Gmail checkpoint-restart
+tests, every `test_dedupe_cuenta_y_local.py`/`test_reenvio.py` case) is untouched and still asserts
+`duplicados == 1` -- none of those pass `ids_ventana_inicial`, so the local-skip path never fires in them;
+they were never the confusion this slice fixes. New tests: `test_registro.py::
+test_ya_enviados_siempre_aparece_nunca_oculto` (shown at both `0` and non-zero, unlike every optional
+field); `test_historial.py::test_ya_enviados_ausente_en_una_linea_legada_es_cero`/
+`test_ya_enviados_se_conserva_ida_y_vuelta` (the historial round trip); `test_historial.py::
+test_total_diario_ya_enviados_se_acumula_entre_pasadas`/`test_total_diario_ya_enviados_ausente_en_un_archivo_legado_es_cero`
+(the daily-total round trip and its own legacy default).
+
+### How the desk proves this live
+
+A quiet `hotmail-carlos` pass (no new mail, the overlap re-reading its own last message) now prints
+`ya_enviados>=1 duplicados=0` -- never `duplicados>=1` the way it did before this slice. `duplicados`
+moves only on a genuine Finanzas `200 duplicated` answer (the `cuenta`/local overlap case, or a retried
+POST Finanzas already stored the first time). The two numbers are now observably different in the
+`registro`/`estado`/`historial` output, which is the entire fix.
+
+### Gate
+
+`.venv/Scripts/python.exe -m pytest -q` on the branch tip: `1617 passed, 24 skipped in 464.18s`. Run once,
+on the branch tip, before the merge. The prior floor (`BUZON-RELEE-ULTIMO-1`, same command): `1612 passed,
+24 skipped` -- the 5-test difference is exactly the 5 new tests this slice adds (1 in `test_registro.py`,
+4 in `test_historial.py`), accounted for above; nothing else moved.
+
+### Tree identity
+
+Branch `feat/buzon-ya-enviados-contador-1` tip `16f5efc5862837fa6a8621f06eaeb593f9467709`, tree
+`2d632dafe9d2643ab1829d44ccb4c6a336792413`, created from `main` at `eac4780765b2e3a1ffd1c1f7dcf23c72321f801d`
+(the working tree was clean and `main` was already at that commit at the start of this slice). Merge
+commit `9ca9d4e582a5b494986b5f9f110c09877c7fb027`, tree `2d632dafe9d2643ab1829d44ccb4c6a336792413` -- the
+EXACT same tree sha as the branch tip (`git diff feat/buzon-ya-enviados-contador-1 HEAD` is empty), so the
+gate above was never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+Schema: `historial.jsonl` gains one additive field (`ya_enviados`), and so does the derived
+`total_diario.json` -- a schema change by this repository's own internal-state-file sense of the word,
+explicitly pre-authorised for merge by this slice's own dispatch ("An extra counter in the connector's own
+status line and history; no wire change to Finanzas, no new channel, reversible. THE MERGE PAST THE SCHEMA
+CONDITION IS AUTHORISED HERE, IN WORDS, under `ORCH-CARLOS-DELEGATES-TIER-1-1`, for an additive field in
+`historial.jsonl` (old lines without it must still read as 0)"). No cross-repo contract change -- this
+connector sends no new request and no changed request to Cuenta Duna or Finanzas; the wire to Finanzas is
+completely untouched. No customer-facing bytes -- this repository has no product, no UI, and no customer
+or operator other than Carlos acting as this system's own administrator; the changed print paths
+(`registro.linea_resumen`, the `progreso`/`historial`/`hoy(...)` lines) are the exact same count-only
+discipline every print in this connector already follows, now splitting one count into two. Merges on
+green under the dispatch's own explicit authorisation for the one condition it trips.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, this slice's own dispatch: "An extra counter in the connector's own
+status line and history; no wire change to Finanzas, no new channel, reversible." Surface named by the
+desk: `BUZON-RELEE-ULTIMO-1` (`eac4780`) could not be proven live because `duplicados=2` after the fix
+reads exactly like `duplicados=1` before it; live `hotmail-carlos` timestamps, 7 Dec 2026, before and
+after 20:40Z/20:50Z.
+
+### Open follow-ups, ranked
+
+1. Whether Finanzas' own `id_externo` dedupe is reliable is still unverified from this repository --
+   unchanged from `BUZON-RELEE-ULTIMO-1`'s own follow-up list, not touched by this slice.
+2. The live mid-pass checkpoint (`punto_de_control`) still does not persist `ids_ventana` incrementally --
+   also unchanged from `BUZON-RELEE-ULTIMO-1`, not in scope here.
+3. Every open follow-up this file already carried before this slice stays exactly as it was -- none of
+   them touched by this one.
