@@ -818,3 +818,134 @@ def test_crear_asercion_error_de_transporte_lanza_cuenta_pull_error() -> None:
     cliente.cerrar()
     assert excinfo.value.paso == "aserciones"
     assert excinfo.value.clase_excepcion == "ConnectError"
+
+
+# ---------------------------------------------------------------------------
+# BUZON-PERSONAS-RESPUESTA-RARA-1 -- a 200 whose body does not have the
+# contract's shape is a FAILED call, never a `.get(...)` default that reads
+# as an empty, complete answer. Every case below is a 200.
+# ---------------------------------------------------------------------------
+
+
+def _cliente_sin_sub(handler) -> CuentaClient:
+    return CuentaClient(
+        url_base="https://cuenta.duna.internal",
+        client_id="buzon",
+        client_secret="secreto",
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.parametrize(
+    "cuerpo_crudo",
+    [
+        b"esto no es json",
+        b"[]",
+        b"{}",
+        b"null",
+        b'{"fuentes": null}',
+        b'{"fuentes": "no-es-una-lista"}',
+        b'{"fuentes": [1, 2]}',
+        b'{"fuentes": [{"proveedor": "google", "direccion": "a@gmail.com", "access_token": "t", "expira_en_segundos": 1}]}',
+    ],
+)
+def test_listar_fuentes_forma_invalida_lanza_cuenta_pull_error(cuerpo_crudo: bytes) -> None:
+    """Not JSON, a JSON list, the key missing, the key null, the key not a
+    list, a list of non-objects, and a row without its `id` -- all FAIL the
+    whole call, never a partial or empty `fuentes` list."""
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, content=cuerpo_crudo))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.listar_fuentes(sub="sub-x")
+    cliente.cerrar()
+    assert excinfo.value.paso == "fuentes"
+    assert excinfo.value.http_status is None
+
+
+def test_listar_fuentes_lista_vacia_con_la_clave_sigue_siendo_valida() -> None:
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, json={"fuentes": []}))
+    assert cliente.listar_fuentes(sub="sub-x") == []
+    cliente.cerrar()
+
+
+@pytest.mark.parametrize(
+    "cuerpo_crudo",
+    [
+        b"esto no es json",
+        b"[]",
+        b"{}",
+        b"null",
+        b'{"personas": null}',
+        b'{"personas": "no-es-una-lista"}',
+        b'{"personas": [1, 2]}',
+        b'{"personas": [{}]}',
+        b'{"personas": [{"sub": ""}]}',
+        b'{"personas": [{"sub": null}]}',
+        b'{"personas": [{"sub": "a"}], "siguiente": ""}',
+        b'{"personas": [{"sub": "a"}], "siguiente": 123}',
+    ],
+)
+def test_listar_personas_forma_invalida_lanza_cuenta_pull_error(cuerpo_crudo: bytes) -> None:
+    """Not JSON, a JSON list, the key missing, the key null, a row without
+    `sub`, an empty `sub`, and a malformed `siguiente` -- all FAIL the call,
+    never a partial or empty `personas` page."""
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, content=cuerpo_crudo))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.listar_personas()
+    cliente.cerrar()
+    assert excinfo.value.paso == "personas"
+    assert excinfo.value.http_status is None
+
+
+def test_listar_personas_lista_vacia_con_la_clave_sigue_siendo_valida() -> None:
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, json={"personas": [], "siguiente": None}))
+    assert cliente.listar_personas() == PaginaPersonas(personas=(), siguiente=None)
+    cliente.cerrar()
+
+
+def test_listar_personas_siguiente_ausente_sigue_siendo_valido() -> None:
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, json={"personas": []}))
+    assert cliente.listar_personas() == PaginaPersonas(personas=(), siguiente=None)
+    cliente.cerrar()
+
+
+@pytest.mark.parametrize(
+    "cuerpo_crudo",
+    [
+        b"esto no es json",
+        b"[]",
+        b"{}",
+        b"null",
+        b'{"asercion": null}',
+        b'{"asercion": ""}',
+        b'{"asercion": 123}',
+    ],
+)
+def test_crear_asercion_forma_invalida_lanza_cuenta_pull_error(cuerpo_crudo: bytes) -> None:
+    """Not JSON, a JSON list, the key missing, the key null, and an empty
+    `asercion` all FAIL the call."""
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, content=cuerpo_crudo))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.crear_asercion(sub="sub-x")
+    cliente.cerrar()
+    assert excinfo.value.paso == "aserciones"
+    assert excinfo.value.http_status is None
+
+
+@pytest.mark.parametrize(
+    "cuerpo_crudo",
+    [
+        b"esto no es json",
+        b"[]",
+        b"{}",
+        b"null",
+        b'{"estado": null}',
+    ],
+)
+def test_consultar_remitente_reenvio_forma_invalida_falla_cerrado(cuerpo_crudo: bytes) -> None:
+    """`consultar_remitente_reenvio` must keep failing CLOSED -- a
+    malformed body never reaches `reenvio.py` as a free pass to post."""
+    cliente = _cliente_sin_sub(lambda request: httpx.Response(200, content=cuerpo_crudo))
+    with pytest.raises(CuentaPullError) as excinfo:
+        cliente.consultar_remitente_reenvio(remitente="carlos@gmail.com", sub="sub-x")
+    cliente.cerrar()
+    assert excinfo.value.paso == "remitente"

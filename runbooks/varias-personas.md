@@ -20,9 +20,13 @@ Before this switch is ever turned on:
    `runbooks/reenvio-cloudflare.md` must already be done for that person's own forwarding address
    (Cuenta Duna mints the address; this connector never does).
 
-Turning the switch on before (1) is live is harmless but useless: every other person's own source
-will stop every pass with `cuenta/finanzas usuario_no_existe` (counted, never a unit failure) until
-Finanzas' route is live.
+Turning the switch on before (1) is live is harmless but not useful either: a Finanzas that does not
+yet accept `X-Duna-Asercion` most likely ignores the header and answers 401 for the missing bearer
+token, which this connector classifies as transient, not `usuario_no_existe` -- the exact line each
+pass prints is NOT certain (BUZON-PERSONAS-RESPUESTA-RARA-1's own pre-flight check). Either way the
+mail simply waits: it stays in `pendientes/<token>/` or its cursor stays put, nothing is lost, and
+nothing decides it belongs to `usuario_no_existe` specifically. Keep the switch off until Finanzas'
+route is confirmed live.
 
 ## Turning it on
 
