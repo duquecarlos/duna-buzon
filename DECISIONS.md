@@ -17513,3 +17513,118 @@ no schema, no customer bytes; reversible." Found by the orchestrator reviewing
 
 1. Every open follow-up this file already carried before this slice (see the two entries above) stays
    exactly as it was -- none of them touched by this one.
+
+## BUZON-RELEE-ULTIMO-1 -- a source never reposts a message the overlap re-reads (2026-12-07)
+
+### Why
+
+The desk (Carlos's own "Assistant" session) saw it live on `duna-buzon` `645e4bb` and again on `084aa65`:
+the source `hotmail-carlos` re-reads its own last email on every single pass. Dispatched under
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, which also pre-authorised merging past an additive `cursor.json`
+schema change should the fix need one.
+
+### The off-by-one, found with file:line
+
+`sincronizar.py`'s `ejecutar_pasada` computes `desde_con_solape = cursor_inicial - SOLAPE` (the
+10-minute overlap, `cursor.py:65`) on EVERY pass, from the cursor as currently stored -- never from a
+boundary that closes with real wall-clock time passing. `graph.py:628`'s own Graph query,
+`$filter=receivedDateTime ge {desde}`, is inclusive, so the message that IS `cursor_inicial`'s own value
+is always `>= cursor_inicial - SOLAPE` and comes back in every future page. For a quiet mailbox the
+cursor never advances past that message (nothing newer ever arrives to move it), so the SAME message is
+re-listed forever, not just on the very next pass -- `sincronizar.py`'s own pre-existing comment (quoted
+in `BUZON-CONECTOR-1`'s ledger entry above) already named the cost as "a few minutes of already-
+processed messages on the very next retry", which undersold it: without a newer message, that "few
+minutes" never ends. Before this slice, the ONLY thing standing between that and Finanzas storing a
+second entry was Finanzas answering `duplicated` for the same `id_externo` -- this connector posted the
+full HTTP request every pass regardless, and whether Finanzas' own dedupe is even reliable is not
+something this repository can verify from its own wire.
+
+### The fix
+
+`cursor.json` gains one additive field, `ids_ventana`: the raw provider id (`MensajeResumen.id`, cheap
+-- available straight off `listar_mensajes`'s own yield, never `id_externo`, which can need a full
+per-message metadata fetch for a header-less message) of every message a pass finished, each keyed to
+its own `recibido_en`. `cursor.guardar_cursor` prunes it on every write to only the entries still at or
+after `momento - SOLAPE` -- anything older can never be re-listed by a future pass's own overlap query,
+so keeping it past that point would only grow the file for nothing. `cursor.cargar_ids_ventana` reads it
+back; `{}` for a source with no `cursor.json` yet, or one saved by code older than this slice.
+
+`ejecutar_pasada` takes the new `ids_ventana_inicial` snapshot (`None`/omitted -- every caller and test
+before this slice -- means today's behaviour exactly: nothing skipped on this basis) and checks
+`mensaje.id` against a FIXED snapshot of it taken before the pass's own loop starts, right after
+`contadores.vistos += 1` -- before any per-message fetch, before even checking `reglas.coincide`. A hit
+is counted as `Contadores.duplicados` (the exact observable outcome Carlos already reads for a
+Finanzas-side 200 `duplicated`, deliberately not a new counter) and the cursor still advances past it
+(`_avanzar`) exactly as any other finished message. `_avanzar` itself now also records `mensaje.id ->
+mensaje.recibido_en` into the pass's own growing `ids_ventana_final`, returned on EVERY `ResultadoPasada`
+path (including every stopping-failure one, mirroring `cursor_final` exactly) -- `cli.py`'s own
+`debe_persistir_cursor` gate is what actually decides whether it is ever written to disk, so a message
+that fails to send is never recorded as sent and is retried, unchanged, on the very next pass.
+
+A tie -- two DIFFERENT messages sharing the exact same `recibido_en` as the cursor -- is handled
+correctly because the skip-check keys on `mensaje.id`, never on the timestamp alone: both get sent the
+first time (neither folds into the other), and the SECOND pass's overlap re-read skips both by their own
+distinct id, never silently dropping one or conflating them.
+
+### Scope deliberately left out
+
+The live mid-pass checkpoint (`punto_de_control`, `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F`) still
+persists only `cursor_final`/`cursor_proveedor_final`, unchanged -- `ids_ventana` is written to disk only
+at a pass's own normal end, via the same `cli.py` call site that already persists `cursor_final` there.
+A kill mid-pass during a long recovery backlog loses the SAME amount of `ids_ventana` progress it already
+lost of everything else before `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-F` existed for THIS one field --
+never a regression, since nothing wrote it at all before this slice -- but a deliberate narrowing of this
+slice's own scope to the literal symptom (an ordinary pass completing normally), not a claim that the
+live-checkpoint path now carries the same guarantee.
+
+Whether Finanzas itself deduplicates reliably on `id_externo` is still unverified from this repository
+(`cursor.py`'s own docstring already states it as a design assumption, not a measurement) -- this slice
+is belt and braces alongside that assumption, never a replacement for verifying it at `duna-finanzas-api`
+directly.
+
+### Gate
+
+`.venv/Scripts/python.exe -m pytest -q` on the merge tree: `1612 passed, 24 skipped in 313.34s`. Run
+once, on the branch tip, before the merge (tree identity below proves the merge tree equals the branch
+tree, so never re-run for the merge itself).
+
+### Tree identity
+
+Branch `feat/buzon-relee-ultimo-1` tip `36f842e07fabdbe4ee36c2b45ea7efe4d4157fcd`, tree
+`81feb9d81544ea66abecafd9d422dfc1391d42fd`, created from `main` at `084aa65f4c729b78d74f6afbfa730743ce22514d`
+(the working tree was clean and `main` was already at that commit at the start of this slice). Merge
+commit `171ebc422dd9955ba749526319f4ecf0a31194a5`, tree `81feb9d81544ea66abecafd9d422dfc1391d42fd` -- the
+EXACT same tree sha as the branch tip (`git diff feat/buzon-relee-ultimo-1 HEAD` is empty), so the gate
+above was never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+Schema: `cursor.json` gains one additive field (`ids_ventana`) -- a schema change by this repository's
+own internal-state-file sense of the word, explicitly pre-authorised for merge by this slice's own
+dispatch ("If the cursor needs an additive column, THE MERGE PAST THE SCHEMA CONDITION IS AUTHORISED
+HERE, IN WORDS, under ORCH-CARLOS-DELEGATES-TIER-1-1"). No cross-repo contract change -- this connector
+sends no new request and no changed request to Cuenta Duna or Finanzas; `id_externo` and every other wire
+field are untouched. No customer-facing bytes -- this repository has no product, no UI, and no customer
+or operator other than Carlos acting as this system's own administrator; the one changed print path
+(`contadores.duplicados` incrementing on a local skip instead of a Finanzas 200) was already the exact
+same count-only line before this slice. Merges on green under the dispatch's own explicit authorisation
+for the one condition it trips.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, this slice's own dispatch: "Fixes how the connector remembers where it
+stopped; no new channel, no wire change; reversible. If the cursor needs an additive column, THE MERGE
+PAST THE SCHEMA CONDITION IS AUTHORISED HERE, IN WORDS, under ORCH-CARLOS-DELEGATES-TIER-1-1." Surface
+seen live by the desk on `duna-buzon` `645e4bb` and again on `084aa65`, 7 Dec 2026.
+
+### Open follow-ups, ranked
+
+1. The live mid-pass checkpoint (`punto_de_control`) does not yet persist `ids_ventana` incrementally --
+   only a pass's own normal end does (see "Scope deliberately left out" above). Worth closing only if a
+   future slice's own measurement shows a long recovery pass actually hitting this gap in practice; no
+   evidence of that yet.
+2. Whether Finanzas' own `id_externo` dedupe is reliable is still unverified from this repository --
+   worth a direct read of `duna-finanzas-api` at a pinned ref, the same way `BUZON-CONECTOR-1`'s own
+   ledger entry already did for the wire shape itself.
+3. Every open follow-up this file already carried before this slice stays exactly as it was -- none of
+   them touched by this one.
