@@ -13,14 +13,41 @@ and `deploy/host/README.md` for the operator steps.
 
 ## Gate
 
-```
-uv run pytest
-```
-
 One command, no network beyond what `uv` itself needs to resolve packages from PyPI. Every test fakes
 Graph and Finanzas with `httpx.MockTransport` and fakes MSAL behind a seam (`auth.py`'s
 `construir_app`) -- nothing in this suite reaches the internet, a real Microsoft account, or a real
 Finanzas instance.
+
+While a slice iterates, run only the tests related to what changed, never the whole suite
+(`GATE-CHANGED-ONLY-BUZON-1`, Carlos's go on 8 Dec 2026: *"should every product run only the related
+tests while working, and the full suite once before merging? ... Yes, do it."*):
+
+```
+uv run python scripts/gate.py related --base main
+```
+
+This prints every file changed since `--base` (committed since it diverged, plus anything uncommitted),
+the test files it selected, and names by path any changed `src/duna_buzon/` module that selection found
+no related test for. Selection is: the module's own `test_<module>*.py` files, any test file whose
+imports statically reach that module, and any test file itself changed (the slice's own repro and new
+tests). A run that selects nothing for a changed module is not a pass -- it says so and exits non-zero
+instead of silently running everything.
+
+Once, on the final tree, before merge, run the full gate:
+
+```
+uv run python scripts/gate.py full --if-not-green-on-this-tree
+```
+
+The merge still requires it green. A full gate already green on this exact, clean tree is not re-run --
+the runner records `{tree, date, counts}` in `.gate-out/last_green.json` (gitignored) the first time it
+passes clean, and `--if-not-green-on-this-tree` exits 0 at once when the current tree matches; a dirty
+tree, or a tree that does not match, always runs. The plain, unconditional full run (equivalent to the
+old gate, and what the above falls back to when there is no matching record) is:
+
+```
+uv run pytest
+```
 
 ## Invariants (this repository's own, never relaxed by a later slice)
 
