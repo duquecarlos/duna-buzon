@@ -17773,3 +17773,107 @@ after 20:40Z/20:50Z.
    also unchanged from `BUZON-RELEE-ULTIMO-1`, not in scope here.
 3. Every open follow-up this file already carried before this slice stays exactly as it was -- none of
    them touched by this one.
+
+## GATE-CHANGED-ONLY-BUZON-1 -- related tests while iterating, the full suite once before merge (2026-12-08)
+
+### Why
+
+Carlos, relayed by the desk with his exact words, asked «should every product run only the related tests
+while working, and the full suite once before merging?» and answered «Yes, do it» (`ORCH-GATE-CHANGED-
+ONLY-1`). The shared PC is CPU-bound at 100%, and this repository's own full `uv run pytest` already took
+464s on `BUZON-YA-ENVIADOS-CONTADOR-1`'s tree -- a full re-run on every mid-slice iteration (or every
+re-dispatch of a slice already in progress) times out and comes back RED for load, not for a real defect.
+
+### Measured, before any change
+
+This repository's gate was one command, `uv run pytest` (`CLAUDE.md`'s own "## Gate" section), with no
+chunking, no sharding, and no related-only mode -- every slice ran the whole suite every time. Its own
+`CLAUDE.md` did not yet say rule 1 (related-only mid-slice) in words anywhere. Stack: pytest, via `uv`,
+`testpaths = ["tests"]` (`pyproject.toml`), one flat package (`src/duna_buzon/`, no subpackages) and one
+flat test directory (`tests/`, `test_<module>.py` per module, by convention already visible in the
+existing file list -- `src/duna_buzon/auth.py` / `tests/test_auth.py`, etc.).
+
+### The fix
+
+`scripts/gate.py`, two modes:
+
+- `related --base <ref>` (default `main`): computes every file changed since `base` (`git diff --name-
+  only base...HEAD`) plus every uncommitted change (`git status --porcelain --untracked-files=all`, so a
+  brand-new untracked directory is not collapsed into one line and loses the files inside it). For each
+  changed `src/duna_buzon/<name>.py`, selects `tests/test_<name>*.py` by name AND any test file whose
+  imports statically reach that module (an `ast` scan of every test file's `import`/`from ... import`
+  statements for `duna_buzon.<name>` or `from duna_buzon import <name>`) -- the union of both, not either
+  alone, because a test can be named differently from the module it exercises
+  (`test_gmail.py` importing `texto`, exercised directly here in this slice's own unit tests). Any changed
+  test file is selected directly (the slice's own repro and new tests). A changed module that matches
+  neither path is named by path, `NO RELATED TEST FOUND: <path>` -- and if the WHOLE selection comes back
+  empty for a python change, the runner says so and exits non-zero rather than quietly declaring victory
+  (rule 4: "a related run that selects nothing is not a pass").
+- `full [--if-not-green-on-this-tree]`: runs `pytest -q --junitxml=.gate-out/full_report.xml` (the
+  runner's own artifact, not a shell redirection). On a green result AND a clean tree, records `{tree:
+  git rev-parse HEAD^{tree}, date, counts}` to `.gate-out/last_green.json` (gitignored -- `.gate-out/` was
+  already in this repository's `.gitignore` before this slice). With `--if-not-green-on-this-tree`, a
+  clean tree whose sha matches the record skips the run and prints the record at once; a dirty tree, or a
+  mismatched sha, always runs the full suite. Both artifact paths live under the gitignored `.gate-out/`,
+  never committed.
+
+`CLAUDE.md`'s "## Gate" section now states this in words -- the related command, the full command, the
+tree-record rule, and that the old plain `uv run pytest` still works as the unconditional full run -- and
+keeps everything else that was already there.
+
+### RED FIRST
+
+`tests/test_gate_selection.py` (17 tests) and `tests/test_gate_tree_record.py` (4 tests), all against pure
+functions that take their inputs as plain data (a changed-file list, a `{path: source text}` map, a record
+dict) rather than touching git or the filesystem, so they run in 0.1s with no process spawned:
+`module_name_for_src_path` (extracts the name, ignores `__init__`/`__main__` and nested paths),
+`glob_match_tests` (name match, including a same-prefix suffix variant), `extract_imported_duna_modules`
+(direct import, `from duna_buzon import x, y`, `from duna_buzon.x import ...`, unrelated imports, and a
+syntax error that must not raise), `select_related_tests` (a changed module selects its test; an unrelated
+module selects nothing from another module's test; a source file with no related test is named by path;
+selection via import scan alone, when the test's name does not match the module's; several changes combine
+correctly), and `is_recorded_green` (identical clean tree matches; a different tree does not; a DIRTY tree
+never matches even with an identical sha; no record never matches). Written and run green before the full
+gate below; the selector functions did not exist until this slice, so every one of these was red against
+nothing until `scripts/gate.py` landed in the same commit.
+
+### Gate
+
+`uv run python scripts/gate.py full --if-not-green-on-this-tree`, tree `9580370` (see Tree identity):
+`1638 passed, 24 skipped in 421.76s`, 0 failures, 0 errors -- and wrote the first tree record
+(`.gate-out/last_green.json`, gitignored, not committed). Compared against the prior floor
+(`BUZON-YA-ENVIADOS-CONTADOR-1`, `.venv/Scripts/python.exe -m pytest -q`): `1617 passed, 24 skipped`. The
+21-test difference is exactly this slice's own 21 new unit tests (17 in `test_gate_selection.py`, 4 in
+`test_gate_tree_record.py`); nothing else moved. A second `--if-not-green-on-this-tree` call on the same
+clean tree, run immediately after, skipped the full suite and printed the matching record -- rule 3
+verified live, not just in the unit tests.
+
+### Tree identity
+
+Branch `feat/gate-changed-only-buzon-1`, slice commit `78cc319` (`git log --format=%H -1`:
+`78cc3194b1e43bc1a3eac3cfcc0a4fb5810a5bcd`), tree `95803706df315b1be08a6ce51929a21862c21a6c`, created from
+`main` at `21ff9e3ad2026d8f1792290049ad387bea7a34ec` (the working tree was clean and `main` was already at
+that commit at the start of this slice).
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- `scripts/gate.py` is a dev-time tool; its own on-disk record
+(`.gate-out/last_green.json`) is gitignored, ephemeral, and never read by anything this repository ships
+or runs in production. No customer-facing bytes -- nothing in `src/duna_buzon/` changed; the only runtime
+code this repository ships to `duna-prod-1` is untouched. No cross-repo contract change -- no request to
+Graph, Finanzas, or Cuenta Duna changed in any way. Merges on green, without waiting.
+
+### Attribution
+
+`ORCH-GATE-CHANGED-ONLY-1`; Carlos's go, relayed by the desk, 8 Dec 2026: «should every product run only
+the related tests while working, and the full suite once before merging?» -- «Yes, do it.»
+
+### Open follow-ups, ranked
+
+1. `scripts/gate.py`'s import scan is a flat, one-hop `ast` walk (direct imports only) -- a test that
+   reaches a changed module only through a second local import (test imports helper, helper imports the
+   changed module) would not be selected by that path alone, though it would still be caught if its own
+   filename happens to match. Not observed as a real gap in this repository's current, flat test-to-module
+   naming convention; worth widening only if that convention changes.
+2. Every open follow-up `DECISIONS.md` already carried before this slice stays exactly as it was -- none
+   of them touched by this one.
