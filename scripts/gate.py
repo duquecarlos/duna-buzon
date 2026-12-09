@@ -25,6 +25,11 @@ GATE_OUT_DIR = REPO_ROOT / ".gate-out"
 GREEN_RECORD_PATH = GATE_OUT_DIR / "last_green.json"
 JUNIT_REPORT_PATH = GATE_OUT_DIR / "full_report.xml"
 
+# A ledger-only commit (an entry appended to DECISIONS.md, or a README.md
+# touch-up) moves HEAD^{tree} without changing anything the gate exercises --
+# see is_recorded_green.
+LEDGER_ONLY_PATHS = frozenset({"DECISIONS.md", "README.md"})
+
 
 # --- pure selection logic -------------------------------------------------
 
@@ -110,11 +115,29 @@ def select_related_tests(changed_files: list[str], test_sources: dict[str, str])
 # --- pure tree-record logic ------------------------------------------------
 
 
-def is_recorded_green(record: dict | None, current_tree: str, tree_clean: bool) -> bool:
-    """A record only ever answers for a CLEAN tree matching its own sha."""
+def is_recorded_green(
+    record: dict | None,
+    current_tree: str,
+    tree_clean: bool,
+    changed_paths: list[str] | None = None,
+) -> bool:
+    """A record answers for a CLEAN tree matching its own sha, or a clean tree
+    that differs from it ONLY by paths in LEDGER_ONLY_PATHS -- the exact paths
+    changed between the recorded tree and the current one, never their content,
+    and a rename shows up as a path outside that set.
+
+    `changed_paths` is required to credit a non-matching tree; left out (or
+    empty, which cannot happen for two genuinely different trees), a mismatch
+    is just a mismatch.
+    """
     if not tree_clean or record is None:
         return False
-    return record.get("tree") == current_tree
+    recorded_tree = record.get("tree")
+    if recorded_tree == current_tree:
+        return True
+    if not changed_paths:
+        return False
+    return set(changed_paths) <= LEDGER_ONLY_PATHS
 
 
 # --- git plumbing -----------------------------------------------------------
@@ -156,6 +179,12 @@ def changed_files_since(base: str) -> list[str]:
             paths.add(entry)
 
     return sorted(paths)
+
+
+def changed_paths_between_trees(tree_a: str, tree_b: str) -> list[str]:
+    """Every path that differs between two tree objects (never their content)."""
+    output = _run_git(["diff", "--name-only", "-z", tree_a, tree_b])
+    return [p for p in output.split("\0") if p]
 
 
 def all_test_sources() -> dict[str, str]:
@@ -242,8 +271,21 @@ def cmd_full(args: argparse.Namespace) -> int:
 
     if args.if_not_green_on_this_tree:
         record = load_green_record()
-        if is_recorded_green(record, tree, clean):
-            print(f"full gate already green on this tree ({tree}); skipping run.")
+        changed_paths: list[str] | None = None
+        recorded_tree = record.get("tree") if record else None
+        if record is not None and clean and recorded_tree != tree:
+            try:
+                changed_paths = changed_paths_between_trees(recorded_tree, tree)
+            except subprocess.CalledProcessError:
+                changed_paths = None
+        if is_recorded_green(record, tree, clean, changed_paths):
+            if recorded_tree == tree:
+                print(f"full gate already green on this tree ({tree}); skipping run.")
+            else:
+                print(
+                    f"full gate already green on tree {recorded_tree}; this tree "
+                    f"({tree}) only differs by {sorted(changed_paths)} -- skipping run."
+                )
             print(json.dumps(record, indent=2))
             return 0
         if not clean:

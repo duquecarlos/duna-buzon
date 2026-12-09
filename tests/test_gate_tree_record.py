@@ -30,3 +30,58 @@ def test_arbol_sucio_nunca_coincide_aunque_el_sha_sea_igual() -> None:
 
 def test_sin_registro_no_coincide() -> None:
     assert is_recorded_green(None, ARBOL, tree_clean=True) is False
+
+
+def test_arbol_distinto_solo_por_decisions_md_coincide() -> None:
+    registro = {"tree": ARBOL, "date": "2026-12-08T00:00:00+00:00", "counts": {}}
+    assert (
+        is_recorded_green(registro, OTRO_ARBOL, tree_clean=True, changed_paths=["DECISIONS.md"])
+        is True
+    )
+
+
+def test_arbol_distinto_por_decisions_y_readme_coincide() -> None:
+    registro = {"tree": ARBOL, "date": "2026-12-08T00:00:00+00:00", "counts": {}}
+    assert (
+        is_recorded_green(
+            registro,
+            OTRO_ARBOL,
+            tree_clean=True,
+            changed_paths=["DECISIONS.md", "README.md"],
+        )
+        is True
+    )
+
+
+def test_arbol_distinto_por_cualquier_otro_archivo_no_coincide() -> None:
+    registro = {"tree": ARBOL, "date": "2026-12-08T00:00:00+00:00", "counts": {}}
+    assert (
+        is_recorded_green(
+            registro,
+            OTRO_ARBOL,
+            tree_clean=True,
+            changed_paths=["DECISIONS.md", "src/duna_buzon/auth.py"],
+        )
+        is False
+    )
+
+
+def test_archivo_de_ledger_renombrado_no_coincide() -> None:
+    registro = {"tree": ARBOL, "date": "2026-12-08T00:00:00+00:00", "counts": {}}
+    assert (
+        is_recorded_green(
+            registro,
+            OTRO_ARBOL,
+            tree_clean=True,
+            changed_paths=["DECISIONS_RENOMBRADO.md"],
+        )
+        is False
+    )
+
+
+def test_arbol_sucio_no_coincide_aunque_la_diferencia_sea_solo_ledger() -> None:
+    registro = {"tree": ARBOL, "date": "2026-12-08T00:00:00+00:00", "counts": {}}
+    assert (
+        is_recorded_green(registro, OTRO_ARBOL, tree_clean=False, changed_paths=["DECISIONS.md"])
+        is False
+    )
