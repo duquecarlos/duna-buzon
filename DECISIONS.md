@@ -17947,3 +17947,93 @@ request to Graph, Finanzas, or Cuenta Duna changed in any way. Merges on green, 
 
 Main's shared contract, dev-protocol `contracts/temp-mismo-disco-v1.md` (8 Dec 2026); dispatched under
 `ORCH-CARLOS-DELEGATES-TIER-1-1`.
+
+---
+
+## GATE-CHANGED-ONLY-LEDGER-PATHS-BUZON-1 -- a ledger-only tree still counts as the green one (2026-12-08)
+
+### Why
+
+`GATE-CHANGED-ONLY-BUZON-1` (merged earlier today) added rule 3's tree record without the
+ledger-commits clause that the later orders, owner-ui, lugares and pagos specs already carry: the
+record matches only an EXACT `HEAD^{tree}` sha, so the ledger entry a green gate is always followed by
+-- appended on `main`, after the merge, in its own commit -- moves that sha and invalidates the very
+record the gate just wrote. `TEMP-MISMO-DISCO-BUZON-1`'s own ledger entry, landed right after
+`GATE-CHANGED-ONLY-BUZON-1`'s, is a live instance of exactly this: a code-bearing slice, not a
+ledger-only one, so it correctly did NOT match and correctly re-ran the full suite -- but a future
+ledger-only continuation on that same tree would have re-run it for nothing (`ORCH-CARLOS-DELEGATES-
+TIER-1-1`, tier 2, gate tooling only, no product byte, reversible).
+
+### Measured, before any change
+
+`scripts/gate.py`'s `is_recorded_green(record, current_tree, tree_clean)` compared `record["tree"]` to
+`current_tree` for exact equality and nothing else -- any difference at all, including one limited to
+`DECISIONS.md`, failed the match and forced a full run. `CLAUDE.md`'s "## Gate" section said the same:
+"a dirty tree, or a tree that does not match, always runs," with no exception for a ledger-only tree.
+
+### RED FIRST
+
+A standalone check against the pre-slice `is_recorded_green` (its old, 3-parameter signature, copied
+to a scratch file outside this repository and run with `python -I`), calling it the way this slice's
+fix requires -- with a `changed_paths` argument -- raised
+`TypeError: is_recorded_green() got an unexpected keyword argument 'changed_paths'`: the capability did
+not exist. `tests/test_gate_tree_record.py` gained five new cases exercising the same gap in data form
+(a record on tree A; tree B = A plus a `DECISIONS.md` change; plus a `README.md` change; plus any other
+file; a renamed ledger file; a dirty tree where the only difference is ledger paths), all red against
+the unmodified function for the same reason before `scripts/gate.py` changed in the same commit.
+
+### The fix
+
+`scripts/gate.py`: a module-level `LEDGER_ONLY_PATHS = frozenset({"DECISIONS.md", "README.md"})`.
+`is_recorded_green` gained an optional fourth parameter, `changed_paths: list[str] | None`: when the
+tree sha differs from the record's, it now also credits the match when `changed_paths` is non-empty
+and every path in it is a member of `LEDGER_ONLY_PATHS` -- compared by PATH, never by content, so a
+renamed `DECISIONS.md` (a path outside the set) still fails the match. A new git-plumbing function,
+`changed_paths_between_trees(tree_a, tree_b)`, runs `git diff --name-only -z <tree_a> <tree_b>` (the
+runner's own `-z`-delimited plumbing, matching `changed_files_since`'s existing convention) to supply
+that list. `cmd_full` computes it only when a record exists, the tree is clean, and the shas differ --
+never on an exact match, where the cheap path stays cheap -- and falls back to "no credit" if that git
+call itself fails (e.g. the recorded tree object is gone). `CLAUDE.md`'s "## Gate" section gained one
+sentence stating the exception in words.
+
+### Gate
+
+Targeted (`related --base main`, mid-slice): 9 passed (4 pre-existing `is_recorded_green` cases plus the
+5 new ones). Full, on the final tree (see Tree identity), command
+`.venv/Scripts/python.exe scripts/gate.py full --if-not-green-on-this-tree`: did **not** skip -- this
+slice's own tree differs from the recorded green tree by real code (`scripts/gate.py`, the test file,
+`CLAUDE.md`), not by ledger paths alone, so rule 3 correctly chose to run, exactly as intended. Result:
+`1644 passed, 24 skipped in 255.27s`, 0 failures, 0 errors, and a fresh green record written for this
+tree. Compared against the prior floor (`TEMP-MISMO-DISCO-BUZON-1`: `1639 passed, 24 skipped`, 1663
+tests total): this run's 1668 tests total is exactly 5 more -- this slice's own 5 new unit tests; nothing
+else moved.
+
+### Tree identity
+
+Branch `feat/gate-changed-only-ledger-paths-buzon-1`, slice commit `2edc1f9`
+(`git log --format=%H -1`: `2edc1f9f8f805c6dc8d39a851108f2746d88f0d5`), tree
+`8565e212c3fe9cb423d0b31f1ba5ade4a14864f9`, created from `main` at
+`4f5b05bd6421fe3b94bb3428c6b214dfde550daf` (working tree clean at the start of this slice). Merge
+commit `3811523` (`381152304332d217351af52f32e0d3b9d874426f`) into `main`: merge tree
+`8565e212c3fe9cb423d0b31f1ba5ade4a14864f9`, identical to the slice commit's own tree -- a clean,
+conflict-free merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- `scripts/gate.py` is a dev-time tool; its on-disk record
+(`.gate-out/last_green.json`) is gitignored and never read by anything this repository ships or runs in
+production. No customer-facing bytes -- nothing in `src/duna_buzon/` changed. No cross-repo contract
+change -- no request to Graph, Finanzas, or Cuenta Duna changed in any way. Merges on green, without
+waiting.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, tier 2, approved as "gate tooling only; no product byte; reversible."
+
+### Open follow-ups, ranked
+
+1. The same gap -- a ledger-only commit invalidating a tree-keyed green record -- may exist in other
+   repositories' own rule-3 implementations that predate the ledger-commits clause; out of scope here
+   (this slice touches `duna-buzon` only).
+2. Every open follow-up `DECISIONS.md` already carried before this slice stays exactly as it was -- none
+   of them touched by this one.
