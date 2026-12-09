@@ -17877,3 +17877,73 @@ the related tests while working, and the full suite once before merging?» -- «
    naming convention; worth widening only if that convention changes.
 2. Every open follow-up `DECISIONS.md` already carried before this slice stays exactly as it was -- none
    of them touched by this one.
+
+---
+
+## TEMP-MISMO-DISCO-BUZON-1 -- the test temp root moved to the repository's own drive (2026-12-08)
+
+### Why
+
+Since the Dev Drive move (8 Dec 2026) this repository lives on `D:` through the `C:\Duna` junction,
+while Windows' own `TEMP` stays on `C:`. Duna Finanzas measured a test that runs a tool on a pytest
+temp folder failing on `main` for that reason (a tool that cannot find the package, a relative path
+between drives). Main's shared rule, dev-protocol `contracts/temp-mismo-disco-v1.md` (8 Dec 2026),
+applies the same fix to every repository that moved; this slice applies it here
+(ORCH-CARLOS-DELEGATES-TIER-1-1, tier 2, test-harness only, no product byte, reversible).
+
+### Step 1 -- the floor on `main`, as it stood
+
+Full suite on `main` (`d51f5b5f91bdb8015d171234a964398afe805a69`, clean), before any change:
+`1638 passed, 24 skipped in 263.72s`, **0 failures**. No test in this repository fails for the
+cross-drive reason on this machine today -- zero is the answer step 1 asked for. (A second full run,
+`-rs`, confirmed every one of the 24 skips is the pre-existing, unrelated
+`"file-mode assertions are meaningless on Windows"` / `"os.kill semantics are POSIX-only"` skip, not a
+cross-drive symptom.) The fix below is still applied pre-emptively, per the shared contract, so a tool
+invoked on `tmp_path` in a future test never trips the same failure Finanzas measured.
+
+### RED FIRST
+
+`tests/test_temp_mismo_disco.py::test_tmp_path_vive_en_el_mismo_disco_que_el_repositorio` asserts
+`tmp_path.resolve().drive == repo_root.drive`. Run alone against the unmodified `tests/conftest.py`:
+`AssertionError: assert 'C:' == 'D:'` (`tmp_path` resolved to
+`C:/Users/carlo/AppData/Local/Temp/pytest-of-carlo/...`). Confirmed red before the fix.
+
+### The fix
+
+`tests/conftest.py`, at import time, when `PYTEST_DEBUG_TEMPROOT` is not already set in the
+environment: resolves `Path(__file__).resolve().parents[1]` (follows the `C:\Duna` junction to the
+repository's real path on `D:`) and points `tempfile.tempdir` at
+`<parent of the repository>/.tmp/<repository name>` (`D:\Duna\.tmp\duna-buzon` on this machine),
+creating it if missing. pytest reads `tempfile.gettempdir()` for its own temp root when
+`PYTEST_DEBUG_TEMPROOT` is unset, so `tmp_path`, `tmp_path_factory` and `tempfile.mkdtemp()` all land
+there -- not `--basetemp`, which pytest deletes at the start of every run and would race a concurrent
+run in the same shared folder. The same red test, re-run after the fix: **1 passed**.
+
+### Gate
+
+Step 1 found zero tests failing for the cross-drive reason, so there was nothing to re-run from that
+list. Full gate, unconditional (`.venv/Scripts/python.exe scripts/gate.py full`), run on the slice
+commit's tree (see Tree identity): `1639 passed, 24 skipped in 245.72s`, 0 failures, 0 errors -- the
+one new test over the prior floor (`GATE-CHANGED-ONLY-BUZON-1`: `1638 passed, 24 skipped`) is exactly
+this slice's own RED test; nothing else moved.
+
+### Tree identity
+
+Branch `feat/temp-mismo-disco-buzon-1`, slice commit `b0e7627` (`git log --format=%H -1`:
+`b0e76272c6e54cd67afb03b39851511036f0f711`), tree `095473ee44258c48f7233b544a206f50d45d85f1`, created
+from `main` at `d51f5b5f91bdb8015d171234a964398afe805a69` (working tree clean at the start of this
+slice). Merge commit `8efeab0` (`8efeab0dcac97146daf40697a4fbe3615d74becd`) into `main`: merge tree
+`095473ee44258c48f7233b544a206f50d45d85f1`, identical to the slice commit's own tree -- a clean,
+conflict-free merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- `tests/conftest.py` is test harness, not shipped code. No
+customer-facing bytes -- nothing in `src/duna_buzon/` changed; the one person-facing surface this
+repository has (its log lines, per invariant 2) is untouched. No cross-repo contract change -- no
+request to Graph, Finanzas, or Cuenta Duna changed in any way. Merges on green, without waiting.
+
+### Attribution
+
+Main's shared contract, dev-protocol `contracts/temp-mismo-disco-v1.md` (8 Dec 2026); dispatched under
+`ORCH-CARLOS-DELEGATES-TIER-1-1`.
