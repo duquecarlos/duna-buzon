@@ -167,7 +167,7 @@ import datetime
 import hashlib
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from duna_buzon import alerta as modulo_alerta
@@ -1096,8 +1096,19 @@ def _ejecutar_una_fuente(
     # construction (`ejecutar_pasada`'s own `cursor_final`/`cursor_
     # proveedor_final` never go backwards within one pass), so this never
     # overwrites a later value with an earlier one.
-    def _punto_de_control(cursor: datetime.datetime, cursor_proveedor: str | None) -> None:
-        modulo_cursor.guardar_cursor(directorio, cursor)
+    #
+    # BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B -- closes `BUZON-RELEE-
+    # ULTIMO-1`'s own follow-up #1: `ids_ventana` is now part of the SAME
+    # live checkpoint, not persisted only at this whole pass's own end
+    # (`guardar_cursor`'s own pruning against `cursor` already makes this
+    # safe at any point along the way, exactly as it already was at the
+    # final write).
+    def _punto_de_control(
+        cursor: datetime.datetime,
+        cursor_proveedor: str | None,
+        ids_ventana: Mapping[str, datetime.datetime],
+    ) -> None:
+        modulo_cursor.guardar_cursor(directorio, cursor, ids_ventana)
         if cursor_proveedor is not None:
             modulo_cursor.guardar_cursor_proveedor(directorio, cursor_proveedor)
 

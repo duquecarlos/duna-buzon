@@ -1217,7 +1217,7 @@ def test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de
     momento_checkpoint = datetime.datetime(2026, 12, 3, 9, 0, tzinfo=datetime.UTC)
 
     def falso_ejecutar_pasada(**kwargs):  # type: ignore[no-untyped-def]
-        kwargs["punto_de_control"](momento_checkpoint, None)
+        kwargs["punto_de_control"](momento_checkpoint, None, {})
         raise RuntimeError("fallo inesperado a mitad de la pasada")
 
     monkeypatch.setattr(cli, "ejecutar_pasada", falso_ejecutar_pasada)
@@ -1230,6 +1230,41 @@ def test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de
         modulo_cursor.cargar_cursor(str(directorio), valor_inicial=datetime.datetime.min)
         == momento_checkpoint
     )
+
+
+def test_sincronizar_punto_de_control_persiste_ids_ventana_a_mitad_de_pasada(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B -- closes `BUZON-RELEE-
+    ULTIMO-1`'s own follow-up #1: the SAME crash-mid-pass shape as the test
+    right above, now asserting on `cursor.json`'s own `ids_ventana` key
+    rather than its `cursor` one. Before this slice, `_punto_de_control`
+    only ever persisted the cursor date at a live checkpoint -- the
+    `ids_ventana` the pass had already built stayed in memory alone and
+    was lost along with everything else an unanticipated mid-pass crash
+    throws away."""
+    from duna_buzon import cursor as modulo_cursor
+
+    config = _config(tmp_path)
+    directorio = _escribir_fuente_y_reglas(tmp_path)
+    monkeypatch.setattr(auth, "obtener_token", lambda cfg, directorio: "token-falso")
+    monkeypatch.setattr(
+        cli, "construir_proveedor", lambda fuente, token, cursor_proveedor_inicial=None: _ProveedorFalso()
+    )
+
+    momento_checkpoint = datetime.datetime(2026, 12, 3, 9, 0, tzinfo=datetime.UTC)
+    ids_ventana_checkpoint = {"m1": momento_checkpoint}
+
+    def falso_ejecutar_pasada(**kwargs):  # type: ignore[no-untyped-def]
+        kwargs["punto_de_control"](momento_checkpoint, None, ids_ventana_checkpoint)
+        raise RuntimeError("fallo inesperado a mitad de la pasada")
+
+    monkeypatch.setattr(cli, "ejecutar_pasada", falso_ejecutar_pasada)
+
+    assert cli.comando_sincronizar(config) == 1
+    capsys.readouterr()
+
+    assert modulo_cursor.cargar_ids_ventana(str(directorio)) == ids_ventana_checkpoint
 
 
 def test_sincronizar_carga_y_persiste_ids_ventana(
