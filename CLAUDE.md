@@ -42,7 +42,10 @@ uv run python scripts/gate.py full --if-not-green-on-this-tree
 The merge still requires it green. A full gate already green on this exact, clean tree is not re-run --
 the runner records `{tree, date, counts}` in `.gate-out/last_green.json` (gitignored) the first time it
 passes clean, and `--if-not-green-on-this-tree` exits 0 at once when the current tree matches; a dirty
-tree, or a tree that does not match, always runs. The plain, unconditional full run (equivalent to the
+tree, or a tree that does not match, always runs -- except that a clean tree whose only difference from
+the recorded one is `DECISIONS.md` and/or `README.md` (the ledger entry a green gate is always followed
+by) still counts as a match, by path, never by content, so a rename of either file still runs
+(`GATE-CHANGED-ONLY-LEDGER-PATHS-BUZON-1`). The plain, unconditional full run (equivalent to the
 old gate, and what the above falls back to when there is no matching record) is:
 
 ```
