@@ -1608,7 +1608,7 @@ def test_punto_de_control_se_llama_tras_cada_mensaje_con_el_cursor_que_devolveri
         cliente_finanzas=cliente_finanzas,
         reglas=_reglas(),
         cursor_inicial=_CURSOR_INICIAL,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
 
     assert puntos_de_control == [
@@ -1619,6 +1619,46 @@ def test_punto_de_control_se_llama_tras_cada_mensaje_con_el_cursor_que_devolveri
     # returns when nothing stopped it early -- never a second, diverging
     # computation.
     assert puntos_de_control[-1] == resultado.cursor_final
+
+
+def test_punto_de_control_recibe_el_ids_ventana_que_crece_con_cada_mensaje(tmp_path) -> None:
+    """BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B -- closes `BUZON-RELEE-
+    ULTIMO-1`'s own follow-up #1: `punto_de_control`'s third argument is
+    the EXACT live `ids_ventana_final` this pass is building, at the
+    moment of that checkpoint -- not only the final value once the whole
+    pass ends. Before this slice `punto_de_control` took only two
+    arguments; this is the one new capability `cli.py` needs to persist
+    `cursor.json`'s own `ids_ventana` key at a live checkpoint too."""
+    mensajes = [
+        MensajeFalso(id="m1", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-01T10:00:00Z"),
+        MensajeFalso(id="m2", remitente="notificaciones@banco-ejemplo.com", recibido_en="2026-03-02T10:00:00Z"),
+    ]
+    cliente_graph = GraphClient("token", transport=_transporte_graph(mensajes))
+    cliente_finanzas = _cliente_finanzas(tmp_path, _finanzas_siempre_201)
+    puntos_de_control: list[dict[str, datetime.datetime]] = []
+
+    resultado = ejecutar_pasada(
+        proveedor=cliente_graph,
+        cliente_finanzas=cliente_finanzas,
+        reglas=_reglas(),
+        cursor_inicial=_CURSOR_INICIAL,
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(
+            dict(ids_ventana)
+        ),
+    )
+
+    assert puntos_de_control == [
+        {"m1": datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC)},
+        {
+            "m1": datetime.datetime(2026, 3, 1, 10, 0, tzinfo=datetime.UTC),
+            "m2": datetime.datetime(2026, 3, 2, 10, 0, tzinfo=datetime.UTC),
+        },
+    ]
+    # The LAST checkpoint's own `ids_ventana` always matches what this
+    # function itself returns when nothing stopped it early -- never a
+    # second, diverging computation, the same guarantee the cursor value
+    # above already has.
+    assert puntos_de_control[-1] == dict(resultado.ids_ventana_final)
 
 
 def test_punto_de_control_se_congela_tras_una_omision_de_proveedor(tmp_path) -> None:
@@ -1678,7 +1718,7 @@ def test_punto_de_control_se_congela_tras_una_omision_de_proveedor(tmp_path) -> 
         cliente_finanzas=cliente_finanzas,
         reglas=_reglas(),
         cursor_inicial=_CURSOR_INICIAL,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
 
     assert puntos_de_control == [m1.recibido_en, _CURSOR_INICIAL]
@@ -1739,7 +1779,7 @@ def test_punto_de_control_se_congela_cuando_el_proveedor_no_confirma_orden_ascen
         cliente_finanzas=cliente_finanzas,
         reglas=_reglas(),
         cursor_inicial=_CURSOR_INICIAL,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
 
     # Both messages were genuinely forwarded (never a rule skip or a
@@ -1773,7 +1813,7 @@ def test_punto_de_control_no_se_congela_para_un_proveedor_sin_el_atributo(tmp_pa
         cliente_finanzas=cliente_finanzas,
         reglas=_reglas(),
         cursor_inicial=_CURSOR_INICIAL,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
 
     assert puntos_de_control == [
@@ -1865,7 +1905,7 @@ def test_zoho_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitori
         cliente_finanzas=cliente_finanzas_1,
         reglas=_reglas(),
         cursor_inicial=cursor_inicial,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
     cliente_zoho.cerrar()
 
@@ -1985,7 +2025,7 @@ def test_gmail_checkpoint_no_pierde_un_mensaje_mas_viejo_tras_un_fallo_transitor
         cliente_finanzas=cliente_finanzas_1,
         reglas=_reglas(),
         cursor_inicial=cursor_inicial,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
     cliente_gmail_1.cerrar()
 
@@ -2053,7 +2093,7 @@ def test_punto_de_control_conserva_el_progreso_anterior_a_un_fallo_transitorio_d
         cliente_finanzas=cliente_finanzas,
         reglas=_reglas(),
         cursor_inicial=_CURSOR_INICIAL,
-        punto_de_control=lambda cursor, cursor_proveedor: puntos_de_control.append(cursor),
+        punto_de_control=lambda cursor, cursor_proveedor, ids_ventana: puntos_de_control.append(cursor),
     )
 
     assert resultado.detenida_por_error_transitorio

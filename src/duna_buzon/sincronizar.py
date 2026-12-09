@@ -45,19 +45,38 @@ same prefix forever without ever reaching the newer mail behind it.
 `punto_de_control`, when given, is called every time `_avanzar` is -- i.e.
 only for a message this pass has ALREADY finished with (forwarded,
 duplicated, rejected, or skipped by rule/cap/limit; never one left
-mid-flight) -- with the exact SAME two values (`cursor_final`,
-`cursor_proveedor_final`) this function would return if it stopped right
-there. It is therefore bound by the identical safety rule the final
-return value already follows: the datetime cursor it reports is capped at
-`cursor_inicial` for as long as `omitidos_por_error_proveedor` stays
-nonzero (computed live, the same `getattr` the end-of-pass line below
-uses), so a checkpoint can never leak past a provider row whose own date
-is unknown. `cli.py` wires this to persist both files immediately,
-monotonically advancing what is already on disk -- so a kill mid-pass
-loses at most the work since the LAST checkpoint, never the whole pass,
-and a normal completion (or a handled stop) ends by writing the exact
-value this module always computed, unchanged byte for byte from before
-this slice.
+mid-flight) -- with the exact SAME values (`cursor_final`,
+`cursor_proveedor_final`, `ids_ventana_final`) this function would return
+if it stopped right there. It is therefore bound by the identical safety
+rule the final return value already follows: the datetime cursor it
+reports is capped at `cursor_inicial` for as long as
+`omitidos_por_error_proveedor` stays nonzero (computed live, the same
+`getattr` the end-of-pass line below uses), so a checkpoint can never leak
+past a provider row whose own date is unknown. `cli.py` wires this to
+persist both files immediately, monotonically advancing what is already
+on disk -- so a kill mid-pass loses at most the work since the LAST
+checkpoint, never the whole pass, and a normal completion (or a handled
+stop) ends by writing the exact value this module always computed,
+unchanged byte for byte from before this slice.
+
+BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B: before this slice,
+`punto_de_control` carried only the two cursor values -- `ids_ventana`
+(BUZON-RELEE-ULTIMO-1) was persisted to `cursor.json` only at this whole
+pass's own end (`cli.py`'s own post-loop `guardar_cursor` call), never at
+a live checkpoint along the way. A kill or an unanticipated crash
+mid-pass (the exact scenario this checkpoint already exists to cover)
+lost the entire overlap memory this pass had built, even though the
+cursor DATE itself was already safely persisted -- the next pass would
+resume from the right cursor but with an EMPTY `ids_ventana`, so its own
+first overlap re-read of the message(s) already finished just before the
+crash would count as a fresh, real send attempt rather than a known
+`ya_enviados` skip (still protected by Finanzas' own `id_externo`
+idempotency, never by this local memory alone, so no message was ever
+actually duplicated -- only the LOCAL half of BUZON-YA-ENVIADOS-
+CONTADOR-1's own distinction was lost for that one message, until the
+next normal pass end). `ids_ventana_final` is already the exact live
+value `_avanzar` maintains at every call, so threading it through costs
+nothing new to compute -- only to pass along.
 
 BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1: the paragraph above is only true
 when `listar_mensajes` yields in non-decreasing `recibido_en` order --
@@ -472,7 +491,9 @@ def ejecutar_pasada(
     # docstring. `None` (every caller before this slice, and every test
     # that does not pass it) means today's behaviour exactly: nothing
     # persisted until this function returns.
-    punto_de_control: Callable[[datetime.datetime, str | None], None] | None = None,
+    punto_de_control: (
+        Callable[[datetime.datetime, str | None, Mapping[str, datetime.datetime]], None] | None
+    ) = None,
     # BUZON-SINCRONIZAR-PROGRESO-OPERADOR-1 -- see this module's own
     # `PROGRESO_CADA_N_MENSAJES`/`PROGRESO_CADA_M_SEGUNDOS`. `None` (every
     # caller before this slice, and every test that does not pass it) means
@@ -570,7 +591,7 @@ def ejecutar_pasada(
                 or not getattr(proveedor, "orden_fecha_ascendente_confirmado", True)
                 else cursor_final
             )
-            punto_de_control(cursor_seguro, cursor_proveedor_final)
+            punto_de_control(cursor_seguro, cursor_proveedor_final, ids_ventana_final)
         _tal_vez_progreso()
 
     try:
