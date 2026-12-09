@@ -18037,3 +18037,130 @@ waiting.
    (this slice touches `duna-buzon` only).
 2. Every open follow-up `DECISIONS.md` already carried before this slice stays exactly as it was -- none
    of them touched by this one.
+
+---
+
+## GATE-RELATED-TRANSITIVO-BUZON-1 -- the related gate's import scan resolved transitively (2026-12-08)
+
+### Why
+
+`GATE-CHANGED-ONLY-BUZON-1`'s own first open follow-up (`GATE-CHANGED-ONLY-BUZON-1-F1`): the related
+gate's import scan was a flat, one-hop `ast` walk -- a test that reaches a changed module only through
+a second local import (a helper, a conftest fixture, a src module that itself imports the changed
+module) was not selected by that path, caught only if its own filename happened to match. The full gate
+before merge still catches it; this closes the gap for the MID-slice "related" run
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`, tier 2, "gate tooling only; no product byte; reversible").
+
+### Measured, before any change
+
+`scripts/gate.py:56-77`'s `extract_imported_duna_modules` parsed only a test file's OWN top-level
+`import`/`from ... import` statements for `duna_buzon.<name>` -- never a local helper's, a conftest's,
+or a chained src module's. Confirmed NOT already transitive, live, against this repository's own tests
+(`.venv/Scripts/python.exe` against a scratch copy of the pre-slice module, `git show HEAD:scripts/
+gate.py`, run outside the repository): calling it with every real `tests/test_*.py` source and
+`changed = ["src/duna_buzon/cliente_imap.py"]` selected `test_cliente_imap.py`, `test_cli.py` and
+`test_proveedor.py` but NOT `test_dedupe_cuenta_y_local.py`, which reaches `cliente_imap.py` only
+through `test_cliente_imap.py`'s own helper classes (`from .test_cliente_imap import _MensajeFalso,
+_ParteFalsa, _ServidorImapFalso, _cliente`) -- a real, live instance of the recorded gap, not a
+hypothetical one. Since it was not already transitive, this slice does the full fix (RED FIRST, the
+graph, the gate) rather than stopping at a single proving test.
+
+### RED FIRST
+
+The same live check, repeated after confirming `build_import_graph`/`dependents_of` did not exist yet
+on the pre-slice module (`AttributeError`), stayed red for the identical reason. In `tests/
+test_gate_selection.py`, nine new cases against the pre-slice module could not even be written (the
+functions they exercise did not exist); against fixture repo trees written under `tmp_path` and built
+with the new `build_import_graph`, each is the scenario this follow-up named: a test importing a local
+helper that imports the changed module (`test_a` -> `tests/_helpers.py` -> `module_c`); a `src` module
+that imports another `src` module that changes (`test_t` -> `module_a` -> `module_b`); a `conftest.py`
+that imports the changed module, selecting every test in its directory even one naming neither the
+module nor conftest; an import cycle (`module_a` -> `module_b` -> `module_c` -> `module_a`) that
+terminates and still finds its test; a changed test file always selected; a changed test file that
+another test imports for shared helpers (mirroring the real `test_dedupe_cuenta_y_local.py` /
+`test_cliente_imap.py` pair) pulling that dependent in too; an unrelated change still named by path. Two
+more cases run `build_import_graph(REPO_ROOT)` against the real repository and assert the exact gap
+measured above now closes, plus a second, previously-unnoticed real instance this slice's own measurement
+surfaced: `test_finanzas.py` imports only `duna_buzon.cuenta`, `.config`, `.finanzas`, `.temporizadores`
+directly, yet `cuenta.py` imports `registro.py`, which imports `sincronizar.py`, which imports
+`proveedor.py`, which imports `cliente_imap.py` -- a four-hop `src`-to-`src` chain the old scan could
+never see. All nine were written and run red (`ImportError`/`AttributeError` against the pre-slice
+module, copied to a scratch file outside the repository; the two real-repository cases do not apply to
+the old module at all, since it never selected the dependent either) before `scripts/gate.py` changed in
+the same commit.
+
+### The fix
+
+`scripts/gate.py`: a new `ImportGraph` (`nodes`, `edges`, `reverse`), built once per run by
+`build_import_graph(repo_root)` -- `_discover_py_files` walks every `.py` under `src/` and `tests/`
+(excluding `__pycache__`); `_dotted_name_for_path` names each file's own dotted module
+(`src/duna_buzon/auth.py` -> `duna_buzon.auth`; `tests/test_auth.py` -> `tests.test_auth`; an
+`__init__.py` names its own package); `_resolve_import_targets` walks each file's `ast` once, resolving
+absolute imports, `from X import Y`, and relative imports (`from .conftest import ...`, `from
+.test_cliente_imap import ...`, both real patterns already in this repository) against that map, with
+stdlib/third-party names correctly falling through as leaves. A second, STRUCTURAL pass adds an edge
+from every test file to every `conftest.py` at or above its own directory -- not an import statement
+anywhere, but pytest's own implicit fixture loading, which a pure import scan could never represent.
+`dependents_of(graph, node)` answers "every node that transitively depends on this one" by a `seen`-set
+walk of the reverse graph -- cycle-safe by construction, since a node already in `seen` is never
+pushed again. `select_related_tests` now asks `dependents_of` for every changed file that is a graph
+node (a test file selects itself plus its own dependents; a `src/duna_buzon/<name>.py` module selects
+its `test_<name>*.py` files by name UNION its graph dependents), keeping every other rule
+(`module_name_for_src_path`'s exclusion of `__init__`/`__main__`/nested paths, the "selects nothing is
+not a pass" exit code, the unrelated-file naming) unchanged. `extract_imported_duna_modules` and
+`all_test_sources` -- the superseded one-hop scan and its test-only source loader -- are removed; the
+graph reads every file itself. `CLAUDE.md`'s "## Gate" section gained one clause stating in words that
+"reach" is now transitive and why.
+
+### Gate
+
+Targeted (`related --base main`, mid-slice, this slice's own two changed files): `tests/
+test_gate_selection.py` selected and run, `19 passed`; `tests/test_gate_tree_record.py` (unchanged logic,
+run directly since it is not reached by this slice's own path-based selection) also re-run: `9 passed`.
+Full, on the final tree (see Tree identity), command `uv run python scripts/gate.py full
+--if-not-green-on-this-tree`: did not skip (this tree's code differs from the recorded green tree).
+Result: `1646 passed, 24 skipped in 303.26s`, 0 failures, 0 errors, 1670 tests total, and a fresh green
+record written for this tree. Compared against the prior floor (`GATE-CHANGED-ONLY-LEDGER-PATHS-
+BUZON-1`: `1644 passed, 24 skipped`, 1668 total): this run's 1670 is exactly 2 more -- `test_gate_
+selection.py` grew from 17 tests to 19 (the old file's 5 `extract_imported_duna_modules` tests and 8
+`select_related_tests` tests replaced by 2 build-graph tests, 6 RED FIRST scenario tests, and 2 real-
+repository regression tests, for a net +2); nothing else moved.
+
+### Tree identity
+
+Branch `feat/gate-related-transitivo-buzon-1`, slice commit `06340f4`
+(`git log --format=%H -1`: `06340f4d070165fd10f252152e3fbf51dab7d608`), tree
+`3b1eacfb7fc904485460ac405183609701ce3e8b`, created from `main` at
+`ab46732423e02eb2d78ae249ad930fad46a04003` (working tree clean at the start of this slice). Merge commit
+`ead9e32` (`ead9e32a56f7dd9ad14e04db80949a9b3ab24b39`) into `main`: merge tree
+`3b1eacfb7fc904485460ac405183609701ce3e8b`, identical to the slice commit's own tree (`git diff
+06340f4 ead9e32` empty) -- a clean, conflict-free merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- `scripts/gate.py` is a dev-time tool; its on-disk record
+(`.gate-out/last_green.json`) is gitignored and never read by anything this repository ships or runs in
+production. No customer-facing bytes -- nothing in `src/duna_buzon/` changed; the one person-facing
+surface this repository has (its log lines, per invariant 2) is untouched. No cross-repo contract
+change -- no request to Graph, Finanzas, or Cuenta Duna changed in any way. Merges on green, without
+waiting.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`, tier 2, approved as "gate tooling only; no product byte; reversible."
+Closes `GATE-CHANGED-ONLY-BUZON-1-F1`.
+
+### Open follow-ups, ranked
+
+1. The real four-hop `src`-to-`src` chain this slice's own measurement surfaced (`cuenta.py` ->
+   `registro.py` -> `sincronizar.py` -> `proveedor.py` -> `cliente_imap.py`) now correctly widens
+   selection for several tests beyond what name-matching alone ever covered (`test_finanzas.py`,
+   `test_limites.py`, `test_main.py`, others) -- more tests run per related pass than before, by design,
+   never fewer; not a regression, but worth knowing if a future slice wonders why `related` runs more
+   than it used to for a `cliente_imap.py`-adjacent change.
+2. `scripts/gate.py` itself (the `scripts/` directory) is not a graph node and is not selected by its
+   own `related` command when it changes -- a pre-existing limitation, unchanged by this slice; a
+   developer editing `gate.py` still runs `test_gate_selection.py`/`test_gate_tree_record.py` directly,
+   as this slice did.
+3. Every open follow-up `DECISIONS.md` already carried before this slice stays exactly as it was -- none
+   of them touched by this one.
