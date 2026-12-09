@@ -113,13 +113,16 @@ class FakeCuentaVariasPersonas:
         personas: list[str],
         fuentes_por_sub: dict[str, list[FuenteCuenta] | CuentaPullError],
         fallos_asercion: dict[str, CuentaPullError] | None = None,
+        estados_remitente: dict[str | None, str] | None = None,
     ) -> None:
         self._personas = personas
         self._fuentes_por_sub = fuentes_por_sub
         self._fallos_asercion = fallos_asercion or {}
+        self._estados_remitente = estados_remitente
         self._sub_actual: str | None = None
         self.asersiones_pedidas: list[str] = []
         self.estados_enviados: list[tuple[str | None, int]] = []
+        self.llamadas_remitente: list[tuple[str | None, str]] = []
         self.cerrado_veces = 0
 
     def __call__(self, **kwargs: object) -> "FakeCuentaVariasPersonas":
@@ -152,6 +155,9 @@ class FakeCuentaVariasPersonas:
     def consultar_remitente_reenvio(self, *, remitente: str, sub: str | None = None) -> str:
         from duna_buzon.cuenta import ESTADO_REMITENTE_CONFIRMADO
 
+        self.llamadas_remitente.append((sub, remitente))
+        if self._estados_remitente is not None:
+            return self._estados_remitente.get(sub, ESTADO_REMITENTE_CONFIRMADO)
         return ESTADO_REMITENTE_CONFIRMADO
 
     def cerrar(self) -> None:
@@ -256,6 +262,72 @@ def test_dos_personas_cada_email_bajo_su_propia_asercion(
     # Both sources are now on disk, each carrying its OWN person.
     assert cargar_fuente(str(tmp_path), "cuenta-fuente-a").cuenta_sub == SUB_A
     assert cargar_fuente(str(tmp_path), "cuenta-fuente-b").cuenta_sub == SUB_B
+
+    salida = capsys.readouterr()
+    assert "personas: listados=2 fallo_pull=0 fuentes_corridas=2 sin_reglas=0" in salida.out
+
+
+# ---------------------------------------------------------------------------
+# The "who may post" gate (BUZON-REENVIO-REMITENTE-1), proven end to end
+# across TWO people, not just threaded through in isolation
+# (`test_reenvio.py::test_sub_cuenta_se_pasa_a_la_confirmacion_de_gmail_y_al_
+# gate_de_remitente` already proves the `sub` argument is passed; this is
+# the named open follow-up that argument actually MATTERS -- BUZON-VARIAS-
+# PERSONAS-1's own ranked list, item 3).
+# ---------------------------------------------------------------------------
+
+
+def test_remitente_confirmado_para_a_pero_no_para_b_solo_a_postea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The SAME forwarding address, confirmed for person A, must never let
+    person B's own `reenvio` source post mail Cuenta Duna has not confirmed
+    for HER -- the gate is checked per-sub, never a single shared answer
+    the first person to confirm it would silently open for everyone else."""
+    config = _config(tmp_path)
+    r2 = FakeR2(
+        {
+            "pendientes/token-a/1.eml": _correo_reenvio(),
+            "pendientes/token-b/1.eml": _correo_reenvio(),
+        }
+    )
+    monkeypatch.setattr(cli, "R2Client", lambda **kw: r2)
+
+    cuenta_fake = FakeCuentaVariasPersonas(
+        personas=[SUB_A, SUB_B],
+        fuentes_por_sub={
+            SUB_A: [_fuente_reenvio_cuenta("fuente-a", "token-a")],
+            SUB_B: [_fuente_reenvio_cuenta("fuente-b", "token-b")],
+        },
+        estados_remitente={SUB_A: "confirmado", SUB_B: "por_confirmar"},
+    )
+    monkeypatch.setattr(cli, "CuentaClient", cuenta_fake)
+
+    capturadas: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        capturadas.append(request)
+        return httpx.Response(201, json={"id": "e1", "duplicada": False, "adjuntos_omitidos": 0})
+
+    monkeypatch.setattr(cli, "FinanzasClient", _finanzas_factory(handler))
+
+    assert cli.comando_sincronizar(config) == 0
+
+    # Only A's message ever reached Finanzas, under A's own assertion.
+    assert len(capturadas) == 1
+    assert capturadas[0].headers.get("x-duna-asercion") == f"jwt-{SUB_A}"
+
+    # The gate was asked once per person, each under HER OWN sub, never a
+    # shared or omitted one.
+    assert sorted(cuenta_fake.llamadas_remitente) == sorted(
+        [(SUB_A, "quien-reenvia@gmail.com"), (SUB_B, "quien-reenvia@gmail.com")]
+    )
+
+    # A's object moved on; B's own is left exactly where it was -- held
+    # pending, never discarded, never posted.
+    assert "pendientes/token-a/1.eml" not in r2.objetos
+    assert "procesados/token-a/1.eml" in r2.objetos
+    assert "pendientes/token-b/1.eml" in r2.objetos
 
     salida = capsys.readouterr()
     assert "personas: listados=2 fallo_pull=0 fuentes_corridas=2 sin_reglas=0" in salida.out
