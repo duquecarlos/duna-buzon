@@ -18292,3 +18292,138 @@ moving ... put work in every queue." Closes `BUZON-VARIAS-PERSONAS-1`'s own rank
    (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
    `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
    touched by this slice.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B -- the mid-pass checkpoint persists `ids_ventana` too, not only the cursor date (2026-12-09)
+
+### Why
+
+Carlos, through the desk, 28 Nov 2026: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own spec preferred, in order:
+`BUZON-VARIAS-PERSONAS-1-F2` (confirm Buzón's `GET /servicio/fuentes`/`POST /servicio/aserciones` JSON
+shapes against `C:/Duna/duna-cuenta-api`'s own merged code, read-only there), then
+`BUZON-RELEE-ULTIMO-1-F1` (persist `ids_ventana` at a mid-pass checkpoint).
+
+`-F2` was checked first and confirmed NOT buildable from this session: both a `Bash` listing
+(`ls C:/Duna/duna-cuenta-api` -> `"ls in 'D:\Duna\duna-cuenta-api' was blocked. For security, Claude Code
+may only list files in the allowed working directories for this session: 'D:\Duna\duna-buzon'."`) and a
+direct `Read` of a file inside it (`C:\Duna\duna-cuenta-api\README.md` -> "you haven't granted it yet")
+were refused -- the identical cross-repo filesystem boundary `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-A`
+already measured live for `../finanzas` and `../cuenta` the day before. Falling to the spec's own second
+preference, `BUZON-RELEE-ULTIMO-1-F1`: real, buildable, entirely inside this repository's own code, no
+live provider account, no cross-repo wire change, no schema change, no new outward channel.
+
+### Measured, before any change
+
+`cli.py`'s own `_punto_de_control` (wired as `sincronizar.ejecutar_pasada`'s `punto_de_control` kwarg)
+took two arguments, `cursor` and `cursor_proveedor`, and called `modulo_cursor.guardar_cursor(directorio,
+cursor)` with no third argument -- `guardar_cursor` already accepts an optional `ids_ventana` parameter
+(`BUZON-RELEE-ULTIMO-1`) and already prunes it safely against whatever `momento` it is given, but nothing
+at the live-checkpoint call site ever passed one. Only the POST-loop write in `_ejecutar_una_fuente`
+(`modulo_cursor.guardar_cursor(directorio, resultado.cursor_final, resultado.ids_ventana_final)`, run once
+this whole pass ends or stops on a handled condition) ever persisted `ids_ventana` at all. Confirmed by
+reading `sincronizar.py`'s own `_avanzar` (the function `punto_de_control` is called from): it already
+updates `ids_ventana_final[mensaje.id] = mensaje.recibido_en` on every message, immediately before calling
+`punto_de_control(cursor_seguro, cursor_proveedor_final)` -- the exact live value this slice's fix threads
+through was already sitting right there, unused by the checkpoint call.
+
+### The fix
+
+`sincronizar.ejecutar_pasada`'s own `punto_de_control` parameter widens from
+`Callable[[datetime.datetime, str | None], None] | None` to `Callable[[datetime.datetime, str | None,
+Mapping[str, datetime.datetime]], None] | None`; its one call site now passes `ids_ventana_final` as a
+third argument, unchanged in every other respect (the identical `cursor_seguro` safety cap from
+`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`/`BUZON-GMAIL-MENSAJE-AISLADO-1` still governs the cursor value
+alone; `ids_ventana_final` is a pure bookkeeping dict, never order-dependent, so it needs no cap of its
+own -- it already only ever grows with `_avanzar`, one message at a time). `cli.py`'s `_punto_de_control`
+gains the matching third parameter and passes it straight into `modulo_cursor.guardar_cursor`, which was
+already written to accept and prune it (`BUZON-RELEE-ULTIMO-1`); no change to `cursor.py` at all. Both
+modules' own docstrings gained a paragraph stating the change and why it is safe.
+
+### RED FIRST
+
+`tests/test_sincronizar.py::test_punto_de_control_recibe_el_ids_ventana_que_crece_con_cada_mensaje`: a
+real two-message `ejecutar_pasada` pass with a `punto_de_control` lambda now taking three parameters,
+asserting the growing `ids_ventana` snapshot at each checkpoint (`{"m1": ...}` then `{"m1": ..., "m2":
+...}`) and that the last one equals `resultado.ids_ventana_final`. Run against the unmodified
+`punto_de_control` call site (`punto_de_control(cursor_seguro, cursor_proveedor_final)`, two arguments):
+`TypeError: <lambda>() missing 1 required positional argument: 'ids_ventana'` -- confirmed red before the
+call site changed in the same commit. `tests/test_cli.py::
+test_sincronizar_punto_de_control_persiste_ids_ventana_a_mitad_de_pasada`: a fake `ejecutar_pasada` that
+calls `kwargs["punto_de_control"](momento_checkpoint, None, {"m1": momento_checkpoint})` then raises,
+standing in for an unanticipated mid-pass crash (the same shape as the pre-existing
+`test_sincronizar_punto_de_control_sobrevive_a_un_fallo_inesperado_a_mitad_de_pasada`), asserting
+`modulo_cursor.cargar_ids_ventana(str(directorio)) == {"m1": momento_checkpoint}` after the crash. Run
+against the unmodified `_punto_de_control` (two parameters, `guardar_cursor` called with no third
+argument): `TypeError: _punto_de_control() takes 2 positional arguments but 3 were given` -- confirmed red
+before `cli.py` changed in the same commit. The seven pre-existing `punto_de_control=lambda cursor,
+cursor_proveedor: ...` fakes elsewhere in `test_sincronizar.py` all needed their own lambda widened to
+three parameters to keep passing once the real call site supplies three arguments -- a mechanical update,
+no behaviour asserted by any of them changed.
+
+### Gate, measured
+
+Targeted (`related --base main`, this slice's own four changed files): 15 test files selected,
+`758 passed, 1 skipped in 96.27s`.
+
+Full, run once on the branch tip before merging (command: `uv run python scripts/gate.py full
+--if-not-green-on-this-tree`):
+
+    1649 passed, 24 skipped in 151.40s (0:02:31)
+    recorded green: tree=316ebe0bdcff9f26ebaa556c2ecea617ca09729d
+    counts={'tests': 1673, 'failures': 0, 'errors': 0, 'skipped': 24}
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-A`: `1647 passed, 24 skipped`
+= 1671 total): 1673 - 1671 = 2 new collected, 1649 - 1647 = 2 new passed, 24 - 24 = 0 new skipped -- 0 new
+failures, nothing pre-existing broke; the two new tests are exactly this slice's own (one in
+`test_sincronizar.py`, one in `test_cli.py`). Never re-run for the merge itself (tree identity below
+proves the merge tree equals the branch tree).
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-09-b`, slice commit `2306c91`
+(`git rev-parse HEAD`: `2306c91691673795030f39cbf35cb1583da52c77`), tree
+`316ebe0bdcff9f26ebaa556c2ecea617ca09729d`, created from `main` at
+`f75c324bcdab0f3f7e2a896a0c3bdf7c9b7c4ba6` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-A`'s own ledger-entry
+commit; the working tree was clean and `main` was already at that commit at the start of this slice).
+Merge commit `e62ea63` (`e62ea639077e0007f9ae855276d45d804a64f809`) into `main`: merge tree
+`316ebe0bdcff9f26ebaa556c2ecea617ca09729d` -- the EXACT same tree sha as the branch tip (`git diff
+feat/buzon-siguiente-seguimiento-2026-12-09-b HEAD` empty), proving the merge introduced no further
+change; the gate above was run once, on the branch tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- `cursor.json`'s `ids_ventana` key already existed
+(`BUZON-RELEE-ULTIMO-1`); this slice changes only WHEN it is written during a pass, never its shape, and
+`guardar_cursor`'s own pruning (already written to handle any `momento`) is unchanged. No cross-repo
+contract change -- no request to Graph, Gmail, Zoho, Finanzas, or Cuenta Duna changed in any way; the
+widened `punto_de_control` callback is local to this process. No customer-facing bytes -- this repository
+has no product, no UI, and no customer or operator other than Carlos acting as this system's own
+administrator; no print path changed. All three conditions clear on their own -- this slice merges on
+green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`; Carlos, through the desk, 28 Nov 2026: "please keep everything
+moving ... put work in every queue." Closes `BUZON-RELEE-ULTIMO-1`'s own follow-up #1.
+
+### Open follow-ups, ranked
+
+1. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #1 (Finanzas must accept `X-Duna-Asercion` before the switch
+   is useful at all) and #2 (the Cuenta Duna JSON shapes are unverified against `../cuenta/duna-cuenta-
+   api`'s own merged code) -- both unchanged, cross-repo; this worker's own filesystem access does not
+   reach it either, confirmed live this slice by both a `Bash` listing and a `Read` of one file inside it,
+   both refused.
+2. `BUZON-RELEE-ULTIMO-1`'s own follow-up #2 (Finanzas' own `id_externo` dedupe reliability is unverified
+   from this repository) -- unchanged, cross-repo, outside this worker's own filesystem access.
+3. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #4 (the per-person Cuenta heartbeat sends one POST per other
+   person per pass, no batching) -- unchanged, a scale question with no evidence yet it matters.
+4. `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2 (`scripts/gate.py` itself is not a graph node in
+   its own `related` selection) -- unchanged, dev-tooling hygiene.
+5. Every cross-repo or live-account-blocked follow-up `README.md`'s own last consolidated census
+   (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT`) and every `DECISIONS.md` entry since name
+   (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
+   `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
+   touched by this slice.
