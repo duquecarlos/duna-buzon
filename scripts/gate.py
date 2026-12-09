@@ -16,9 +16,10 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = REPO_ROOT / "src"
 TESTS_DIR = REPO_ROOT / "tests"
 SRC_PKG_PREFIX = "src/duna_buzon/"
 GATE_OUT_DIR = REPO_ROOT / ".gate-out"
@@ -53,28 +54,199 @@ def glob_match_tests(basename: str, test_paths: list[str]) -> list[str]:
     return [t for t in test_paths if fnmatch.fnmatch(Path(t).name, pattern)]
 
 
-def extract_imported_duna_modules(source: str) -> set[str]:
-    """Static import scan: every duna_buzon submodule a test file's imports reach."""
-    modules: set[str] = set()
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return modules
+def _is_test_file(path: str) -> bool:
+    """"tests/test_*.py" -- what pytest collects, never conftest.py or __init__.py."""
+    if not path.startswith("tests/") or not path.endswith(".py"):
+        return False
+    return Path(path).name.startswith("test_")
+
+
+# --- the import graph -------------------------------------------------------
+#
+# Resolved transitively, statically (ast, never importing the code), over the
+# repository's own packages (src/ and tests/). A node is a repo-relative,
+# forward-slashed path to one of this repository's own .py files. An edge
+# A -> B means "A's source contains an import statement that reaches B" --
+# stdlib and third-party imports are leaves and never become nodes. pytest's
+# own implicit conftest loading (every test under a conftest's directory gets
+# it, with no import statement anywhere) is added as a second, structural
+# source of edges, not an import at all.
+
+
+@dataclass(frozen=True)
+class ImportGraph:
+    nodes: frozenset[str]
+    edges: dict[str, frozenset[str]]  # node -> what it imports, directly
+    reverse: dict[str, frozenset[str]]  # node -> what imports it, directly
+
+
+def _dotted_name_for_path(rel_path: str) -> str | None:
+    """"src/duna_buzon/auth.py" -> "duna_buzon.auth"; "tests/test_auth.py" ->
+    "tests.test_auth"; an "__init__.py" names its own package. None for a
+    path outside src/ or tests/, or a non-.py file."""
+    if not rel_path.endswith(".py"):
+        return None
+    parts = rel_path.split("/")
+    if parts[0] == "src":
+        pkg_parts = list(parts[1:])
+    elif parts[0] == "tests":
+        pkg_parts = list(parts)
+    else:
+        return None
+    if not pkg_parts:
+        return None
+    pkg_parts[-1] = pkg_parts[-1][: -len(".py")]
+    if pkg_parts[-1] == "__init__":
+        pkg_parts = pkg_parts[:-1]
+        if not pkg_parts:
+            return None
+    return ".".join(pkg_parts)
+
+
+def _package_parts(rel_path: str, dotted: str) -> list[str]:
+    """The dotted package a file's own relative imports resolve against --
+    itself, for an __init__.py; its parent package, for anything else."""
+    is_init = Path(rel_path).name == "__init__.py"
+    if is_init:
+        package_dotted = dotted
+    elif "." in dotted:
+        package_dotted = dotted.rsplit(".", 1)[0]
+    else:
+        package_dotted = dotted
+    return package_dotted.split(".")
+
+
+def _match_dotted_prefix(dotted_name: str, path_by_dotted: dict[str, str]) -> set[str]:
+    """"duna_buzon.auth" -> that node if known; else try shorter prefixes
+    ("duna_buzon"); a name outside our own packages (os, httpx, ...) matches
+    nothing and is correctly treated as a leaf."""
+    parts = dotted_name.split(".")
+    for i in range(len(parts), 0, -1):
+        candidate = ".".join(parts[:i])
+        if candidate in path_by_dotted:
+            return {path_by_dotted[candidate]}
+    return set()
+
+
+def _resolve_import_targets(
+    tree: ast.AST, package_parts: list[str], path_by_dotted: dict[str, str]
+) -> set[str]:
+    targets: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                name = alias.name
-                if name.startswith("duna_buzon."):
-                    modules.add(name.split(".")[1])
+                targets |= _match_dotted_prefix(alias.name, path_by_dotted)
         elif isinstance(node, ast.ImportFrom):
-            if node.module is None:
+            level = node.level
+            if level > 0:
+                trim = level - 1
+                keep = max(0, len(package_parts) - trim)
+                base_parts = list(package_parts[:keep])
+            else:
+                base_parts = []
+            if node.module:
+                base_parts = base_parts + node.module.split(".")
+            base_dotted = ".".join(base_parts)
+            for alias in node.names:
+                name = alias.name
+                if name == "*":
+                    if base_dotted in path_by_dotted:
+                        targets.add(path_by_dotted[base_dotted])
+                    continue
+                specific = f"{base_dotted}.{name}" if base_dotted else name
+                if specific in path_by_dotted:
+                    targets.add(path_by_dotted[specific])
+                elif base_dotted in path_by_dotted:
+                    targets.add(path_by_dotted[base_dotted])
+    return targets
+
+
+def _is_ancestor_dir(a: PurePosixPath, b: PurePosixPath) -> bool:
+    return len(a.parts) < len(b.parts) and b.parts[: len(a.parts)] == a.parts
+
+
+def _discover_py_files(repo_root: Path) -> dict[str, Path]:
+    """Every .py file under src/ and tests/ (repo-relative, forward-slashed
+    path -> absolute Path), excluding __pycache__."""
+    found: dict[str, Path] = {}
+    for base in (repo_root / "src", repo_root / "tests"):
+        if not base.exists():
+            continue
+        for p in sorted(base.rglob("*.py")):
+            if "__pycache__" in p.parts:
                 continue
-            if node.module == "duna_buzon":
-                for alias in node.names:
-                    modules.add(alias.name)
-            elif node.module.startswith("duna_buzon."):
-                modules.add(node.module.split(".")[1])
-    return modules
+            rel = p.relative_to(repo_root).as_posix()
+            found[rel] = p
+    return found
+
+
+def build_import_graph(repo_root: Path) -> ImportGraph:
+    """Build the whole graph once: every node, every direct import edge
+    (resolved transitively via repeated BFS at query time, not here), plus
+    the structural conftest edges pytest's own fixture loading implies."""
+    files = _discover_py_files(repo_root)
+
+    dotted_by_path: dict[str, str] = {}
+    path_by_dotted: dict[str, str] = {}
+    for rel in files:
+        dotted = _dotted_name_for_path(rel)
+        if dotted is None:
+            continue
+        dotted_by_path[rel] = dotted
+        path_by_dotted[dotted] = rel
+
+    edges: dict[str, set[str]] = {rel: set() for rel in files}
+
+    for rel, abspath in files.items():
+        dotted = dotted_by_path.get(rel)
+        if dotted is None:
+            continue
+        try:
+            source = abspath.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+        except (OSError, SyntaxError):
+            continue
+        package_parts = _package_parts(rel, dotted)
+        for target in _resolve_import_targets(tree, package_parts, path_by_dotted):
+            if target != rel:
+                edges[rel].add(target)
+
+    # Structural: every test file depends on every conftest.py at or above
+    # its own directory, with no import statement anywhere -- pytest applies
+    # every ancestor conftest to every test under it.
+    conftests = [rel for rel in files if Path(rel).name == "conftest.py"]
+    test_files = [rel for rel in files if _is_test_file(rel)]
+    for test_rel in test_files:
+        test_dir = PurePosixPath(test_rel).parent
+        for conftest_rel in conftests:
+            conftest_dir = PurePosixPath(conftest_rel).parent
+            if conftest_dir == test_dir or _is_ancestor_dir(conftest_dir, test_dir):
+                edges[test_rel].add(conftest_rel)
+
+    frozen_edges = {k: frozenset(v) for k, v in edges.items()}
+    reverse: dict[str, set[str]] = {rel: set() for rel in files}
+    for src, targets in frozen_edges.items():
+        for t in targets:
+            reverse[t].add(src)
+    frozen_reverse = {k: frozenset(v) for k, v in reverse.items()}
+
+    return ImportGraph(nodes=frozenset(files), edges=frozen_edges, reverse=frozen_reverse)
+
+
+def dependents_of(graph: ImportGraph, node: str) -> set[str]:
+    """Every node that transitively depends on `node` -- reverse-reachable,
+    cycle-safe (a `seen` set means a cycle is visited once and then stops)."""
+    if node not in graph.nodes:
+        return set()
+    seen: set[str] = set()
+    stack = list(graph.reverse.get(node, ()))
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        stack.extend(graph.reverse.get(current, ()))
+    return seen
 
 
 @dataclass
@@ -83,30 +255,31 @@ class Selection:
     unrelated: list[str] = field(default_factory=list)
 
 
-def select_related_tests(changed_files: list[str], test_sources: dict[str, str]) -> Selection:
+def select_related_tests(changed_files: list[str], graph: ImportGraph) -> Selection:
     """changed_files: repo-relative paths changed since base, plus uncommitted.
-    test_sources: every "tests/test_*.py" path mapped to its current source text.
+    graph: this repository's own import graph (src/ and tests/), built once.
     """
     selected: set[str] = set()
     unrelated: list[str] = []
-    test_paths = list(test_sources.keys())
-    imports_map = {t: extract_imported_duna_modules(src) for t, src in test_sources.items()}
+    test_paths = sorted(p for p in graph.nodes if _is_test_file(p))
 
     for changed in changed_files:
-        if changed.startswith("tests/") and changed.endswith(".py"):
-            if changed in test_sources:
-                selected.add(changed)
+        if changed not in graph.nodes:
             continue
-        module = module_name_for_src_path(changed)
-        if module is None:
+        is_test = _is_test_file(changed)
+        module = None if is_test else module_name_for_src_path(changed)
+        if not is_test and module is None:
             continue
-        matched = set(glob_match_tests(module, test_paths))
-        for test_path, modules in imports_map.items():
-            if module in modules:
-                matched.add(test_path)
+
+        matched = {d for d in dependents_of(graph, changed) if _is_test_file(d)}
+        if is_test:
+            matched.add(changed)
+        if module is not None:
+            matched |= set(glob_match_tests(module, test_paths))
+
         if matched:
             selected |= matched
-        else:
+        elif not is_test:
             unrelated.append(changed)
 
     return Selection(selected=selected, unrelated=unrelated)
@@ -187,14 +360,6 @@ def changed_paths_between_trees(tree_a: str, tree_b: str) -> list[str]:
     return [p for p in output.split("\0") if p]
 
 
-def all_test_sources() -> dict[str, str]:
-    sources: dict[str, str] = {}
-    for p in sorted(TESTS_DIR.glob("test_*.py")):
-        rel = f"tests/{p.name}"
-        sources[rel] = p.read_text(encoding="utf-8")
-    return sources
-
-
 def load_green_record() -> dict | None:
     if not GREEN_RECORD_PATH.exists():
         return None
@@ -238,8 +403,8 @@ def cmd_related(args: argparse.Namespace) -> int:
     for c in changed:
         print(f"  {c}")
 
-    test_sources = all_test_sources()
-    selection = select_related_tests(changed, test_sources)
+    graph = build_import_graph(REPO_ROOT)
+    selection = select_related_tests(changed, graph)
 
     for u in selection.unrelated:
         print(f"NO RELATED TEST FOUND: {u}")

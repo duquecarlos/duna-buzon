@@ -30,8 +30,14 @@ This prints every file changed since `--base` (committed since it diverged, plus
 the test files it selected, and names by path any changed `src/duna_buzon/` module that selection found
 no related test for. Selection is: the module's own `test_<module>*.py` files, any test file whose
 imports statically reach that module, and any test file itself changed (the slice's own repro and new
-tests). A run that selects nothing for a changed module is not a pass -- it says so and exits non-zero
-instead of silently running everything.
+tests). "Reach" is transitive, resolved once per run over an import graph built statically (`ast`, never
+importing the code) across this repository's own `src/` and `tests/` packages -- a test that reaches
+the changed module only through a local test helper, a conftest fixture (every test under a conftest's
+own directory counts, since pytest applies every ancestor conftest implicitly), or a chain of `src/`
+modules that import each other is still selected, not just a test's own direct imports
+(`GATE-RELATED-TRANSITIVO-BUZON-1`, closing the one-hop gap `GATE-CHANGED-ONLY-BUZON-1` left open). A run
+that selects nothing for a changed module is not a pass -- it says so and exits non-zero instead of
+silently running everything.
 
 Once, on the final tree, before merge, run the full gate:
 
