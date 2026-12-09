@@ -18164,3 +18164,131 @@ Closes `GATE-CHANGED-ONLY-BUZON-1-F1`.
    as this slice did.
 3. Every open follow-up `DECISIONS.md` already carried before this slice stays exactly as it was -- none
    of them touched by this one.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-A -- the multi-person "who may post" gate, proven per-sub, not shared (2026-12-09)
+
+### Why
+
+Carlos, through the desk, 28 Nov 2026: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own census read every open follow-up this file and
+`README.md` name, re-verified against the code rather than against the sentence, and picked the most
+valuable buildable one under this round's own constraints: no new outward channel, no live-data
+mutation, no cross-repo wire change, and (new this round) no schema or migration change at all.
+
+With that narrower bar, almost everything the mail-loss/silent-stop tier still names needs either a live
+provider account (`gmail.py`'s own listing order, `zoho.py`'s missing `es_html`,
+`BUZON-ZOHO-MENSAJE-AUSENTE-1`, the Zoho folder-enumeration fuller ask) or is explicitly cross-repo
+(`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, Finanzas' own `id_externo` dedupe reliability,
+`BUZON-VARIAS-PERSONAS-1`'s own follow-ups 1-2) or a ruling outside this repository's own `touches:` (the
+untrusted-`Date`-header gap) -- this worker's own filesystem access does not reach `../finanzas` or
+`../cuenta` either, confirmed live: `ls D:/Duna` is refused outside `duna-buzon` itself. The live
+mid-pass-checkpoint item (`BUZON-RELEE-ULTIMO-1`'s own follow-up 1) was explicitly deprioritised by the
+slice that named it, for lack of any measured real-world instance.
+
+One item was real, buildable, and inside this repository's own code: `BUZON-VARIAS-PERSONAS-1`'s own
+ranked follow-up #3 -- "no test here exercises an ACTUAL mismatch between Cuenta's confirmed `estado`
+and a cross-person sub" for the "who may post" gate (`BUZON-REENVIO-REMITENTE-1`) that decides whether a
+forwarded message may ever reach Finanzas. `tests/test_varias_personas.py`'s own
+`FakeCuentaVariasPersonas.consultar_remitente_reenvio` (the ONLY fake this file's end-to-end,
+`cli.comando_sincronizar`-level tests use for the multi-person path) returned
+`ESTADO_REMITENTE_CONFIRMADO` unconditionally, ignoring both `sub` and `remitente` -- confirmed by
+reading it directly before any change. A regression that dropped the `sub` argument on this call's own
+path (a copy-paste onto the single-person client, a default that silently wins) -- letting ONE person's
+own confirmed forwarding mailbox open the gate for every OTHER person too, a real cross-tenant mail-
+posting defect -- would not have been caught by anything in this suite: `test_reenvio.py`'s own
+`test_sub_cuenta_se_pasa_a_la_confirmacion_de_gmail_y_al_gate_de_remitente` only proves the argument is
+PASSED, never that a DIFFERENT answer per sub is actually HONOURED end to end through a real
+`BUZON_VARIAS_PERSONAS` pass. Chosen over hygiene (e.g. `scripts/gate.py` not being its own graph node,
+`GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2) as the one with real, if currently unexploited,
+value to Carlos: the switch is off by default today, but this is exactly the boundary that must hold the
+moment it is ever turned on for more than one person.
+
+### The test
+
+`tests/test_varias_personas.py`: `FakeCuentaVariasPersonas` gains an optional `estados_remitente: dict[str
+| None, str] | None` (keyed by `sub`, defaulting to `None` -- every existing test's own call keeps
+today's always-`"confirmado"` behaviour, byte for byte) and `llamadas_remitente: list[tuple[str | None,
+str]]`, recording every `(sub, remitente)` pair the gate was actually asked with.
+
+New test, `test_remitente_confirmado_para_a_pero_no_para_b_solo_a_postea`: two people (`SUB_A`, `SUB_B`),
+each with one `reenvio` source forwarding the SAME message shape (same bank sender, same forwarding
+mailbox header) through the SAME `BUZON_VARIAS_PERSONAS` pass, `estados_remitente={SUB_A: "confirmado",
+SUB_B: "por_confirmar"}`. Asserts: exactly one request reaches the fake Finanzas handler, under `SUB_A`'s
+own assertion (`x-duna-asercion: jwt-sub-persona-a`); the gate was asked once per person, each under HER
+OWN sub (`llamadas_remitente == [(SUB_A, "quien-reenvia@gmail.com"), (SUB_B,
+"quien-reenvia@gmail.com")]`); A's own R2 object moved to `procesados/`, B's own stayed exactly where it
+was under `pendientes/` -- held, never discarded, never posted. Run alone before the fix (`estados_
+remitente=None` was the only option `FakeCuentaVariasPersonas` had): would have passed trivially against
+either a correct or a broken `sub` threading, since every answer was the same regardless -- the exact gap
+this slice closes, not a RED-then-GREEN repro of a code defect (none was found; the code already threads
+`sub` correctly end to end, confirmed by this same test passing on the FIRST try once the assertion's own
+expected `remitente` value -- the forwarding mailbox header, not the bank sender -- was corrected to match
+`extraer_remitente_reenvio`'s own documented behaviour).
+
+### Gate, measured
+
+Targeted (`related --base main`, this slice's own one changed file): `tests/test_varias_personas.py`
+selected, `14 passed`.
+
+Collected on the merge tree (`main`, post-merge):
+
+    .venv/Scripts/python.exe -m pytest -q --collect-only
+    1671 tests collected in 7.90s
+
+Full, run once on the branch tip before merging (command: `uv run python scripts/gate.py full
+--if-not-green-on-this-tree`):
+
+    1647 passed, 24 skipped in 294.06s (0:04:54)
+
+1647 + 24 = 1671, matching the collected count exactly. Reconciled against the prior floor
+(`GATE-RELATED-TRANSITIVO-BUZON-1`: `1646 passed, 24 skipped` = 1670 total): 1671 - 1670 = 1 new collected,
+1647 - 1646 = 1 new passed, 24 - 24 = 0 new skipped -- 0 new failures, nothing pre-existing broke; the one
+new test is this slice's own. Never re-run for the merge itself (tree identity below proves the merge
+tree equals the branch tree).
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-09-a`, slice commit `ce6662a`
+(`git log --format=%H -1`: `ce6662ac69798a464b8595397c593ce9a2a226ac`), tree
+`6ca7fbb683860d597d0bbae63ee7ab5a5e7ac7fe`, created from `main` at
+`6cf46d496168672ac6661c70cc7c7ee851d1c406` (`GATE-RELATED-TRANSITIVO-BUZON-1`'s own merge commit; the
+working tree was clean and `main` was already at that commit at the start of this slice). Merge commit
+`dbf664ff9f094818cdc4a8bd5fa392f1f4c5e0f9`, tree `6ca7fbb683860d597d0bbae63ee7ab5a5e7ac7fe` -- the EXACT
+same tree sha as the branch tip (`git diff feat/buzon-siguiente-seguimiento-2026-12-09-a HEAD` is empty),
+proving the merge introduced no further change; the gate above was run once, on the branch tip, and
+never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- this slice touches exactly one file, `tests/test_varias_personas.py`;
+nothing on disk changes shape. No cross-repo contract change -- no request to Graph, Gmail, Zoho,
+Finanzas, or Cuenta Duna changed in any way; the one new fake method parameter is local to this test
+file. No customer-facing bytes -- this repository has no product, no UI, and no customer or operator
+other than Carlos acting as this system's own administrator; this slice adds a test, no runtime code in
+`src/duna_buzon/` changed at all. All three conditions clear on their own -- this slice merges on green
+without waiting for further approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`; Carlos, through the desk, 28 Nov 2026: "please keep everything
+moving ... put work in every queue." Closes `BUZON-VARIAS-PERSONAS-1`'s own ranked follow-up #3.
+
+### Open follow-ups, ranked
+
+1. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #1 (Finanzas must accept `X-Duna-Asercion` before the switch
+   is useful at all) and #2 (the Cuenta Duna JSON shapes are unverified against `../cuenta/duna-cuenta-
+   api`'s own merged code -- this worker's own filesystem access does not reach it, confirmed live this
+   slice: `ls D:/Duna` outside `duna-buzon` is refused) -- both unchanged, cross-repo.
+2. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #4 (the per-person Cuenta heartbeat sends one POST per other
+   person per pass, no batching) -- unchanged, a scale question with no evidence yet it matters.
+3. `BUZON-RELEE-ULTIMO-1`'s own follow-up #1 (the live mid-pass checkpoint does not persist
+   `ids_ventana` incrementally) and #2 (Finanzas' own `id_externo` dedupe reliability is unverified from
+   this repository) -- both unchanged, the second cross-repo and outside this worker's own filesystem
+   access.
+4. `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2 (`scripts/gate.py` itself is not a graph node in
+   its own `related` selection) -- unchanged, dev-tooling hygiene.
+5. Every cross-repo or live-account-blocked follow-up `README.md`'s own last consolidated census
+   (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT`) and every `DECISIONS.md` entry since name
+   (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
+   `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
+   touched by this slice.
