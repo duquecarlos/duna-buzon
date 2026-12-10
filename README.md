@@ -2466,38 +2466,67 @@ bytes were always fetched and forwarded, but the real name was silently replaced
 reused for both the Content-Disposition `FILENAME` and the Content-Type `NAME` fallback. No schema
 change, no cross-repo change, no live account needed.
 
+### This census itself was stale: the Zoho RFC 2231 item above was already disproven, never corrected here (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-E, 2026-12-09)
+
+Item 6 immediately above (`-C`'s own closing census, "New, named here: `zoho.py`'s own `obtener_mensaje_
+completo` has the identical RFC 2231 filename gap...") was disproven the very next slice,
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-D`: `zoho.py`/`gmail.py`/`graph.py` all read an already-decoded
+JSON field for an attachment's name (`attachmentName`/`filename`/`name`), never a raw MIME header, so
+there is no RFC 2231 parameter anywhere in them to decode in the first place -- a regression test
+(`tests/test_zoho.py::test_attachment_name_pasa_intacto_nunca_tratado_como_parametro_rfc2231`) now locks
+that invariant in. `-D`'s own `DECISIONS.md` entry corrected its ranked list accordingly, but this file's
+copy of that list (added by `-C`'s own ledger commit, `2f6a858`) was never touched by `-D` and was left
+naming a non-bug as "new, buildable" -- exactly the risk `-D` built that regression test to guard
+against, just one level up: a future worker reading ONLY this file, not `DECISIONS.md`'s full history,
+would have been sent after the same non-existent gap. Fixed here by rewriting the list below from
+`DECISIONS.md`'s own current, most-recent census (`-D`'s own tail) rather than patching this file's
+stale copy in place -- the same four cross-repo items `-D` carries (`BUZON-VARIAS-PERSONAS-1`'s #1/#2/#4,
+`BUZON-RELEE-ULTIMO-1`'s #2, `GATE-RELATED-TRANSITIVO-BUZON-1`'s #2) were never in this file's own list
+at all before now. No code changed; this is a documentation-accuracy fix only, verified against the
+source files it names (`zoho.py`, `gmail.py`, `graph.py`, `cursor.py`, `scripts/gate.py`) and against
+`DECISIONS.md`'s own tail, not transcribed from any single sentence.
+
 #### Open follow-ups, ranked
 
-1. The Gmail-and-Zoho `carpetas` gap's own FULLER ask -- enumerate every Zoho folder (not only the ones a
+1. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #1 (Finanzas must accept `X-Duna-Asercion` before the switch
+   is useful at all) and #2 (the Cuenta Duna JSON shapes are unverified against `../cuenta/duna-cuenta-
+   api`'s own merged code): cross-repo, outside this repository's own filesystem access either way.
+2. `BUZON-RELEE-ULTIMO-1`'s own follow-up #2 (Finanzas' own `id_externo` dedupe reliability is unverified
+   from this repository): cross-repo, outside this repository's own filesystem access.
+3. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #4 (the per-person Cuenta heartbeat sends one POST per other
+   person per pass, no batching): a scale question with no evidence yet it matters.
+4. `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2 (`scripts/gate.py` itself is not a graph node in
+   its own `related` selection): dev-tooling hygiene, and `scripts/` is not in most slices' own `touches:`.
+5. The Gmail-and-Zoho `carpetas` gap's own FULLER ask -- enumerate every Zoho folder (not only the ones a
    pass's own rows happen to mention) and flag one neither read nor excluded that holds mail newer than
    the cursor: needs a folder-listing capability this client has never had and this repository has never
    confirmed exists in any particular shape. Needs either a live Zoho mailbox or a docs-confirmed
    endpoint before it can be built without guessing; the Gmail half of this same gap is unchanged too.
-2. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
-   unchanged): the highest-value remaining item needing a real account this slice has no access to.
-3. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged): whether Zoho's own REST API
-   ever returns genuinely plain, un-normalised content still needs its own documentation-confirmed
-   answer, never guessed.
-4. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+6. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this repository has no access to;
+   the live, mid-pass checkpoint that follow-up already built bounds the cost of a wrong guess either way.
+7. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged, re-confirmed absent by `grep -n
+   es_html src/duna_buzon/zoho.py` returning nothing): whether Zoho's own REST API ever returns
+   genuinely plain, un-normalised content still needs its own documentation-confirmed answer, never guessed.
+8. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
    Zoho source or its own docs.
-5. A `Date` header whose object key carries no trusted timestamp to bound against at all (the one piece
+9. A `Date` header whose object key carries no trusted timestamp to bound against at all (the one piece
    of the far-past-bound follow-up still real after `-AL`'s own fix): rare (needs a forward whose own
    storage key is itself malformed), a ruling outside this repository's own `touches:`, unchanged.
-6. **New, named here**: `zoho.py`'s own `obtener_mensaje_completo` has the identical RFC 2231
-   filename gap `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C` just closed for IMAP -- a small, mechanical
-   reuse of `cliente_imap._parametro_rfc2231` once picked up, never attempted this slice (Zoho was
-   outside its own `touches:` scope in practice).
-7. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
-   `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho / the
-   `duna-deploy-buzon status` systemctl/file-drift line-prefix ambiguity named by `-AM` (cosmetic) (all
-   unchanged): need a live account, a real forward, or are cosmetic.
-   **`BUZON-IMAP-FILENAME-RFC2231-1` removed from this list** -- closed by
-   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C`.
-8. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
-   risk), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) (both unchanged).
-9. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
-   CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
-   `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+10. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
+    `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho / the
+    `duna-deploy-buzon status` systemctl/file-drift line-prefix ambiguity named by `-AM` (cosmetic) (all
+    unchanged): need a live account, a real forward, or are cosmetic.
+11. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
+    risk), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) (both unchanged).
+12. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
+
+**Closed, disproven, not carried forward from this file's own prior copy of this list**: "`zoho.py`'s own
+`obtener_mensaje_completo` has the identical RFC 2231 filename gap `-C` closed for IMAP" -- see the
+dated section immediately above this list. `BUZON-IMAP-FILENAME-RFC2231-1` stays removed, closed by
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C`.
 
 ## Gate
 
