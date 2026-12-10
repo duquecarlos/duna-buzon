@@ -18559,3 +18559,123 @@ moving ... put work in every queue." Closes `BUZON-IMAP-FILENAME-RFC2231-1`.
    (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
    `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
    touched by this slice.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-D -- correcting -C's own closing census: Zoho never parses a raw RFC 2231 attachment header (2026-12-09)
+
+### Why
+
+Carlos, through the desk, 28 Nov 2026: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). Step 1 of this dispatch: list every open follow-up `DECISIONS.md`/
+`README.md` name, and verify each against the CODE, never the sentence. Items 1-4 of
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C`'s own ranked list (immediately above) were re-checked and
+confirmed unchanged: cross-repo (`BUZON-VARIAS-PERSONAS-1`'s follow-ups 1/2, `BUZON-RELEE-ULTIMO-1`'s
+follow-up 2), a scale question with no evidence yet (`BUZON-VARIAS-PERSONAS-1`'s follow-up 4), or
+dev-tooling hygiene outside this slice's own `touches:` (`GATE-RELATED-TRANSITIVO-BUZON-1`'s follow-up 2,
+`scripts/` not listed). Item 6 (the long-exhausted cross-repo/live-account/ruling bundle: `BUZON-ALERTA-
+CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s missing `es_html`, `BUZON-ZOHO-
+MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling) is likewise unchanged -- the same conclusion
+roughly fifteen prior slices in this file have independently reached.
+
+Item 5 was different: `-C`'s own closing census named it **new**, without reading the file it named --
+"Zoho's own `obtener_mensaje_completo` has the identical RFC 2231 filename gap this slice closes for
+IMAP (`cliente_imap.py`) -- `zoho.py` was outside this slice's own `touches:` scope in practice (no
+`zoho.py` test file was read or changed); a small, mechanical reuse of `_parametro_rfc2231` once picked
+up, never attempted here." Reading `zoho.py` directly (`listar_adjuntos_metadata`/
+`obtener_mensaje_completo`, `src/duna_buzon/zoho.py:568-647`) disproves it: both read `attachmentName`
+straight off Zoho's own JSON response body (`fila.get("attachmentName")`), never a raw `Content-
+Disposition`/`Content-Type` MIME parameter the way `cliente_imap.py`'s BODYSTRUCTURE parse does -- there
+is no RFC 2231-shaped header for `_parametro_rfc2231` to be "reused" against here at all. The same check
+against `gmail.py` (`payload.get("filename")`, `src/duna_buzon/gmail.py:338`) and `graph.py`
+(`fila.get("name")`, `src/duna_buzon/graph.py:854`) confirms neither of those is a raw-header parse
+either -- every one of the three remaining providers reads an already-decoded JSON field, and only
+`cliente_imap.py` ever parses a raw MIME parameter for a filename at all. Left uncorrected, this false
+"new, buildable" item would have cost a future dispatch an entire slice attempting a fix for a gap that
+does not exist -- exactly the waste this dispatch's own step 1 ("verify each against the code, not the
+sentence") exists to prevent, so correcting it, backed by a regression test that locks the real
+invariant in, is this slice's own chosen follow-up: a real, if narrow, risk (a future "fix" attempt
+silently corrupting an already-correct Zoho filename by running it through charset/percent-decoding it
+never needed) over hygiene, since every actually-open item above is blocked exactly as before.
+
+### The test
+
+`tests/test_zoho.py::test_attachment_name_pasa_intacto_nunca_tratado_como_parametro_rfc2231`: a Zoho
+`attachmentName` set to `"UTF-8''recibo 100%.pdf"` -- a name that LOOKS RFC 2231-shaped (the `charset'
+lang'` preamble `_parametro_rfc2231`/`_separar_charset_lang` would strip) and carries a literal, un-
+encoded `%` (which `_percent_decode_con_resguardo`'s own `unquote_to_bytes` would silently eat).
+Asserts `listar_adjuntos_metadata`'s own `AdjuntoMetadata.nombre` AND `obtener_mensaje_completo`'s own
+`AdjuntoDescargado.nombre` both carry that string byte for byte, unchanged. Run on the code as it already
+stood (no production code changed by this slice): passed on the first try, because the invariant it
+proves was already true -- this is a regression guard against a FUTURE mistake (someone "fixing" `-C`'s
+own false follow-up by adding RFC 2231 decoding to `zoho.py`), not a repro of a current defect.
+
+### Gate, measured
+
+Targeted (`gate.py related --base main`, this slice's own one changed file): `tests/test_zoho.py`
+selected, `44 passed`.
+
+Full, run once on the branch tip before merging (command: `uv run python scripts/gate.py full
+--if-not-green-on-this-tree`):
+
+    1653 passed, 24 skipped in 342.78s (0:05:42)
+
+Collected on the same tree (`.venv/Scripts/python.exe -m pytest -q --collect-only`): `1677 tests
+collected`. 1653 + 24 = 1677, matching exactly -- 0 new failures, nothing pre-existing broke. Reconciled
+against the gate runner's own prior recorded floor (`.gate-out/last_green.json`, tree `316ebe0...`:
+`tests=1673, skipped=24` = 1697 total, taken on a tree before `-A`/`-B`/`-C`/`-D`'s own tests existed --
+not the same tree, so not directly comparable; the runner recorded a FRESH green entry for this slice's
+own tree, `4f147f9170f7cc0b621c47dce64694ecc0886ed8`, `tests=1677`, matching the collected count). Never
+re-run for the merge itself (tree identity below proves the merge tree equals the branch tip tree).
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-09-d`, slice commit `65df6c1f8fcbe9bd6c70b05d9325045473fb280d`
+(`git rev-parse HEAD`), tree `4f147f9170f7cc0b621c47dce64694ecc0886ed8`, created from `main` at
+`2f6a8586d557b7b424e7ecfefc96fcdb1affa355` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C`'s own ledger
+commit; the working tree was clean and `main` was already at that commit at the start of this slice).
+Merge commit `c3ce34d6e6ede14350cb79072d1b7f7ef805e6ea`, tree `4f147f9170f7cc0b621c47dce64694ecc0886ed8`
+-- the EXACT same tree sha as the branch tip (`git diff feat/buzon-siguiente-seguimiento-2026-12-09-d
+HEAD` empty), proving the merge introduced no further change; the gate above was run once, on the branch
+tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- this slice touches exactly one file, `tests/test_zoho.py`; nothing on
+disk changes shape. No cross-repo contract change -- no request to Graph, Gmail, Zoho, Finanzas, or
+Cuenta Duna changed in any way; the new test runs entirely against this repository's own existing
+`httpx.MockTransport` fakes. No customer-facing bytes -- this repository has no product, no UI, and no
+customer or operator other than Carlos acting as this system's own administrator; this slice adds a test,
+no runtime code in `src/duna_buzon/` changed at all. All three conditions clear on their own -- this
+slice merges on green without waiting for further approval, inside the standing deploy go
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`; Carlos, through the desk, 28 Nov 2026: "please keep everything
+moving ... put work in every queue." Corrects the one new item `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-
+C`'s own closing census named, and closes it as disproven rather than carrying it forward as open.
+
+### Open follow-ups, ranked
+
+1. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #1 (Finanzas must accept `X-Duna-Asercion` before the switch
+   is useful at all) and #2 (the Cuenta Duna JSON shapes are unverified against `../cuenta/duna-cuenta-
+   api`'s own merged code) -- both unchanged, cross-repo; this worker's own filesystem access does not
+   reach it either, not re-checked live this slice (no new attempt made).
+2. `BUZON-RELEE-ULTIMO-1`'s own follow-up #2 (Finanzas' own `id_externo` dedupe reliability is unverified
+   from this repository) -- unchanged, cross-repo, outside this worker's own filesystem access.
+3. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #4 (the per-person Cuenta heartbeat sends one POST per other
+   person per pass, no batching) -- unchanged, a scale question with no evidence yet it matters.
+4. `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2 (`scripts/gate.py` itself is not a graph node in
+   its own `related` selection) -- unchanged, dev-tooling hygiene, and outside this slice's own
+   `touches:` (`scripts/` is not listed).
+5. **Closed, disproven, not carried forward**: `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C`'s own item 5
+   ("Zoho's own `obtener_mensaje_completo` has the identical RFC 2231 filename gap") -- read directly
+   against `zoho.py`/`gmail.py`/`graph.py` this slice: none of the three parses a raw MIME header for a
+   filename at all, so there is nothing for `_parametro_rfc2231` to be reused against. A regression test
+   now locks this invariant in; no further action is owed here.
+6. Every cross-repo or live-account-blocked follow-up `README.md`'s own last consolidated census
+   (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT`) and every `DECISIONS.md` entry since name
+   (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
+   `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
+   touched by this slice.
