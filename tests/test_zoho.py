@@ -887,6 +887,59 @@ def test_obtener_mensaje_completo_descarga_el_adjunto() -> None:
     assert completo.adjuntos[0].contenido == b"%PDF-contenido"
 
 
+def test_attachment_name_pasa_intacto_nunca_tratado_como_parametro_rfc2231() -> None:
+    """`attachmentName` is Zoho's own already-decoded JSON string
+    (`listar_adjuntos_metadata` above) -- unlike `cliente_imap.py`'s raw
+    BODYSTRUCTURE `FILENAME`/`NAME`, it is never a MIME parameter this
+    client itself parses, so there is nothing here for `cliente_imap._
+    parametro_rfc2231`'s own charset/percent-decoding to ever apply to
+    (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-D, correcting `BUZON-
+    SIGUIENTE-SEGUIMIENTO-2026-12-09-C`'s own closing census, which named
+    this as an open gap without reading this module's own source first:
+    there is no raw-header parse here at all to extend). A name that
+    merely LOOKS like an RFC 2231 extended value (`UTF-8''...`) or carries
+    a literal, un-encoded `%` must still reach `AdjuntoDescargado.nombre`
+    byte for byte -- running it through `_separar_charset_lang`/percent-
+    decoding, the mistake this test guards against, would silently mangle
+    a real filename that never needed any such decoding."""
+    nombre_real = "UTF-8''recibo 100%.pdf"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/accounts":
+            return _respuesta_cuentas()
+        if request.url.path.endswith("/messages/view"):
+            return httpx.Response(200, json=_envoltura([_fila_mensaje("m1", carpeta="f9")]))
+        if request.url.path.endswith("/attachmentinfo"):
+            return httpx.Response(
+                200,
+                json=_envoltura(
+                    [
+                        {
+                            "attachmentId": "a1",
+                            "attachmentName": nombre_real,
+                            "attachmentSize": 14,
+                            "isInline": False,
+                        }
+                    ]
+                ),
+            )
+        if request.url.path.endswith("/content"):
+            return httpx.Response(200, json=_envoltura({"content": "<p>hola</p>"}))
+        assert request.url.path == f"/api/accounts/{_ACCOUNT_ID}/folders/f9/messages/m1/attachments/a1"
+        return httpx.Response(200, content=b"%PDF-contenido")
+
+    cliente = _cliente_con(handler)
+    list(cliente.listar_mensajes(_DESDE))
+    metadatos = cliente.listar_adjuntos_metadata("m1")
+    completo = cliente.obtener_mensaje_completo("m1", metadatos)
+    cliente.cerrar()
+
+    assert metadatos == [
+        AdjuntoMetadata(id="a1", nombre=nombre_real, tamano=14, es_en_linea=False, tipo_odata="")
+    ]
+    assert completo.adjuntos[0].nombre == nombre_real
+
+
 def test_adjunto_sobre_el_limite_de_tamano_no_se_descarga() -> None:
     """BUZON-ADJUNTO-TAMANO-PREFILTRO-1 -- `listar_adjuntos_metadata`
     already read `attachmentSize`; a file already known to be over
