@@ -2454,6 +2454,18 @@ deploy/host/duna-deploy-buzon` finds the subcommand, its usage line and its disp
 `-AR`'s own list -- taken right after `-AK` merged -- had already dropped it correctly. It is removed
 from the list below rather than carried forward a further time.
 
+### An IMAP attachment's real name, lost under RFC 2231, is no longer "adjunto" (BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C, 2026-12-09)
+
+`BUZON-IMAP-FILENAME-RFC2231-1` (named by `-G`, carried forward unpicked across a dozen censuses as
+merely cosmetic): `cliente_imap.py`'s own BODYSTRUCTURE `FILENAME`/`NAME` read matched only the plain,
+unencoded parameter key -- an RFC 2231 extended value (`FILENAME*`) or continuation (`FILENAME*0*`,
+`FILENAME*1*`, ...), the real shape a sender uses for a non-ASCII attachment name (a `ñ`, a `ç`, a `€`,
+the ordinary case for a Spanish-language bank or employer statement), was never matched at all -- the
+bytes were always fetched and forwarded, but the real name was silently replaced by the generic
+`"adjunto"`. `_parametro_rfc2231` now reads all three shapes (plain, single extended, continuation),
+reused for both the Content-Disposition `FILENAME` and the Content-Type `NAME` fallback. No schema
+change, no cross-repo change, no live account needed.
+
 #### Open follow-ups, ranked
 
 1. The Gmail-and-Zoho `carpetas` gap's own FULLER ask -- enumerate every Zoho folder (not only the ones a
@@ -2463,23 +2475,27 @@ from the list below rather than carried forward a further time.
    endpoint before it can be built without guessing; the Gmail half of this same gap is unchanged too.
 2. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
    unchanged): the highest-value remaining item needing a real account this slice has no access to.
-3. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged, re-verified against `zoho.py`
-   this slice): whether Zoho's own REST API ever returns genuinely plain, un-normalised content still
-   needs its own documentation-confirmed answer, never guessed.
+3. `zoho.py` never sets `MensajeCompleto.es_html` at all (`-S`, unchanged): whether Zoho's own REST API
+   ever returns genuinely plain, un-normalised content still needs its own documentation-confirmed
+   answer, never guessed.
 4. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
    Zoho source or its own docs.
 5. A `Date` header whose object key carries no trusted timestamp to bound against at all (the one piece
    of the far-past-bound follow-up still real after `-AL`'s own fix): rare (needs a forward whose own
    storage key is itself malformed), a ruling outside this repository's own `touches:`, unchanged.
-6. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
-   `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho /
-   `BUZON-IMAP-FILENAME-RFC2231-1` (cosmetic) / the `duna-deploy-buzon status` systemctl/file-drift
-   line-prefix ambiguity named by `-AM` (cosmetic) (all unchanged): need a live account, a real forward,
-   or are cosmetic. **`BUZON-REENVIO-R2-ENDPOINT-SIN-ESQUEMA-1` removed from this list** -- closed by
-   this slice.
-7. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
+6. **New, named here**: `zoho.py`'s own `obtener_mensaje_completo` has the identical RFC 2231
+   filename gap `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C` just closed for IMAP -- a small, mechanical
+   reuse of `cliente_imap._parametro_rfc2231` once picked up, never attempted this slice (Zoho was
+   outside its own `touches:` scope in practice).
+7. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
+   `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho / the
+   `duna-deploy-buzon status` systemctl/file-drift line-prefix ambiguity named by `-AM` (cosmetic) (all
+   unchanged): need a live account, a real forward, or are cosmetic.
+   **`BUZON-IMAP-FILENAME-RFC2231-1` removed from this list** -- closed by
+   `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C`.
+8. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
    risk), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) (both unchanged).
-8. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+9. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings): unchanged, outside this repository's own `touches:`.
 

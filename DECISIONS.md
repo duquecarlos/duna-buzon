@@ -18427,3 +18427,135 @@ moving ... put work in every queue." Closes `BUZON-RELEE-ULTIMO-1`'s own follow-
    (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
    `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
    touched by this slice.
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C -- an IMAP attachment's real name, lost under RFC 2231, is no longer "adjunto" (2026-12-09)
+
+### Why
+
+Carlos, through the desk, 28 Nov 2026: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). This dispatch's own census re-verified every open follow-up this
+file and `README.md` name against the code, not against the sentence carrying it:
+`BUZON-VARIAS-PERSONAS-1`'s own follow-ups #1/#2 (Finanzas accepting `X-Duna-Asercion`; the Cuenta Duna
+JSON shapes) and #4 (per-person heartbeat batching), `BUZON-RELEE-ULTIMO-1`'s own follow-up #2
+(Finanzas' `id_externo` dedupe reliability), and `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2
+(`scripts/gate.py` not a graph node) are all either cross-repo, outside this slice's own `touches:`
+(`scripts/` is not listed), or -- for the heartbeat batching -- a scale question with no evidence yet it
+matters, not a defect. `README.md`'s own last consolidated census (`-AT`) and every `DECISIONS.md` entry
+since name nothing further that is buildable without a live provider account, a cross-repo change, or a
+ruling: the Gmail-and-Zoho `carpetas` fuller ask, `gmail.py`'s listing order, `zoho.py`'s missing
+`es_html`, `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the
+`FIN-API-*`/`BUZON-ALERTA-CONSOLE-LINE-1` cross-repo siblings -- confirmed unchanged, re-read this slice.
+
+One item in that same list had been carried forward, unpicked, across more than a dozen prior censuses
+as merely "cosmetic (the bytes are never lost)": `BUZON-IMAP-FILENAME-RFC2231-1` (named by
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-G`). Read against the code before any change:
+`cliente_imap.py`'s `_particionar_bodystructure` read an attachment's name with a plain
+`_parametros_a_dict(disposicion[1]).get("FILENAME")`, falling back to `parametros_tipo.get("NAME")` --
+neither ever matches RFC 2231's own extended-parameter keys (`FILENAME*`, or the continuation form
+`FILENAME*0*`/`FILENAME*1*`/...) that a real sender uses for a non-ASCII attachment name, the ordinary
+case for a Spanish-language bank or employer statement with an accented character in its own filename
+(a `ñ`, a `ç`, a `€`). When neither key matched, `nombre` stayed `None` and the attachment was still
+fetched and forwarded in full (`AdjuntoDescargado(nombre=metadato.nombre or "adjunto", ...)`) -- so no
+byte was ever lost, which is why every prior census ranked it below the mail-loss tier -- but its real
+name was silently replaced by the literal string `"adjunto"`, indistinguishable from every OTHER
+attachment on the same message that also lost its name the same way. Re-verified this round against the
+same `touches:` restriction every other candidate failed: no live account, no cross-repo change, no
+schema change, no new outward channel -- this one is entirely a BODYSTRUCTURE-parsing fix inside
+`cliente_imap.py`, the only remaining candidate in the census that is. Chosen over hygiene
+(`GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2, out of `touches:` regardless) as the one real
+defect a person using this product -- Carlos, reading Finanzas' own record of what a forwarded message
+carried -- would actually hit.
+
+### Measured, before any change
+
+A live check against the pre-slice module, in `tests/test_cliente_imap.py` (a message with
+`Content-Disposition: attachment; filename*0*=UTF-8''comprobante_; filename*1*=ni%C3%B1o.pdf`, the real
+continuation shape): `metadatos[0].nombre == "comprobante.pdf"` -- the UNRELATED plain Content-Type
+`NAME` parameter on the same part, not the intended `comprobante_niño.pdf` at all, confirming the gap is
+real and not hypothetical. A second case with no Content-Type `NAME` either returned `""`.
+
+### RED FIRST
+
+Three new tests, run against the unmodified module, failed for the exact reason above (not an
+unrelated error): `test_adjunto_con_nombre_rfc2231_continuado_se_decodifica` (`'comprobante.pdf' ==
+'comprobante_niño.pdf'` failed), `test_adjunto_con_nombre_rfc2231_extendido_sin_continuacion_se_decodifica`
+and `test_adjunto_con_nombre_rfc2231_en_content_type_name_sin_disposicion` (both `'' == '<nombre
+esperado>'` failed). All three pass once `cliente_imap.py` changed, in the same commit.
+
+### The fix
+
+`cliente_imap.py` gains `_parametro_rfc2231(parametros, base)`: returns `parametros[base]` unchanged when
+the plain key is present (the common case, byte for byte, taking no new path at all); otherwise reads the
+single extended form (`BASE*`, `charset'language'` prefix then percent-encoded) or walks continuation
+segments (`BASE*0*`, `BASE*1*`, ... -- a segment's own trailing `*` marks it percent-encoded, the
+convention every sender in practice uses once the first segment is), percent-decoding each with
+`_percent_decode_con_resguardo` -- the identical charset-fallback shape `_decodificar_cuerpo_con_resguardo`
+already uses (an unrecognised charset name falls back to UTF-8 with `errors="replace"`, never raises).
+`_particionar_bodystructure`'s own two lookups (`FILENAME` on the disposition parameters, `NAME` on the
+Content-Type parameters) both go through it, so the Content-Type fallback path gets the identical fix,
+not a second, divergent one.
+
+### Gate, measured
+
+Targeted (`related --base main`, this slice's own two changed files): 16 test files selected,
+`772 passed, 1 skipped in 101.75s`.
+
+Full, run once on the branch tip before merging (command: `uv run python scripts/gate.py full
+--if-not-green-on-this-tree`):
+
+    1652 passed, 24 skipped in 254.56s (0:04:14)
+
+Reconciled against the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B`: `1649 passed, 24
+skipped` = 1673 total): 1676 - 1673 = 3 new collected, 1652 - 1649 = 3 new passed, 24 - 24 = 0 new skipped
+-- exactly the 3 new tests named above, 0 new failures, nothing pre-existing broke.
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-09-c`, slice commit `a33eee7`
+(`git log --format=%H -1`: `a33eee743ad9e91adada96f9335c018a7d2e03a4`), created from `main` at
+`36b87eadca1a102b2d3db06dbf3792653785b0e9` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-B`'s own ledger-entry
+commit; the working tree was clean and `main` was already at that commit at the start of this slice).
+Merge commit `3e5664fc1e4885e465dcf582305cf2b64dec6243` into `main`, tree
+`f536cca614fb91f850817bd964a4c0a8a277260a` -- the EXACT same tree sha as the branch tip (`git diff
+feat/buzon-siguiente-seguimiento-2026-12-09-c HEAD` empty), proving the merge introduced no further
+change; the gate above was run once, on the branch tip, and never re-run for the merge.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- no on-disk file's own shape changes; `AdjuntoDescargado.nombre` was
+already a free-form string field, this slice only changes HOW its value is computed when an RFC 2231 key
+is present. No cross-repo contract change -- no request to Graph, Gmail, Zoho, Finanzas, or Cuenta Duna
+changed in any way; the attachment name Finanzas receives in its own `meta.remitente`-adjacent fields is
+unchanged in shape, only in VALUE for a message that previously lost its name this way. No
+customer-facing bytes in the cross-repo sense -- this repository has no product or UI; the attachment
+name is operator-facing data forwarded to Finanzas, the same category this connector already forwards
+today. All three conditions clear on their own -- this slice merges on green without waiting for further
+approval, inside the standing deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`; Carlos, through the desk, 28 Nov 2026: "please keep everything
+moving ... put work in every queue." Closes `BUZON-IMAP-FILENAME-RFC2231-1`.
+
+### Open follow-ups, ranked
+
+1. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #1 (Finanzas must accept `X-Duna-Asercion` before the switch
+   is useful at all) and #2 (the Cuenta Duna JSON shapes are unverified against `../cuenta/duna-cuenta-
+   api`'s own merged code) -- both unchanged, cross-repo; this worker's own filesystem access does not
+   reach it either, not re-checked live this slice (no new attempt made).
+2. `BUZON-RELEE-ULTIMO-1`'s own follow-up #2 (Finanzas' own `id_externo` dedupe reliability is unverified
+   from this repository) -- unchanged, cross-repo, outside this worker's own filesystem access.
+3. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #4 (the per-person Cuenta heartbeat sends one POST per other
+   person per pass, no batching) -- unchanged, a scale question with no evidence yet it matters.
+4. `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2 (`scripts/gate.py` itself is not a graph node in
+   its own `related` selection) -- unchanged, dev-tooling hygiene, and outside this slice's own
+   `touches:` (`scripts/` is not listed).
+5. Zoho's own `obtener_mensaje_completo` has the identical RFC 2231 filename gap this slice closes for
+   IMAP (`cliente_imap.py`) -- `zoho.py` was outside this slice's own `touches:` scope in practice (no
+   `zoho.py` test file was read or changed); a small, mechanical reuse of `_parametro_rfc2231` once
+   picked up, never attempted here. **New, named here.**
+6. Every cross-repo or live-account-blocked follow-up `README.md`'s own last consolidated census
+   (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-04-AT`) and every `DECISIONS.md` entry since name
+   (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
+   `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
+   touched by this slice.
