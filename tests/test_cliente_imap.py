@@ -810,6 +810,100 @@ def test_adjunto_en_linea_con_nombre_financiero_se_descarga_de_todos_modos() -> 
     assert completo.adjuntos_en_linea_incluidos == 1
 
 
+def test_adjunto_con_nombre_rfc2231_continuado_se_decodifica() -> None:
+    """RFC 2231 continuation (`FILENAME*0*`, `FILENAME*1*`, ...) is a real,
+    common shape for a non-ASCII attachment name -- `_particionar_body
+    structure`'s own plain `FILENAME` lookup never matched any of these
+    keys, so the name was silently lost and every attachment fell back to
+    the generic `"adjunto"` (`_particionar_bodystructure`'s own `nombre or
+    "adjunto"`), even though the bytes themselves were always fetched and
+    forwarded intact (BUZON-IMAP-FILENAME-RFC2231-1)."""
+    mensaje = _MensajeFalso(
+        uid=1,
+        internaldate="01-Mar-2026 10:00:00 +0000",
+        headers=b"From: a@b.com\r\nSubject: factura\r\nMessage-Id: <m1@mail.example>\r\n\r\n",
+        partes=[
+            _ParteFalsa("TEXT", "PLAIN", b"ver adjunto", parametros={"CHARSET": "utf-8"}),
+            _ParteFalsa(
+                "APPLICATION",
+                "PDF",
+                b"%PDF-contenido",
+                parametros={"NAME": "comprobante.pdf"},
+                disposicion=(
+                    "ATTACHMENT",
+                    {"FILENAME*0*": "UTF-8''comprobante_", "FILENAME*1*": "ni%C3%B1o.pdf"},
+                ),
+                codificacion="BASE64",
+            ),
+        ],
+    )
+    with _ServidorImapFalso([mensaje]) as servidor:
+        cliente = _cliente(servidor)
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        assert metadatos[0].nombre == "comprobante_niño.pdf"
+
+        completo = cliente.obtener_mensaje_completo("1", metadatos)
+        cliente.cerrar()
+
+    assert completo.adjuntos[0].nombre == "comprobante_niño.pdf"
+    assert completo.adjuntos[0].contenido == b"%PDF-contenido"
+
+
+def test_adjunto_con_nombre_rfc2231_extendido_sin_continuacion_se_decodifica() -> None:
+    """The single-segment extended form (`FILENAME*`, no digit) is RFC
+    2231's own shortest shape: the whole value already fits in one
+    parameter, so no `*0*`/`*1*` continuation is needed."""
+    mensaje = _MensajeFalso(
+        uid=1,
+        internaldate="01-Mar-2026 10:00:00 +0000",
+        headers=b"From: a@b.com\r\nSubject: factura\r\nMessage-Id: <m1@mail.example>\r\n\r\n",
+        partes=[
+            _ParteFalsa("TEXT", "PLAIN", b"ver adjunto", parametros={"CHARSET": "utf-8"}),
+            _ParteFalsa(
+                "APPLICATION",
+                "PDF",
+                b"%PDF-contenido",
+                disposicion=("ATTACHMENT", {"FILENAME*": "UTF-8''extracto_%E2%82%AC.pdf"}),
+                codificacion="BASE64",
+            ),
+        ],
+    )
+    with _ServidorImapFalso([mensaje]) as servidor:
+        cliente = _cliente(servidor)
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        cliente.cerrar()
+
+    assert metadatos[0].nombre == "extracto_€.pdf"
+
+
+def test_adjunto_con_nombre_rfc2231_en_content_type_name_sin_disposicion() -> None:
+    """The same RFC 2231 continuation also appears on the Content-Type
+    `NAME` parameter -- `_particionar_bodystructure`'s own fallback path,
+    used whenever a message carries no Content-Disposition filename at
+    all, needs the identical decoding, not a second, divergent one."""
+    mensaje = _MensajeFalso(
+        uid=1,
+        internaldate="01-Mar-2026 10:00:00 +0000",
+        headers=b"From: a@b.com\r\nSubject: factura\r\nMessage-Id: <m1@mail.example>\r\n\r\n",
+        partes=[
+            _ParteFalsa("TEXT", "PLAIN", b"ver adjunto", parametros={"CHARSET": "utf-8"}),
+            _ParteFalsa(
+                "APPLICATION",
+                "PDF",
+                b"%PDF-contenido",
+                parametros={"NAME*0*": "UTF-8''se%C3%B1a_", "NAME*1*": "de_pago.pdf"},
+                codificacion="BASE64",
+            ),
+        ],
+    )
+    with _ServidorImapFalso([mensaje]) as servidor:
+        cliente = _cliente(servidor)
+        metadatos = cliente.listar_adjuntos_metadata("1")
+        cliente.cerrar()
+
+    assert metadatos[0].nombre == "seña_de_pago.pdf"
+
+
 def test_listar_mensajes_seguido_de_metadata_y_completo_no_repite_bodystructure() -> None:
     """BUZON-IMAP-BODYSTRUCTURE-CACHE-1: the real flow (`sincronizar.
     ejecutar_pasada`) always calls `listar_adjuntos_metadata`/

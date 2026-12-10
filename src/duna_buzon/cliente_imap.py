@@ -246,6 +246,7 @@ from base64 import b64decode
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.parse import unquote_to_bytes
 
 from duna_buzon import temporizadores
 from duna_buzon.adjuntos import LIMITE_TAMANO_ARCHIVO_BYTES
@@ -657,6 +658,60 @@ def _parametros_a_dict(valor: list | None) -> dict[str, str]:
     return {str(k).upper(): str(v) for k, v in zip(it, it, strict=False) if k is not None}
 
 
+def _percent_decode_con_resguardo(valor: str, charset: str) -> str:
+    """Mirrors `_decodificar_cuerpo_con_resguardo`'s own fallback: `charset`
+    here is RFC 2231's own sender-named charset (e.g. `UTF-8`), never
+    validated by the server either, so a name Python's codecs do not
+    recognise falls back to UTF-8 (`errors="replace"`) instead of raising
+    straight out of the BODYSTRUCTURE parse."""
+    crudo = unquote_to_bytes(valor)
+    try:
+        return crudo.decode(charset, errors="replace")
+    except LookupError:
+        return crudo.decode("utf-8", errors="replace")
+
+
+def _parametro_rfc2231(parametros: dict[str, str], base: str) -> str | None:
+    """Reads a Content-Disposition/Content-Type parameter honouring RFC
+    2231's own two extended shapes, neither of which a plain `parametros.
+    get(base)` ever matches: a single extended value (`BASE*`, prefixed
+    `charset'language'` then percent-encoded) and a value split across
+    continuation segments (`BASE*0*`, `BASE*1*`, ... -- a segment's own
+    trailing `*` marks it percent-encoded, the convention every sender in
+    practice uses once the first segment is). A plain `BASE` key, when
+    present, is returned unchanged -- the common case takes no new path
+    at all (BUZON-IMAP-FILENAME-RFC2231-1)."""
+    if base in parametros:
+        return parametros[base]
+    extendido_simple = parametros.get(f"{base}*")
+    if extendido_simple is not None:
+        charset, _, resto = _separar_charset_lang(extendido_simple)
+        return _percent_decode_con_resguardo(resto, charset)
+    segmentos: list[str] = []
+    charset = "utf-8"
+    n = 0
+    while True:
+        extendido = parametros.get(f"{base}*{n}*")
+        plano = parametros.get(f"{base}*{n}")
+        if extendido is None and plano is None:
+            break
+        if extendido is not None:
+            if n == 0:
+                charset, _, extendido = _separar_charset_lang(extendido)
+            segmentos.append(_percent_decode_con_resguardo(extendido, charset))
+        else:
+            segmentos.append(plano)
+        n += 1
+    return "".join(segmentos) if segmentos else None
+
+
+def _separar_charset_lang(valor: str) -> tuple[str, str, str]:
+    partes = valor.split("'", 2)
+    if len(partes) == 3:
+        return partes[0] or "utf-8", partes[1], partes[2]
+    return "utf-8", "", valor
+
+
 @dataclass(frozen=True)
 class _ParteHoja:
     numero: str
@@ -704,9 +759,9 @@ def _particionar_bodystructure(valor: list, numero: str = "") -> list[_ParteHoja
 
     nombre = None
     if disposicion and len(disposicion) > 1:
-        nombre = _parametros_a_dict(disposicion[1]).get("FILENAME")
+        nombre = _parametro_rfc2231(_parametros_a_dict(disposicion[1]), "FILENAME")
     if not nombre:
-        nombre = parametros_tipo.get("NAME")
+        nombre = _parametro_rfc2231(parametros_tipo, "NAME")
 
     es_cuerpo_candidato = (
         tipo == "TEXT" and subtipo in ("PLAIN", "HTML") and disposicion_tipo != "ATTACHMENT"
