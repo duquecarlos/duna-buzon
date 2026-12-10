@@ -18679,3 +18679,148 @@ C`'s own closing census named, and closes it as disproven rather than carrying i
    (`BUZON-ALERTA-CONSOLE-LINE-1` and siblings, `gmail.py`'s listing order, `zoho.py`'s `es_html`,
    `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-`Date`-header ruling, and the rest) -- unchanged, none
    touched by this slice.
+
+---
+
+## BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-E -- `README.md`'s own open-follow-ups census was stale, still naming a disproven RFC 2231 gap as buildable (2026-12-09)
+
+### Why
+
+Carlos, through the desk, 28 Nov 2026: "please keep everything moving ... put work in every queue"
+(`ORCH-CARLOS-DELEGATES-TIER-1-1`). Step 1 of this dispatch: list every open follow-up `DECISIONS.md`/
+`README.md` name, and verify each against the CODE, never the sentence. Every item on `-D`'s own ranked
+list (immediately above) was re-checked against the code this slice and confirmed unchanged: cross-repo
+(`BUZON-VARIAS-PERSONAS-1`'s follow-ups #1/#2/#4, `BUZON-RELEE-ULTIMO-1`'s follow-up #2), dev-tooling
+hygiene outside most slices' own `touches:` (`GATE-RELATED-TRANSITIVO-BUZON-1`'s follow-up #2,
+`scripts/` not generally listed), or the long-exhausted live-account/cross-repo/ruling bundle (the Zoho
+`carpetas` fuller ask, `gmail.py`'s listing order, `zoho.py`'s missing `es_html` -- re-confirmed absent
+by `grep -n es_html src/duna_buzon/zoho.py`, nothing -- `BUZON-ZOHO-MENSAJE-AUSENTE-1`, the untrusted-
+`Date`-header ruling, `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1`/`BUZON-GMAIL-RFC822-SIN-FILENAME-1`/
+the nested `message/rfc822` gap for Zoho/`BUZON-STATUS-BACKLOG-AUTOMATICO-1`/the `-AM` status line-prefix
+ambiguity, the `entrar`/`sincronizar` race, `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1`, and the `FIN-API-*`/
+`BUZON-ALERTA-CONSOLE-LINE-1` cross-repo siblings). No item on that list ranked first as a fresh,
+buildable defect this round: every one needs a live account, a confirmed error code or endpoint shape
+this repository has no access to, a ruling outside `touches:`, or is cross-repo.
+
+So, as instructed (step 2, "preferring a real defect over hygiene"), this slice widened the lens past
+`DECISIONS.md`'s own list to the OTHER place this repository keeps the same census: `README.md`'s own
+"Open follow-ups, ranked" section. Reading it found a real, if narrow, risk rather than a defect in the
+connector's own runtime behaviour: that section's item 6 still read **"New, named here: `zoho.py`'s own
+`obtener_mensaje_completo` has the identical RFC 2231 filename gap `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-
+09-C` just closed for IMAP"** -- the exact claim `BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-D` had already
+DISPROVEN the very next slice, by reading `zoho.py`/`gmail.py`/`graph.py` directly: all three read an
+already-decoded JSON field for an attachment's own name (`attachmentName`/`filename`/`name`), never a
+raw `Content-Disposition`/`Content-Type` MIME parameter the way `cliente_imap.py`'s BODYSTRUCTURE parse
+does, so there is no RFC 2231-shaped header anywhere in any of them for `_parametro_rfc2231` to be
+"reused" against. `-D` corrected `DECISIONS.md`'s own ranked list and backed the correction with a
+regression test (`tests/test_zoho.py::test_attachment_name_pasa_intacto_nunca_tratado_como_parametro_
+rfc2231`). But `README.md`'s own copy of that list -- added by `-C`'s own ledger commit (`2f6a858`) --
+was never touched by `-D` (confirmed: `git log --oneline -- README.md` shows `-D`'s own commit,
+`65df6c1`, is absent from that file's history; the next commit to touch it was `-C`'s own `2f6a858`) and
+was left naming the non-bug as "new, buildable" for anyone who read only this file rather than
+`DECISIONS.md`'s full history. Left uncorrected, this is exactly the waste `-D`'s own regression test
+exists to prevent, one level up: a future worker (or dispatch) that reads `README.md` alone -- the
+shorter, more approachable of this repository's two running censuses -- and never cross-checks
+`DECISIONS.md`'s later entries would have been sent after a filename-decoding gap that does not exist,
+spending a slice "fixing" working code exactly the way `-C` almost cost one already.
+
+### What this slice built
+
+No code changed -- this is a documentation-accuracy fix only. `README.md`'s "Open follow-ups, ranked"
+list is rewritten from `DECISIONS.md`'s own current, most recent census (`-D`'s own tail, immediately
+above this entry) rather than patched in place: every item re-verified against the actual source file it
+names (`zoho.py`, `gmail.py`, `graph.py`, `cursor.py`, `scripts/gate.py`), not transcribed from any prior
+sentence. The disproven item is removed, with a short dated note (mirroring `-AT`'s own "this follow-up
+was stale" correction pattern) explaining what was wrong and pointing at `-D`'s own fix. Four items that
+were already in `DECISIONS.md`'s own ranked list but had never once appeared in `README.md`'s own copy
+of it are folded in by name for the first time: `BUZON-VARIAS-PERSONAS-1`'s follow-ups #1 (Finanzas must
+accept `X-Duna-Asercion` before the switch is useful) and #2 (the Cuenta Duna JSON shapes are unverified
+against `../cuenta/duna-cuenta-api`'s own merged code), `BUZON-RELEE-ULTIMO-1`'s follow-up #2 (Finanzas'
+own `id_externo` dedupe reliability is unverified from this repository), and `GATE-RELATED-TRANSITIVO-
+BUZON-1`'s follow-up #2 (`scripts/gate.py` itself is not a graph node in its own `related` selection).
+Every other item carries forward unchanged, re-numbered.
+
+### What was NOT built
+
+- A fix for `zoho.py`'s own `obtener_mensaje_completo` -- there is nothing to fix; the item that named it
+  was itself the defect, now corrected.
+- Any of the eleven other ranked follow-ups (live account, cross-repo, or a ruling outside `touches:` --
+  see Why above): none ranked first, none buildable this round.
+
+### Merge-policy-A classification, made by this slice
+
+No schema or migration change -- no on-disk shape changes anywhere; the only file touched is
+`README.md`. No cross-repo contract or DTO change -- `finanzas.py`, `cuenta.py`, `limites.py` and every
+wire this connector speaks are untouched; `git diff main --stat` against the branch lists only
+`README.md`. No customer-facing bytes in the cross-repo sense -- this repository has no product or UI;
+the section touched is operator/developer documentation, the same category every other paragraph in
+this file already is, and no `src/duna_buzon/` module changed at all. All three conditions clear on
+their own -- this slice merges on green without waiting for further approval, inside the standing
+deploy go (`ORCH-CARLOS-DELEGATES-TIER-1-1`).
+
+### Gate, measured
+
+No `src/duna_buzon/` module or test file changed, so `gate.py related --base main` correctly selects
+nothing (`no related python changes; nothing to run.`, exit 0 -- this is the "nothing changed to select
+for" case, not the "selected nothing for a changed module" failure case, since the one changed file,
+`README.md`, is not a Python module at all).
+
+Full, run once on the branch tip before merging (command: `uv run python scripts/gate.py full
+--if-not-green-on-this-tree`):
+
+    1653 passed, 24 skipped in 350.80s (0:05:50)
+
+Identical counts to the prior floor (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-D`'s own measured 1653
+passed, 24 skipped) -- exactly as expected, since no test file changed. Never re-run for the merge itself
+(tree identity below proves the merge tree equals the branch tip tree).
+
+### Tree identity
+
+Branch `feat/buzon-siguiente-seguimiento-2026-12-09-e`, slice commit
+`d42fba6a00c106998ca10b08923bfcfa821f51e0` (`git rev-parse HEAD`), tree
+`13a5d54f84656cab94be528b0d25b16280a464c1`, created from `main` at
+`d897b30d4273deafb3226540f2d90f68f32d2934` (`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-D`'s own ledger-entry
+commit; the working tree was clean and `main` was already at that commit at the start of this slice).
+Merge commit `4eb1e5b3fbe1ffb1ae5439da88ae07a4c220ab1f`, tree `13a5d54f84656cab94be528b0d25b16280a464c1`
+-- the EXACT same tree sha as the branch tip (`git diff feat/buzon-siguiente-seguimiento-2026-12-09-e
+HEAD` empty), proving the merge introduced no further change; the gate above was run once, on the branch
+tip, and never re-run for the merge.
+
+### Attribution
+
+`ORCH-CARLOS-DELEGATES-TIER-1-1`; Carlos, through the desk, 28 Nov 2026: "please keep everything
+moving ... put work in every queue." Corrects `README.md`'s own stale copy of the follow-up census that
+`BUZON-SIGUIENTE-SEGUIMIENTO-2026-12-09-C` left behind and `-D` did not reach.
+
+### Open follow-ups, ranked
+
+1. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #1 (Finanzas must accept `X-Duna-Asercion` before the switch
+   is useful at all) and #2 (the Cuenta Duna JSON shapes are unverified against `../cuenta/duna-cuenta-
+   api`'s own merged code) -- both unchanged, cross-repo; this worker's own filesystem access does not
+   reach it either, not re-checked live this slice (no new attempt made).
+2. `BUZON-RELEE-ULTIMO-1`'s own follow-up #2 (Finanzas' own `id_externo` dedupe reliability is unverified
+   from this repository) -- unchanged, cross-repo, outside this worker's own filesystem access.
+3. `BUZON-VARIAS-PERSONAS-1`'s own follow-up #4 (the per-person Cuenta heartbeat sends one POST per other
+   person per pass, no batching) -- unchanged, a scale question with no evidence yet it matters.
+4. `GATE-RELATED-TRANSITIVO-BUZON-1`'s own follow-up #2 (`scripts/gate.py` itself is not a graph node in
+   its own `related` selection) -- unchanged, dev-tooling hygiene, and outside this slice's own
+   `touches:` (`scripts/` is not listed).
+5. The Gmail-and-Zoho `carpetas` gap's own FULLER ask (unchanged): needs either a live Zoho mailbox or a
+   docs-confirmed endpoint before it can be built without guessing.
+6. `gmail.py`'s own listing order, still unconfirmed (`BUZON-CHECKPOINT-ORDEN-NO-ASCENDENTE-1`,
+   unchanged): the highest-value remaining item needing a real account this repository has no access to.
+7. `zoho.py` never sets `MensajeCompleto.es_html` at all (unchanged, re-confirmed absent this slice):
+   needs its own documentation-confirmed answer, never guessed.
+8. `BUZON-ZOHO-MENSAJE-AUSENTE-1` (unchanged): not buildable without a confirmed error code from a live
+   Zoho source or its own docs.
+9. A `Date` header whose object key carries no trusted timestamp to bound against at all (unchanged): a
+   ruling, outside this repository's own `touches:`.
+10. `BUZON-GRAPH-ITEMATTACHMENT-EXPAND-CONFIRMAR-1` / `BUZON-GMAIL-RFC822-SIN-FILENAME-1` /
+    `BUZON-STATUS-BACKLOG-AUTOMATICO-1` / the nested `message/rfc822` gap for Zoho / the
+    `duna-deploy-buzon status` systemctl/file-drift line-prefix ambiguity named by `-AM` (cosmetic) (all
+    unchanged): need a live account, a real forward, or are cosmetic.
+11. The hand-run `entrar` vs scheduled `sincronizar` race on `credencial.bin` (`-AA`, not a corruption
+    risk), `BUZON-CUENTA-CONNECT-FAILURE-CENSO-1` (cross-repo) (both unchanged).
+12. Every cross-repo follow-up this file already carries (`FIN-API-BUZON-ADJUNTO-NOMBRE-SANEAMIENTO-
+    CENSO-1`, `FIN-API-BUZON-PARSER-CENSO-FORMATO-1`, `FIN-API-BUZON-ADJUNTO-OMITIDO-RAZON-1`,
+    `BUZON-ALERTA-CONSOLE-LINE-1` and siblings) -- unchanged, outside this repository's own `touches:`.
